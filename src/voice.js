@@ -124,7 +124,7 @@ export async function join(client, channelId) {
 
   const conn = joinVoiceChannel({
     channelId, guildId: guild.id, adapterCreator: guild.voiceAdapterCreator,
-    selfMute: true, selfDeaf: false, group: client.user.id
+    selfMute: false, selfDeaf: false, group: client.user.id
   });
 
   conn.on(VoiceConnectionStatus.Disconnected, async () => {
