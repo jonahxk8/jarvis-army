@@ -1,7 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { config } from './core.js';
+import { config, log } from './core.js';
+import { voiceFor } from './lines.js';
 import { pruneMap, traitFor } from './util.js';
 
 // Resolve persona/ relative to the repo, not the process cwd, so the
@@ -57,17 +58,41 @@ export const memoryStats = () => {
   return { contexts: memory.size };
 };
 
+// Fallback logging is throttled: a dead LLM should warn, not spam a
+// line per message while the slang brain covers.
+let lastFallbackLogAt = 0;
+function logFallback(reason) {
+  const now = Date.now();
+  if (now - lastFallbackLogAt < 60_000) return;
+  lastFallbackLogAt = now;
+  log.warn(`llm unavailable (${reason}) — local slang brain covering`);
+}
+
+export const brainMode = () =>
+  config.llm ? `llm (${config.llm.model}) + slang fallback` : 'local slang';
+
+// The floor: a contextual slang line from this bot's own voice. Used
+// when no LLM is configured and whenever the LLM fails for any
+// reason, so chat/voice/convo never go silent.
+export function localThink(rec, { speaker, text, others = [] }) {
+  const fromBot = Boolean(speaker) && others.includes(speaker);
+  return voiceFor(rec).reply(text || 'hello', { speaker, fromBot });
+}
+
 export async function think(rec, { speaker, text, others = [], contextId = 'default' }) {
-  const sys = `${persona}
+  const finish = (out) => {
+    remember(rec, contextId, 'user', `${speaker}: ${text}`);
+    remember(rec, contextId, 'assistant', out);
+    return out;
+  };
 
-Designation: ${rec.label}. Trait: ${traitFor(rec.label)} — let it colour your delivery, subtly.
-Time: ${new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}.
-Others present: ${others.length ? others.join(', ') : 'none'}.`;
+  if (!config.llm) return finish(localThink(rec, { speaker, text, others }));
 
+  const sys = `${persona}\n\nDesignation: ${rec.label}. Trait: ${traitFor(rec.label)} — let it colour your delivery, subtly.\nTime: ${new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}.\nOthers present: ${others.length ? others.join(', ') : 'none'}.`;
   const past = history(rec, contextId).map(({ role, content }) => ({ role, content }));
-  let r;
+
   try {
-    r = await fetch(`${config.llm.baseUrl}/chat/completions`, {
+    const r = await fetch(`${config.llm.baseUrl}/chat/completions`, {
       method: 'POST',
       signal: AbortSignal.timeout(LLM_TIMEOUT_MS),
       headers: { authorization: `Bearer ${config.llm.key}`, 'content-type': 'application/json' },
@@ -80,21 +105,21 @@ Others present: ${others.length ? others.join(', ') : 'none'}.`;
         ]
       })
     });
+    if (!r.ok) throw new Error(`llm ${r.status}`);
+    const data = await r.json().catch(() => null);
+    const raw = data?.choices?.[0]?.message?.content;
+    if (typeof raw !== 'string' || !raw.trim()) throw new Error('llm returned no reply');
+    const out = raw
+      .replace(/\*\*|__|`/g, '').replace(/^\s*[-*]\s*/gm, '').trim();
+    if (!out) throw new Error('llm returned no reply');
+    return finish(out);
   } catch (e) {
-    if (e.name === 'TimeoutError' || e.name === 'AbortError') {
-      throw new Error(`llm timed out after ${LLM_TIMEOUT_MS / 1000}s`);
-    }
-    throw e;
+    const reason = (e.name === 'TimeoutError' || e.name === 'AbortError')
+      ? `llm timed out after ${LLM_TIMEOUT_MS / 1000}s`
+      : e.message;
+    logFallback(reason);
+    return finish(localThink(rec, { speaker, text, others }));
   }
-  if (!r.ok) throw new Error(`llm ${r.status}`);
-  const data = await r.json().catch(() => null);
-  const raw = data?.choices?.[0]?.message?.content;
-  if (typeof raw !== 'string' || !raw.trim()) throw new Error('llm returned no reply');
-  const out = raw
-    .replace(/\*\*|__|`/g, '').replace(/^\s*[-*]\s*/gm, '').trim();
-  remember(rec, contextId, 'user', `${speaker}: ${text}`);
-  remember(rec, contextId, 'assistant', out);
-  return out;
 }
 
 export function maySpeak(rec, minMs = 6000) {

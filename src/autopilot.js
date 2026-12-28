@@ -1,17 +1,20 @@
-import { autoJoinGuilds, cfg, liveChannels } from './state.js';
+import { autoJoinGuilds, banterAllowed, cfg, liveChannels } from './state.js';
 import { store } from './store.js';
 import { live } from './army.js';
 import { connections, join, leave } from './voice.js';
-import { runConvo } from './chat.js';
+import { humanActive, isBusy, lastHumanTopic, runConvo } from './chat.js';
 import { log } from './core.js';
 import { parseEnvInt } from './util.js';
 
-const timers = new Map();
+const nextBanterAt = new Map(); // channelId -> timestamp
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-const MIN_MS = parseEnvInt(process.env.AUTOCHAT_MIN_MS, 45000, { min: 5000, max: 3_600_000 });
+// Banter cadence: a short exchange every ~1-3 minutes in eligible
+// channels. Lively enough to feel alive, sparse enough to not spam.
+const MIN_MS = parseEnvInt(process.env.AUTOCHAT_MIN_MS, 60_000, { min: 5000, max: 3_600_000 });
 const MAX_MS = Math.max(MIN_MS,
-  parseEnvInt(process.env.AUTOCHAT_MAX_MS, 120000, { min: 5000, max: 3_600_000 }));
+  parseEnvInt(process.env.AUTOCHAT_MAX_MS, 180_000, { min: 5000, max: 3_600_000 }));
+const jitter = () => MIN_MS + Math.random() * (MAX_MS - MIN_MS);
 
 let mother = null;
 let followActive = () => false;
@@ -21,14 +24,18 @@ export function start(client, isFollowing) {
   mother = client;
   followActive = isFollowing;
   clearInterval(reconcile);
-  reconcile = setInterval(() => tick().catch((e) => log.warn('autojoin', e.message)), 15000);
+  let beats = 0;
+  reconcile = setInterval(() => {
+    beats++;
+    if (beats % 3 === 0) tick().catch((e) => log.warn('autojoin', e.message));
+    banterTick().catch((e) => log.warn('banter', e.message));
+  }, 5000);
   refresh();
 }
 
 export function stop() {
   clearInterval(reconcile);
-  for (const t of timers.values()) clearTimeout(t);
-  timers.clear();
+  nextBanterAt.clear();
 }
 
 async function tick() {
@@ -68,26 +75,61 @@ async function tick() {
   }
 }
 
+// Mode changes call refresh(): re-check banter soon instead of
+// waiting out a long timer. Eligibility is re-decided every tick.
 export function refresh() {
-  for (const t of timers.values()) clearTimeout(t);
-  timers.clear();
-  for (const id of liveChannels()) schedule(id);
+  const soon = Date.now() + 15_000 + Math.random() * 30_000;
+  for (const id of liveChannels()) {
+    if ((nextBanterAt.get(id) ?? Infinity) > soon) nextBanterAt.set(id, soon);
+  }
 }
 
-function schedule(channelId) {
-  clearTimeout(timers.get(channelId));
-  timers.set(channelId, setTimeout(async () => {
-    await banter(channelId).catch((e) => log.warn('autochat', e.message));
-    schedule(channelId);
-  }, MIN_MS + Math.random() * (MAX_MS - MIN_MS)));
-}
+export const banterStats = () => ({ channels: nextBanterAt.size, minMs: MIN_MS, maxMs: MAX_MS });
 
-async function banter(channelId) {
-  if (!cfg(channelId).autoChat) return;
-  const channel = mother.channels.cache.get(channelId);
-  if (!channel) return;
-  const pool = [...live.keys()].filter((id) => store.byId(id)?.enabled);
-  if (pool.length < 2) return;
-  const picks = pool.sort(() => Math.random() - 0.5).slice(0, 2).map((id) => store.byId(id));
-  await runConvo(channel, picks[0], picks[1], 2 + Math.floor(Math.random() * 3), { clients: live });
+// Bots talk amongst themselves on their own: in channels where
+// interaction is on and either autochat is explicitly on or humans
+// were active in the last 30 minutes (the default), 2-3 bots have a
+// short slang exchange every ~1-3 minutes. !autochat off, !interact
+// off, and !quiet all stop it; see state.banterAllowed.
+async function banterTick() {
+  if (!mother) return;
+  const now = Date.now();
+  for (const channelId of liveChannels()) {
+    const due = nextBanterAt.get(channelId);
+    if (due === undefined) {
+      // First sight of a channel: talk soon, not in 3 minutes.
+      nextBanterAt.set(channelId, now + 20_000 + Math.random() * 40_000);
+      continue;
+    }
+    if (now < due) continue;
+
+    const c = cfg(channelId);
+    if (!banterAllowed(c, { humanActive: humanActive(channelId, now) })) {
+      nextBanterAt.set(channelId, now + 30_000); // re-check when humans show up
+      continue;
+    }
+    const channel = mother.channels.cache.get(channelId);
+    if (!channel?.guildId || !channel.isTextBased?.() || isBusy(channelId)) {
+      nextBanterAt.set(channelId, now + 30_000);
+      continue;
+    }
+    const pool = [...live.entries()]
+      .map(([id, client]) => ({ id, client, rec: store.byId(id) }))
+      .filter(({ client, rec }) => rec?.enabled && client.guilds.cache.has(channel.guildId));
+    if (pool.length < 2) {
+      nextBanterAt.set(channelId, now + 30_000);
+      continue;
+    }
+    nextBanterAt.set(channelId, now + jitter());
+    const cast = pool.sort(() => Math.random() - 0.5)
+      .slice(0, Math.min(pool.length, 2 + (Math.random() < 0.4 ? 1 : 0)))
+      .map(({ rec }) => rec);
+    const turns = 2 + Math.floor(Math.random() * 4); // 2-5 lines
+    await runConvo(channel, cast[0], cast[1], turns, {
+      clients: live, cast, topic: lastHumanTopic(channelId)
+    });
+  }
+  // Forget channels that no longer exist in state.
+  const known = new Set(liveChannels());
+  for (const id of nextBanterAt.keys()) if (!known.has(id)) nextBanterAt.delete(id);
 }

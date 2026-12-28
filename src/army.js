@@ -5,17 +5,13 @@ import { destroyPlayer, getPlayer, join, leave, listen, speak, unlisten } from '
 import { maySpeak, think } from './brain.js';
 import { onMessage as chatMessage, setResponderPool } from './chat.js';
 import { redactTokens } from './util.js';
+import { intentsFor, isDisallowedIntentsError } from './intents.js';
 
 export const live = new Map();
 const spawning = new Set();
 
-const INTENTS = [
-  GatewayIntentBits.Guilds,
-  GatewayIntentBits.GuildVoiceStates,
-  GatewayIntentBits.GuildMessages,
-  GatewayIntentBits.DirectMessages, // users can DM a bot directly
-  GatewayIntentBits.MessageContent
-];
+const intentBits = (limited) =>
+  intentsFor({ limited }).map((name) => GatewayIntentBits[name]);
 
 // chat.js elects one responder per human message from this pool; it
 // can't import army.js itself (circular), so army registers the list.
@@ -31,9 +27,12 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 export async function spawn(rec, retries = 3) {
   if (live.has(rec.id) || spawning.has(rec.id)) return live.get(rec.id) ?? null;
   spawning.add(rec.id);
+  let limited = false;
   try {
     for (let attempt = 1; attempt <= retries; attempt++) {
-      const client = new Client({ intents: INTENTS, partials: [Partials.Channel] });
+      const client = new Client({
+        intents: intentBits(limited), partials: [Partials.Channel]
+      });
       client.jarvis = rec;
       client.on(Events.MessageCreate, (m) => chatMessage(client, rec, m));
       client.on(Events.Error, (e) => log.error(`[${rec.label}]`, e.message));
@@ -48,13 +47,24 @@ export async function spawn(rec, retries = 3) {
       try {
         await client.login(rec.token);
         await ready;
-        store.update(rec.id, { discordId: client.user.id, lastError: null });
+        store.update(rec.id, { discordId: client.user.id, lastError: null, limited });
         getPlayer(client.user.id);
         live.set(rec.id, client);
-        log.info(`online: ${rec.label}`);
+        log.info(limited
+          ? `online (limited, no Message Content intent): ${rec.label} — mentions/DMs still work; enable the intent in the Developer Portal for full chat`
+          : `online: ${rec.label}`);
         return client;
       } catch (e) {
         client.destroy();
+        // Privileged intent off for this app: retry without it
+        // instead of leaving the bot offline forever.
+        if (!limited && isDisallowedIntentsError(e)) {
+          limited = true;
+          store.update(rec.id, { limited: true });
+          log.warn(`${rec.label}: disallowed intents — retrying limited (no Message Content)`);
+          attempt--; // the limited retry is not a failed attempt
+          continue;
+        }
         store.update(rec.id, { lastError: redactTokens(e.message).slice(0, 200) });
         if (/invalid|unauthori/i.test(e.message)) { store.update(rec.id, { enabled: false }); throw e; }
         if (attempt === retries) throw e;

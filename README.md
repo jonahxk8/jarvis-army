@@ -1,11 +1,20 @@
 # jarvis-army
 
 One "mother" Discord bot that commands a pool of other bots — the army.
-Every army bot runs the same JARVIS persona (`persona/jarvis.md`), each with
-its own label, voice pitch, and a small deterministic personality trait, so
-they feel like colleagues rather than clones. They chat in text, join voice,
-listen, talk back, react, follow you between channels, and hold
-conversations with each other. You control all of it; nobody else can.
+Every army bot runs the JARVIS persona (`persona/jarvis.md`) — normal
+group-chat slang, not a butler — each with its own label, voice pitch,
+personality trait, and seeded slang voice, so they feel like people
+rather than clones. They reply to users, banter with each other on
+their own, join voice, listen, talk back, react, and follow you
+between channels. You control all of it; nobody else can.
+
+**No LLM key needed.** The built-in slang brain (`src/lines.js`) is a
+combinatorial bank — 32 categories, 646 cores, openers and tails —
+giving every bot 1000+ unique lines in its own voice, with contextual
+replies (greetings, questions, roasts, hype, food, gaming, sad/mad,
+and more) and bot-to-bot banter exchanges. An LLM is optional polish:
+if configured it answers first, and on any failure the slang brain
+covers instantly, so the bots never go silent.
 
 ## How it works
 
@@ -14,7 +23,9 @@ conversations with each other. You control all of it; nobody else can.
 | `src/index.js` | Mother bot: `/token` slash commands, message/voice routing, shutdown |
 | `src/army.js` | Spawning/killing pool bots, attaching ears |
 | `src/store.js` | Token pool on disk, AES-256-GCM encrypted when `TOKENS_KEY` is set |
-| `src/brain.js` | LLM chat (any OpenAI-compatible API), per-bot/per-channel memory |
+| `src/brain.js` | Chat brain: optional LLM (any OpenAI-compatible API) with slang fallback, per-bot/per-channel memory |
+| `src/lines.js` | Local slang brain: 1000+ lines per bot, contextual replies, banter exchanges — pure, unit tested |
+| `src/intents.js` | Intent sets + disallowed-intents detection for the limited-mode fallback |
 | `src/chat.js` | Text interaction (wake/mention/reply-to/DM/ambient), sessions, convos, reactions |
 | `src/interact.js` | Pure interaction decisions: wake parsing, responder election — unit tested |
 | `src/voice.js` | Voice join, TTS queue, listening + speech-to-text |
@@ -32,11 +43,15 @@ silently overwritten, so tokens stay recoverable.
 ## Setup
 
 You need: a mother bot token, one token per army bot (each is its own
-Discord application), your Discord user ID, and an OpenAI-compatible LLM
-endpoint. The mother **and every army bot** need the **Message Content**
-privileged intent enabled in the Developer Portal (Bot tab → Privileged
-Gateway Intents), and army bots must be invited to your server. Without
-Message Content, bots receive empty messages and cannot reply to anyone.
+Discord application), and your Discord user ID. An LLM endpoint is
+optional — without one the army talks on the local slang brain.
+Enable the **Message Content** privileged intent in the Developer
+Portal (Bot tab → Privileged Gateway Intents) for the mother and every
+army bot, and invite the army bots to your server. If an army bot
+lacks Message Content it now comes online **limited** instead of
+failing: it still answers @mentions and DMs (those carry content),
+but can't read normal chat until you enable the intent and restart.
+`!doctor` and `/token list` mark limited bots.
 
 ```bash
 cp .env.example .env   # fill it in
@@ -50,11 +65,9 @@ npm start
 | --- | --- | --- |
 | `MOTHER_TOKEN` | yes | Token of the bot that takes your commands |
 | `OWNER_ID` | yes | Your Discord user ID — the only user who can run commands |
-| `LLM_BASE_URL` | yes | OpenAI-compatible base URL, e.g. `https://api.example.com/v1` |
-| `LLM_API_KEY` | yes | Key for that API |
-| `LLM_MODEL` | yes | Chat model name |
+| `LLM_BASE_URL` / `LLM_API_KEY` / `LLM_MODEL` | no | Optional OpenAI-compatible chat API (all three or none). Unset = local slang brain; broken/down = slang fallback |
 | `TOKENS_KEY` | strongly recommended | Encrypts stored bot tokens at rest; any long random string |
-| `STT_BASE_URL` / `STT_API_KEY` / `STT_MODEL` | no | Speech-to-text; defaults to the LLM provider, `whisper-large-v3-turbo` |
+| `STT_BASE_URL` / `STT_API_KEY` / `STT_MODEL` | no | Speech-to-text; defaults to the LLM provider. Unset = ears off, chat/TTS unaffected |
 | `ELEVENLABS_API_KEY` | no | Use ElevenLabs TTS instead of free Google TTS |
 | `OPENAI_API_KEY` | no | Use OpenAI TTS (if no ElevenLabs key) |
 | `BOOTSTRAP_TOKENS` | no | Seed the pool on boot: `label:token,label2:token2` |
@@ -64,7 +77,7 @@ npm start
 | `MAX_BOTS` | no | Pool cap, default `40` |
 | `JOIN_STAGGER_MS` | no | Delay between bot logins/joins, default `1200` |
 | `BOOT_GRACE_MS` | no | Wait before spawning the pool on boot, default `3000` |
-| `AUTOCHAT_MIN_MS` / `AUTOCHAT_MAX_MS` | no | Autochat banter interval window |
+| `AUTOCHAT_MIN_MS` / `AUTOCHAT_MAX_MS` | no | Banter interval window, default 60s–180s |
 | `LOG_LEVEL` | no | `error` / `warn` / `info` / `debug` |
 
 ## Railway deploy
@@ -98,7 +111,22 @@ answers each message; the whole army never piles on.
 Ambient chatter is separate and **off by default**: with `!ai` on in a
 channel, one bot sometimes chimes in on normal conversation — more
 often on questions than statements, at most once every ~25–45 seconds
-per channel, and never on link-only/attachment-only messages.
+per channel, and never on link-only/attachment-only messages. When a
+bot answers someone, there's also a ~20% chance another bot adds one
+slang line reacting to it (max once a minute per channel, never chains).
+
+### Bots talking to each other
+
+Banter is **on by default (auto)**: in channels where interaction is on
+and people have been active in the last 30 minutes, 2–3 bots have a
+short slang exchange (2–5 lines, sent by each bot itself) every
+~1–3 minutes, sometimes about whatever people were just talking about.
+Controls per channel: `!autochat on` = banter even when the channel is
+quiet, `!autochat off` = never, `!autochat auto` = back to default.
+`!interact off` and `!quiet` stop banter too (`!interact all on` undoes
+a quiet). Bots also occasionally answer each other's normal messages
+(one bot, ~35%, channel cooldown) — tracked banter/convo lines never
+feed that chain, so it can't loop.
 
 Guardrails: command-looking messages (`!help`, `/roll`, other bots'
 prefixes) are never treated as chat; a short per-user cooldown stops
@@ -112,14 +140,17 @@ everything.
 
 1. **Message Content intent** — enable it in the Developer Portal for
    the mother *and every army bot application* (Bot tab → Privileged
-   Gateway Intents), then restart. This is the usual cause: without
-   it, message text arrives empty.
+   Gateway Intents), then restart. Army bots without it come online
+   limited (mentions/DMs only) — `!doctor` shows how many. The mother
+   still needs it for prefix commands.
 2. **Channel permissions** — army bots need View Channel, Send
    Messages, and Read Message History in the channel (check channel
    overrides, not just role permissions).
-3. **Modes** — run `!doctor`: interaction must be on for the channel
-   (`!interact on`, or `!interact all on` after a `!quiet`). Ambient
-   replies additionally need `!ai` on.
+3. **Modes** — run `!doctor`: it shows brain mode (LLM vs local
+   slang), limited bots, and per-channel modes. Interaction must be
+   on for the channel (`!interact on`, or `!interact all on` after a
+   `!quiet`). Ambient replies additionally need `!ai` on. A broken
+   LLM no longer silences anyone — slang covers automatically.
 4. **Are they online?** `!status` / `/token list`. A label wake only
    works if that bot is online; generic `jarvis ...` needs any bot up.
 5. **Cooldown** — direct address is rate-limited per user for a few
@@ -164,7 +195,7 @@ since adding bots means pasting raw tokens.
 | `!convo [turns] [topic]` / `!stopconvo` | Bots talk to each other; stop it early |
 | `!react [emoji]` | Army reacts to your message |
 | `!interact [on\|off\|all on\|all off]` | Master switch for people talking to bots (default on) |
-| `!ai [off]` / `!reactmode [off]` / `!autochat [off]` | Ambient reply / reaction / autochat modes |
+| `!ai [off]` / `!reactmode [off]` / `!autochat [on\|off\|auto]` | Ambient reply / reaction / bot-banter modes (banter default: auto) |
 | `!rate <0.02-1>` | Reaction-mode probability |
 | `!status` | Quick counts |
 | `!doctor` | Full diagnostic: bots, voice, ears, sessions, modes, model, TTS, encryption, uptime |
@@ -193,7 +224,10 @@ npm test    # node:test unit tests (no Discord/LLM needed)
 npm run lint
 ```
 
-Tests cover the pure helpers, the interaction decision table (wake
-parsing, election, cooldowns, ambient odds), the store (encryption
-roundtrip, unique labels, corrupt-file backup) and brain (history
-isolation per channel, timeout/error handling) with a mocked fetch.
+Tests cover the slang brain (1000 unique lines per bot, per-bot
+divergence, no-repeat window, reply classification, banter shape),
+the pure helpers, the interaction decision table (wake parsing,
+election, cooldowns, ambient odds), the store (encryption roundtrip,
+unique labels, corrupt-file backup), brain fallback (LLM 500/empty/
+timeout/network and no-LLM mode all answer in slang), intent
+fallback helpers, and the banter state migration.

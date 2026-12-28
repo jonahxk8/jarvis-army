@@ -163,6 +163,7 @@ function wav(pcm) {
 }
 
 export async function transcribe(pcm) {
+  if (!config.stt) return ''; // ears are optional; never crash voice
   const form = new FormData();
   form.append('file', new Blob([wav(pcm)], { type: 'audio/wav' }), 'u.wav');
   form.append('model', config.stt.model);
@@ -185,6 +186,10 @@ const memberOf = (client, userId) => {
 // again on the same connection just swaps the handler, so repeated
 // joins/summons never stack duplicate speaking listeners.
 export function listen(client, onUtterance) {
+  if (!config.stt) {
+    log.warn('listen requested but no STT configured — ears stay off');
+    return false;
+  }
   const conn = client?.user?.id ? connections.get(client.user.id) : null;
   if (!conn) return false;
   const existing = listening.get(client.user.id);

@@ -14,8 +14,12 @@ export function saveState() {
   timer = setTimeout(() => saveJson('state.json', state), 400);
 }
 
+// autoChat is tri-state: true = banter always, false = banter never
+// (explicit !autochat off), null = auto — banter when humans have
+// been active in the channel recently. Auto is the default, so the
+// army actually talks amongst itself without owner setup.
 const DEFAULTS = {
-  reply: false, react: false, autoChat: false, reactRate: 0.15, // interact: see cfg()
+  reply: false, react: false, autoChat: null, reactRate: 0.15, // interact: see cfg()
   emojis: ['🐰', '😂', '💀', '🔥', '👀', '🤖', '😭', '🫡']
 };
 
@@ -24,6 +28,7 @@ export function cfg(channelId) {
   const c = state.channels[channelId];
   c.emojis ??= [...DEFAULTS.emojis];
   c.interact ??= state.interactDefault;
+  if (c.autoChat === undefined) c.autoChat = null;
   return c;
 }
 
@@ -32,19 +37,49 @@ export function guildCfg(guildId) {
   return state.guilds[guildId];
 }
 
+// Channels autopilot should watch: any mode on, or interaction on
+// (banter-auto channels). Banter itself re-checks eligibility.
 export const liveChannels = () =>
-  Object.entries(state.channels).filter(([, c]) => c.reply || c.react || c.autoChat).map(([id]) => id);
+  Object.entries(state.channels)
+    .filter(([, c]) => c.reply || c.react || c.autoChat === true || c.interact !== false)
+    .map(([id]) => id);
+
+// May bots banter here right now? Pure, so the rule is testable:
+// interaction must be on, explicit !autochat off always wins, and
+// auto (null) needs recent human activity.
+export function banterAllowed(c, { humanActive = false } = {}) {
+  if (!c || c.interact === false) return false;
+  if (c.autoChat === false) return false;
+  if (c.autoChat === true) return true;
+  return Boolean(humanActive);
+}
+
+// One-time migration: old versions persisted autoChat:false as the
+// default for every channel they had ever seen, which would block
+// banter-auto forever. Convert those to auto (null) exactly once;
+// an explicit !autochat off after the migration sticks.
+export function migrateState(target) {
+  if (target.banterVersion >= 1) return false;
+  for (const c of Object.values(target.channels ?? {})) {
+    if (c.autoChat === false) c.autoChat = null;
+  }
+  target.banterVersion = 1;
+  return true;
+}
+if (migrateState(state)) saveState();
 
 export const autoJoinGuilds = () =>
   Object.entries(state.guilds).filter(([, g]) => g.autoJoin?.channelId).map(([id, g]) => ({ guildId: id, ...g.autoJoin }));
 
 // Counts for !doctor: channels with each mode on, autojoin guilds.
 export function modeCounts() {
-  const counts = { reply: 0, react: 0, autoChat: 0, autoJoin: 0, interact: 0, interactOff: 0 };
+  const counts = { reply: 0, react: 0, autoChat: 0, banterAuto: 0, banterOff: 0, autoJoin: 0, interact: 0, interactOff: 0 };
   for (const c of Object.values(state.channels)) {
     if (c.reply) counts.reply++;
     if (c.react) counts.react++;
-    if (c.autoChat) counts.autoChat++;
+    if (c.autoChat === true) counts.autoChat++;
+    else if (c.autoChat === false) counts.banterOff++;
+    else counts.banterAuto++;
     if (c.interact === false) counts.interactOff++;
     else counts.interact++;
   }
@@ -66,7 +101,9 @@ export function clearAllModes() {
   const was = modeCounts();
   state.interactDefault = false;
   for (const c of Object.values(state.channels)) {
-    c.reply = false; c.react = false; c.autoChat = false; c.interact = false;
+    // autoChat back to auto (null): interaction off is what silences
+    // banter, so !interact all on fully undoes a !quiet.
+    c.reply = false; c.react = false; c.autoChat = null; c.interact = false;
   }
   for (const g of Object.values(state.guilds)) g.autoJoin = null;
   saveState();

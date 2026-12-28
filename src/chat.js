@@ -1,4 +1,5 @@
-import { cfg } from './state.js';
+import { banterAllowed, cfg } from './state.js';
+import { banterExchange, extractTopic, voiceFor } from './lines.js';
 import { speak } from './voice.js';
 import { maySpeak, think } from './brain.js';
 import { config, log } from './core.js';
@@ -23,13 +24,21 @@ const lastSpokeAt = new Map(); // botId -> timestamp
 const partner = new Map(); // `${channelId}:${userId}` -> { botId, at }
 const userCooldown = new Map(); // userId -> timestamp of last direct reply
 const ambientNextAt = new Map(); // channelId -> earliest next ambient reply
-const botMessages = new Map(); // msgId -> { botId, at }
+const botMessages = new Map(); // msgId -> { botId, at, kind }
+const humanActivity = new Map(); // channelId -> { at, text }
+const chimeNextAt = new Map(); // channelId -> earliest next chime-in
+const botChainNextAt = new Map(); // channelId -> earliest bot-to-bot reply
 
 const MAX_REACTIONS_PER_MSG = 3;
 const SESSION_TTL = 15 * 60_000;
 const CLAIM_TTL = 60 * 60_000;
 const CLAIM_MAX = 500;
 const PLAN_TTL = 5 * 60_000;
+export const HUMAN_ACTIVE_MS = 30 * 60_000;
+const CHIME_CHANCE = 0.2;
+const CHIME_COOLDOWN_MS = 60_000;
+const BOT_CHAIN_CHANCE = 0.35;
+const BOT_CHAIN_COOLDOWN_MS = 20_000;
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const humanDelay = (t) => Math.min(4000, 400 + t.length * 22) + Math.random() * 700;
@@ -87,8 +96,22 @@ export const sessionCount = () => { pruneSessions(); return sessions.size; };
 export const isBusy = (channelId) => running.has(channelId);
 export const convoCount = () => running.size;
 export const interactionStats = () => ({
-  partners: partner.size, trackedBotMessages: botMessages.size
+  partners: partner.size, trackedBotMessages: botMessages.size,
+  activeChannels: humanActivity.size
 });
+
+// Human presence drives banter-auto: bots talk amongst themselves in
+// channels where people have actually been around (last 30 min).
+export function noteHumanActivity(channelId, text = '') {
+  if (!channelId) return;
+  humanActivity.delete(channelId);
+  humanActivity.set(channelId, { at: Date.now(), text: String(text ?? '').slice(0, 300) });
+  pruneMap(humanActivity, { maxAgeMs: HUMAN_ACTIVE_MS, maxSize: CLAIM_MAX });
+}
+export const humanActive = (channelId, now = Date.now()) =>
+  now - (humanActivity.get(channelId)?.at ?? 0) < HUMAN_ACTIVE_MS;
+export const lastHumanTopic = (channelId) =>
+  extractTopic(humanActivity.get(channelId)?.text ?? '');
 
 // Ask a running convo to stop after its current line. Returns false
 // when nothing is running in that channel.
@@ -104,10 +127,10 @@ export function stopAllConvos() {
   return n;
 }
 
-function noteBotMessage(msgId, botId) {
+function noteBotMessage(msgId, botId, kind = 'reply') {
   if (!msgId || !botId) return;
   botMessages.delete(msgId);
-  botMessages.set(msgId, { botId, at: Date.now() });
+  botMessages.set(msgId, { botId, at: Date.now(), kind });
   pruneMap(botMessages, { maxAgeMs: CLAIM_TTL, maxSize: CLAIM_MAX });
 }
 
@@ -255,15 +278,30 @@ function sharedPlan(client, rec, msg) {
 export async function onMessage(client, rec, msg) {
   if (msg.author.bot) {
     if (msg.author.id === client.user.id || !msg.guildId) return;
-    // Replies to humans are interaction, not banter fodder — without
-    // this, autochat bots pile onto every wake/ambient answer.
+    // Replies to humans are interaction, not banter fodder.
     if (msg.reference?.messageId) return;
+    // Our own banter/convo/chime lines never feed the chain — that is
+    // how bot-to-bot talk loops forever.
+    const tracked = botMessages.get(msg.id);
+    if (tracked && tracked.kind !== 'reply') return;
+    if (/^\*\*[^*]+:\*\*/.test(msg.content ?? '')) return; // labelled fallback lines
     const c = cfg(msg.channelId);
-    if (!c.autoChat || !maySpeak(rec, 9000)) return;
-    await line(client, rec, msg, msg.content, { replyTo: false });
+    if (!banterAllowed(c, { humanActive: humanActive(msg.channelId) })) return;
+    // One bot answers a bot message, sometimes, with a channel
+    // cooldown — lively, never a pile-on. Claim before speaking so
+    // every other bot handler for this message stands down.
+    const now = Date.now();
+    if (now < (botChainNextAt.get(msg.channelId) ?? 0)) return;
+    if (Math.random() >= BOT_CHAIN_CHANCE) return;
+    if (!claim(reactCount, `chain:${msg.id}`, 1)) return;
+    if (!maySpeak(rec, 6000)) return;
+    botChainNextAt.set(msg.channelId, now + BOT_CHAIN_COOLDOWN_MS);
+    pruneMap(botChainNextAt, { maxAgeMs: CLAIM_TTL, maxSize: CLAIM_MAX, now });
+    await line(client, rec, msg, msg.content, { replyTo: false, kind: 'chain' });
     return;
   }
 
+  noteHumanActivity(msg.channelId, msg.content);
   const plan = await sharedPlan(client, rec, msg);
   if (!plan) return;
 
@@ -284,17 +322,55 @@ export async function onMessage(client, rec, msg) {
 
   if (plan.action === 'end-session') {
     const sent = await msg.channel.send({
-      content: 'Understood. Standing down.',
+      content: voiceFor(rec).line('signoff'),
       reply: { messageReference: msg.id, failIfNotExists: false }
     }).catch(() => null);
     noteBotMessage(sent?.id, rec.id);
     return;
   }
 
-  await line(client, rec, msg, plan.text, { replyTo: true });
+  const reply = await line(client, rec, msg, plan.text, { replyTo: true });
+  if (reply && msg.guildId) await maybeChimeIn(client, rec, msg, reply);
 }
 
-export async function line(client, rec, msg, text, { replyTo = true } = {}) {
+// After a bot answers a human, another bot sometimes adds one slang
+// line reacting to it. Hard caps: 20% chance, one per minute per
+// channel, never chains (chime lines are tracked and ignored above).
+async function maybeChimeIn(client, rec, msg, replyText) {
+  const c = cfg(msg.channelId);
+  if (c.interact === false) return;
+  const now = Date.now();
+  if (now < (chimeNextAt.get(msg.channelId) ?? 0)) return;
+  if (Math.random() >= CHIME_CHANCE) return;
+  const pool = poolFor(client, rec).filter((e) => e.id !== rec.id);
+  if (!pool.length) return;
+  const entry = pool[Math.floor(Math.random() * pool.length)];
+  chimeNextAt.set(msg.channelId, now + CHIME_COOLDOWN_MS);
+  pruneMap(chimeNextAt, { maxAgeMs: CLAIM_TTL, maxSize: CLAIM_MAX, now });
+  try {
+    await sleep(1500 + Math.random() * 2500);
+    const channel = await channelFor(entry.client, msg.channelId, msg.channel);
+    if (!channel) return;
+    await channel.sendTyping?.().catch(() => {});
+    const text = voiceFor(entry.rec).reply(replyText, {
+      speaker: rec.label, fromBot: true
+    });
+    const sent = await channel.send(text);
+    noteBotMessage(sent?.id, entry.id, 'chime');
+    lastSpokeAt.set(entry.id, Date.now());
+  } catch (e) { log.warn('chime', e.message); }
+}
+
+// The channel as a specific bot sees it, so banter/convo/chime lines
+// are sent BY that bot, not by mother with a label glued on.
+async function channelFor(client, channelId, fallback = null) {
+  const cached = client?.channels?.cache?.get?.(channelId);
+  if (cached) return cached;
+  const fetched = await client?.channels?.fetch?.(channelId).catch(() => null);
+  return fetched ?? fallback;
+}
+
+export async function line(client, rec, msg, text, { replyTo = true, kind = 'reply' } = {}) {
   const channel = msg.channel;
   try {
     if (channel.partial) await channel.fetch().catch(() => {});
@@ -308,38 +384,70 @@ export async function line(client, rec, msg, text, { replyTo = true } = {}) {
     const sent = await channel.send(replyTo
       ? { content: reply, reply: { messageReference: msg.id, failIfNotExists: false } }
       : { content: reply });
-    noteBotMessage(sent?.id, rec.id);
+    noteBotMessage(sent?.id, rec.id, kind);
     lastSpokeAt.set(rec.id, Date.now());
-  } catch (e) { log.error('chat', e.message); }
+    return reply;
+  } catch (e) { log.error('chat', e.message); return null; }
 }
 
+// Bots talking to each other in a channel. Cast of 2-3, each line
+// sent by that bot's own client when available. With no LLM the
+// whole exchange comes from the slang bank (coherent, name-dropping,
+// no repeats); with an LLM each turn thinks, falling back to slang
+// on any failure. Either way it never goes silent mid-convo.
 export async function runConvo(channel, recA, recB, turns,
-  { speakVoice = false, clients = new Map(), topic = null } = {}) {
+  { speakVoice = false, clients = new Map(), topic = null, cast = null } = {}) {
   if (running.has(channel.id)) return 0;
+  const members = (cast?.length ? cast : [recA, recB]).filter(Boolean);
+  if (members.length < 2) return 0;
   running.add(channel.id);
   stopRequested.delete(channel.id);
   let done = 0;
+  const sendAs = async (rec, text) => {
+    const cl = clients.get(rec.id);
+    const own = cl ? await channelFor(cl, channel.id, null) : null;
+    const sent = own
+      ? await own.send(text)
+      : await channel.send(`**${rec.label}:** ${text}`);
+    noteBotMessage(sent?.id, rec.id, 'convo');
+    lastSpokeAt.set(rec.id, Date.now());
+    if (speakVoice && cl) speak(cl, text, rec.pitch);
+    done++;
+  };
   try {
-    let last = topic ? `the topic is: ${topic}` : 'the room has gone quiet';
-    let who = 'System';
-    for (let i = 0; i < turns; i++) {
-      if (stopRequested.has(channel.id)) break;
-      const cur = i % 2 === 0 ? recA : recB;
-      const other = i % 2 === 0 ? recB : recA;
-      const text = await think(cur, {
-        speaker: who, text: last, others: [other.label],
-        contextId: `convo:${channel.id}`
-      });
-      if (stopRequested.has(channel.id)) break;
-      await channel.sendTyping().catch(() => {});
-      await sleep(humanDelay(text));
-      const sent = await channel.send(`**${cur.label}:** ${text}`);
-      noteBotMessage(sent?.id, cur.id);
-      lastSpokeAt.set(cur.id, Date.now());
-      const cl = clients.get(cur.id);
-      if (speakVoice && cl) speak(cl, text, cur.pitch);
-      last = text; who = cur.label; done++;
-      await sleep(500);
+    if (!config.llm) {
+      const exchange = banterExchange(members, { turns, topic });
+      for (const entry of exchange) {
+        if (stopRequested.has(channel.id)) break;
+        const rec = members.find((m) => m.label === entry.label) ?? members[0];
+        const cl = clients.get(rec.id);
+        const own = cl ? await channelFor(cl, channel.id, channel) : channel;
+        await own.sendTyping?.().catch(() => {});
+        await sleep(humanDelay(entry.text));
+        if (stopRequested.has(channel.id)) break;
+        await sendAs(rec, entry.text);
+        await sleep(600 + Math.random() * 900);
+      }
+    } else {
+      let last = topic ? `the topic is: ${topic}` : 'the room has gone quiet';
+      let who = 'System';
+      for (let i = 0; i < turns; i++) {
+        if (stopRequested.has(channel.id)) break;
+        const cur = members[i % members.length];
+        const others = members.filter((m) => m.id !== cur.id).map((m) => m.label);
+        const text = await think(cur, {
+          speaker: who, text: last, others,
+          contextId: `convo:${channel.id}`
+        });
+        if (stopRequested.has(channel.id)) break;
+        const cl = clients.get(cur.id);
+        const own = cl ? await channelFor(cl, channel.id, channel) : channel;
+        await own.sendTyping?.().catch(() => {});
+        await sleep(humanDelay(text));
+        await sendAs(cur, text);
+        last = text; who = cur.label;
+        await sleep(500);
+      }
     }
   } catch (e) { log.error('convo', e.message); }
   finally {
@@ -365,4 +473,5 @@ export function resetChannelMemory() {
   sessions.clear(); reactCount.clear();
   plans.clear(); partner.clear(); userCooldown.clear();
   ambientNextAt.clear(); botMessages.clear(); lastSpokeAt.clear();
+  humanActivity.clear(); chimeNextAt.clear(); botChainNextAt.clear();
 }

@@ -3,12 +3,13 @@ import { attachEars, detachEars, joinAll, live } from './army.js';
 import { connections, join, leave, listenerCount, speak } from './voice.js';
 import { memoryStats, reset } from './brain.js';
 import {
-  convoCount, endAllSessions, endSession, reactAll, resetChannelMemory,
+  convoCount, endAllSessions, endSession, interactionStats,
+  noteHumanActivity, reactAll, resetChannelMemory,
   runConvo, sessionCount, startSession, stopAllConvos, stopConvo
 } from './chat.js';
 import { cfg, clearAllModes, modeCounts, saveState, setInteractAll } from './state.js';
 import { refresh } from './autopilot.js';
-import { config, ttsProvider } from './core.js';
+import { brainMode, config, ttsProvider } from './core.js';
 import { cleanLabel, clamp, parseCommand, traitFor, truncate } from './util.js';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -17,7 +18,9 @@ const lastSaid = new Map();
 const MAX_SAY_CHARS = 300;
 
 export function trackMessage(m) {
-  if (m.author.bot || !m.content) return;
+  if (m.author.bot) return;
+  if (m.guildId) noteHumanActivity(m.channelId, m.content);
+  if (!m.content) return;
   lastSaid.delete(m.channelId);
   lastSaid.set(m.channelId, m.content);
   while (lastSaid.size > 200) lastSaid.delete(lastSaid.keys().next().value);
@@ -66,8 +69,9 @@ export async function route(msg) {
       return msg.reply([
         `bots ${live.size}/${store.all().length} online · ${connections.size} in voice · ears ${listeners} set, ${listenerCount()} attached`,
         `sessions ${sessionCount()} · convos ${convoCount()} · followers ${followers.size} · memory contexts ${memoryStats().contexts}`,
-        `modes — interact on ${modes.interact} ch, off ${modes.interactOff} ch · reply ${modes.reply} ch · react ${modes.react} ch · autochat ${modes.autoChat} ch · autojoin ${modes.autoJoin} guild(s)`,
-        `llm ${config.llm.model} · tts ${ttsProvider()} · tokens ${config.tokensKey ? 'encrypted (TOKENS_KEY set)' : 'PLAINTEXT (no TOKENS_KEY)'}`,
+        `modes — interact on ${modes.interact} ch, off ${modes.interactOff} ch · reply ${modes.reply} ch · react ${modes.react} ch · banter on ${modes.autoChat} ch, auto ${modes.banterAuto} ch, off ${modes.banterOff} ch · autojoin ${modes.autoJoin} guild(s)`,
+        `brain ${brainMode()} · stt ${config.stt ? config.stt.model : 'off (no STT configured)'} · tts ${ttsProvider()} · tokens ${config.tokensKey ? 'encrypted (TOKENS_KEY set)' : 'PLAINTEXT (no TOKENS_KEY)'}`,
+        `limited bots ${store.all().filter((b) => b.limited && live.has(b.id)).length} (no Message Content intent — mentions/DMs only) · human-active channels ${interactionStats().activeChannels}`,
         `uptime ${fmtUptime(process.uptime())} · prefix ${config.prefix} · max bots ${config.maxBots}`
       ].join('\n'));
     }
@@ -216,9 +220,15 @@ export async function route(msg) {
 
     case 'autochat': {
       const c = cfg(msg.channelId);
-      c.autoChat = (arg || 'on').toLowerCase() !== 'off';
+      const word = (arg || 'on').toLowerCase();
+      if (!['on', 'off', 'auto'].includes(word)) {
+        return msg.reply(`usage: ${config.prefix}autochat [on|off|auto] — auto (default) banters when people are around`);
+      }
+      c.autoChat = word === 'on' ? true : word === 'off' ? false : null;
       saveState(); refresh();
-      return msg.reply(`autochat ${c.autoChat ? 'on' : 'off'}.`);
+      return msg.reply(word === 'auto'
+        ? 'autochat auto — bots banter here when people have been around recently.'
+        : `autochat ${word}${word === 'on' ? ' — bots banter here on their own' : ' — no bot banter here'}.`);
     }
 
     case 'rate': {
@@ -304,7 +314,8 @@ export async function route(msg) {
     case 'status':
       return msg.reply(
         `online ${live.size}/${store.all().length} · voice ${connections.size} · ears ` +
-        `${store.all().filter((b) => b.listener).length} · sessions ${sessionCount()}`
+        `${store.all().filter((b) => b.listener).length} · sessions ${sessionCount()} · ` +
+        `limited ${store.all().filter((b) => b.limited && live.has(b.id)).length} · brain ${brainMode()}`
       );
 
     case 'reset':

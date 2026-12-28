@@ -113,7 +113,7 @@ mother.on(Events.InteractionCreate, async (i) => {
     }
 
     if (sub === 'list') {
-      const rows = store.all().map((b) => `${live.has(b.id) ? '🟢' : '⚪'} ${b.label}${b.lastError ? ` — ${b.lastError}` : ''}`);
+      const rows = store.all().map((b) => `${live.has(b.id) ? '🟢' : '⚪'} ${b.label}${b.limited && live.has(b.id) ? ' (limited: no Message Content)' : ''}${b.lastError ? ` — ${b.lastError}` : ''}`);
       return i.editReply(rows.join('\n').slice(0, 1900) || 'empty.');
     }
 

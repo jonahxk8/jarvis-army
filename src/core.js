@@ -11,19 +11,31 @@ const need = (k) => {
   return v;
 };
 
+// The LLM is OPTIONAL. Without a complete LLM_* set the army runs on
+// the local slang brain (src/lines.js) instead of exiting at boot —
+// a missing key must never mean silent bots. Same for STT: no
+// endpoint/key means ears stay off, everything else still works.
+const llmEnv = {
+  baseUrl: normalizeBaseUrl(process.env.LLM_BASE_URL),
+  key: process.env.LLM_API_KEY || null,
+  model: process.env.LLM_MODEL || null
+};
+const llm = llmEnv.baseUrl && llmEnv.key && llmEnv.model ? llmEnv : null;
+if (!llm && (llmEnv.baseUrl || llmEnv.key || llmEnv.model)) {
+  console.warn('[config] LLM_* incomplete (need base URL, key, and model) — using local slang brain');
+}
+const sttEnv = {
+  baseUrl: normalizeBaseUrl(process.env.STT_BASE_URL || process.env.LLM_BASE_URL),
+  key: process.env.STT_API_KEY || process.env.LLM_API_KEY || null,
+  model: process.env.STT_MODEL || 'whisper-large-v3-turbo'
+};
+const stt = sttEnv.baseUrl && sttEnv.key ? sttEnv : null;
+
 export const config = {
   motherToken: need('MOTHER_TOKEN'),
   ownerId: need('OWNER_ID'),
-  llm: {
-    baseUrl: normalizeBaseUrl(need('LLM_BASE_URL')),
-    key: need('LLM_API_KEY'),
-    model: need('LLM_MODEL')
-  },
-  stt: {
-    baseUrl: normalizeBaseUrl(process.env.STT_BASE_URL || process.env.LLM_BASE_URL),
-    key: process.env.STT_API_KEY || process.env.LLM_API_KEY,
-    model: process.env.STT_MODEL || 'whisper-large-v3-turbo'
-  },
+  llm,
+  stt,
   elevenLabs: process.env.ELEVENLABS_API_KEY || null,
   openai: process.env.OPENAI_API_KEY || null,
   tokensKey: process.env.TOKENS_KEY || null,
@@ -37,6 +49,10 @@ export const config = {
   level: process.env.LOG_LEVEL || 'info',
   prod: process.env.NODE_ENV === 'production'
 };
+
+// Which brain answers chat — for !doctor, never the key.
+export const brainMode = () =>
+  config.llm ? `llm (${config.llm.model}, local slang fallback)` : 'local slang (no LLM configured)';
 
 // Which TTS provider speak() will use — for !doctor, never the key.
 export const ttsProvider = () =>
@@ -58,6 +74,8 @@ export const log = {
   info: (...a) => emit('info', a), debug: (...a) => emit('debug', a)
 };
 
+if (!config.llm) log.info('no LLM configured — local slang brain active, bots will still talk');
+if (!config.stt) log.info('no STT configured — voice listening disabled, chat/TTS unaffected');
 if (!config.tokensKey && config.prod) log.warn('TOKENS_KEY unset — store will be plaintext');
 
 let stats = () => ({ online: 0, total: 0, inVoice: 0 });

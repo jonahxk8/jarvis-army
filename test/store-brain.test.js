@@ -18,6 +18,7 @@ process.env.DATA_DIR = dataDir;
 const { config } = await import('../src/core.js');
 const { loadJson, saveJson, seal, store, unseal } = await import('../src/store.js');
 const brain = await import('../src/brain.js');
+const { banterAllowed, migrateState } = await import('../src/state.js');
 
 after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
 
@@ -132,23 +133,77 @@ test('reset(botId) wipes only that bot, across contexts', async () => {
   assert.doesNotMatch(sent, /second message/);
 });
 
-test('think surfaces llm errors instead of crashing on empty choices', async () => {
+test('think falls back to slang on llm errors instead of going silent', async () => {
+  // Intentionally changed in v1.4.0: this used to assert rejects.
+  // A dead LLM must never mean silent bots.
   responder = () => ({ ok: false, status: 500, json: async () => ({}) });
-  await assert.rejects(
-    brain.think(rec, { speaker: 'Jiah', text: 'x', contextId: 'text:1' }), /llm 500/);
+  const on500 = await brain.think(rec, { speaker: 'Jiah', text: 'yo', contextId: 'text:1' });
+  assert.ok(typeof on500 === 'string' && on500.length > 1);
 
   responder = () => ({ ok: true, json: async () => ({ choices: [] }) });
-  await assert.rejects(
-    brain.think(rec, { speaker: 'Jiah', text: 'x', contextId: 'text:1' }), /no reply/);
+  const onEmpty = await brain.think(rec, { speaker: 'Jiah', text: 'yo', contextId: 'text:1' });
+  assert.ok(onEmpty.length > 1);
 
   responder = () => { throw Object.assign(new Error('aborted'), { name: 'TimeoutError' }); };
-  await assert.rejects(
-    brain.think(rec, { speaker: 'Jiah', text: 'x', contextId: 'text:1' }), /timed out/);
+  const onTimeout = await brain.think(rec, { speaker: 'Jiah', text: 'how are you', contextId: 'text:1' });
+  assert.ok(onTimeout.length > 1);
+
+  responder = () => { throw new Error('fetch failed'); };
+  const onNetwork = await brain.think(rec, { speaker: 'Jiah', text: 'im bored', contextId: 'text:1' });
+  assert.ok(onNetwork.length > 1);
 
   responder = () => ({
     ok: true,
     json: async () => ({ choices: [{ message: { content: 'Back, sir.' } }] })
   });
+});
+
+test('think works with no LLM configured at all (local slang)', async () => {
+  const saved = config.llm;
+  config.llm = null;
+  try {
+    assert.equal(brain.brainMode(), 'local slang');
+    requests = [];
+    const out = await brain.think(rec,
+      { speaker: 'Jiah', text: 'what do you think about ranked', contextId: 'text:local' });
+    assert.ok(out.length > 1);
+    assert.equal(requests.length, 0, 'no fetch attempted without an LLM');
+    // Banter between bots also works locally.
+    const a = await brain.think(rec,
+      { speaker: 'friday', text: 'yo jarvis you awake', others: ['friday'], contextId: 'convo:1' });
+    const b = await brain.think({ id: 'btest2', label: 'friday' },
+      { speaker: 'jarvis', text: a, others: ['jarvis'], contextId: 'convo:1' });
+    assert.ok(a.length > 1 && b.length > 1 && a !== b);
+  } finally {
+    config.llm = saved;
+  }
+});
+
+test('banter state migration: old autoChat:false defaults become auto once', () => {
+  const legacy = {
+    channels: {
+      a: { autoChat: false }, // old persisted default
+      b: { autoChat: true },
+      c: {}
+    },
+    guilds: {}
+  };
+  assert.equal(migrateState(legacy), true);
+  assert.equal(legacy.channels.a.autoChat, null);
+  assert.equal(legacy.channels.b.autoChat, true);
+  // Explicit off AFTER migration sticks (no second migration).
+  legacy.channels.a.autoChat = false;
+  assert.equal(migrateState(legacy), false);
+  assert.equal(legacy.channels.a.autoChat, false);
+});
+
+test('banterAllowed: auto needs humans, explicit on/off always wins', () => {
+  assert.equal(banterAllowed({ interact: true, autoChat: null }, { humanActive: true }), true);
+  assert.equal(banterAllowed({ interact: true, autoChat: null }, { humanActive: false }), false);
+  assert.equal(banterAllowed({ interact: true, autoChat: true }, { humanActive: false }), true);
+  assert.equal(banterAllowed({ interact: true, autoChat: false }, { humanActive: true }), false);
+  assert.equal(banterAllowed({ interact: false, autoChat: true }, { humanActive: true }), false);
+  assert.equal(banterAllowed(null, { humanActive: true }), false);
 });
 
 test('maySpeak rate-limits per bot', () => {

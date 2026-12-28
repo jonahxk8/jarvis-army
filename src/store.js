@@ -76,7 +76,7 @@ export const store = {
       token,
       label: uniqueLabel(cleanLabel(label) || `bot${state.bots.length + 1}`,
         state.bots.map((b) => b.label)),
-      enabled: true, follow: false, listener: false,
+      enabled: true, follow: false, listener: false, limited: false,
       pitch: Number((0.92 + Math.random() * 0.2).toFixed(2)),
       discordId: null, lastError: null
     };
