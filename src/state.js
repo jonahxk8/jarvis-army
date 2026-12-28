@@ -10,12 +10,15 @@ export function saveState() {
   timer = setTimeout(() => saveJson('state.json', state), 400);
 }
 
-const DEFAULTS = { reply: false, react: false, autoChat: false, reactRate: 0.15, emojis: ['🐰', '😂', '💀', '🔥', '👀', '🤖', '😭', '🫡'] };
+const DEFAULTS = {
+  reply: false, react: false, autoChat: false, reactRate: 0.15,
+  emojis: ['🐰', '😂', '💀', '🔥', '👀', '🤖', '😭', '🫡']
+};
 
 export function cfg(channelId) {
-  state.channels[channelId] ??= { ...DEFAULTS };
+  state.channels[channelId] ??= { ...DEFAULTS, emojis: [...DEFAULTS.emojis] };
   const c = state.channels[channelId];
-  c.emojis ??= DEFAULTS.emojis;
+  c.emojis ??= [...DEFAULTS.emojis];
   return c;
 }
 
