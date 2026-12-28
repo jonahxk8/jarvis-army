@@ -6,6 +6,7 @@ import { maySpeak, think } from './brain.js';
 import { onMessage as chatMessage, setResponderPool } from './chat.js';
 import { redactTokens } from './util.js';
 import { intentsFor, isDisallowedIntentsError } from './intents.js';
+import { reapplyNickname, summarizeNickResults } from './names.js';
 
 export const live = new Map();
 const spawning = new Set();
@@ -18,7 +19,10 @@ const intentBits = (limited) =>
 setResponderPool(() => [...live.entries()]
   .map(([id, client]) => {
     const rec = store.byId(id) ?? client.jarvis;
-    return { id, label: rec?.label, discordId: client.user?.id, client, rec };
+    return {
+      id, label: rec?.label, displayName: rec?.displayName, aliases: rec?.aliases,
+      discordId: client.user?.id, client, rec
+    };
   })
   .filter((e) => e.rec && e.discordId));
 
@@ -53,6 +57,16 @@ export async function spawn(rec, retries = 3) {
         log.info(limited
           ? `online (limited, no Message Content intent): ${rec.label} — mentions/DMs still work; enable the intent in the Developer Portal for full chat`
           : `online: ${rec.label}`);
+        // Re-apply a persisted rename as guild nicknames (best-
+        // effort, skips servers already correct, never blocks boot).
+        if (rec.displayName) {
+          reapplyNickname(client, rec)
+            .then((results) => {
+              const summary = summarizeNickResults(results, rec.displayName);
+              if (summary) log.info(`[${rec.label}] rename re-apply: ${summary}`);
+            })
+            .catch((e) => log.warn(`[${rec.label}] rename re-apply failed: ${e.message}`));
+        }
         return client;
       } catch (e) {
         client.destroy();

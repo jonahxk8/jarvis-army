@@ -21,6 +21,7 @@ import { createPackCooldown, createPackSession, parsePackTrigger } from './pack.
 import { maySpeak, think } from './brain.js';
 import { config, log } from './core.js';
 import { claimSlot, pruneMap } from './util.js';
+import { effectiveSpeed, scaleDelay } from './speed.js';
 import {
   AMBIENT_COOLDOWN_MAX_MS, AMBIENT_COOLDOWN_MIN_MS, CONTINUITY_MS,
   USER_COOLDOWN_MS, decideInteraction, electResponder, isAmbientWorthy,
@@ -74,7 +75,15 @@ const BOT_CHAIN_CHANCE = 0.35;
 const BOT_CHAIN_COOLDOWN_MS = 20_000;
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const humanDelay = (t) => Math.min(4000, 400 + t.length * 22) + Math.random() * 700;
+// Chat speed (!speed): scales pacing delays only — budget and
+// cooldowns are untouched, so instant can't become spam.
+// channelId null (DMs) = global speed.
+export const speedFor = (channelId) =>
+  effectiveSpeed(channelId ? cfg(channelId) : null, state.chatSpeed);
+const paceSleep = (channelId, ms) => sleep(scaleDelay(ms, speedFor(channelId)));
+const humanDelay = (t, channelId = null) =>
+  scaleDelay(Math.min(4000, 400 + t.length * 22) + Math.random() * 700,
+    speedFor(channelId));
 
 const claim = (map, id, cap) => {
   pruneMap(map, { maxAgeMs: CLAIM_TTL, maxSize: CLAIM_MAX });
@@ -92,7 +101,8 @@ function poolFor(client, rec) {
   const entries = pool.filter((e) => e?.id && e?.client && e?.rec);
   if (entries.some((e) => e.id === rec.id)) return entries;
   return [...entries, {
-    id: rec.id, label: rec.label, discordId: client.user?.id, client, rec
+    id: rec.id, label: rec.label, displayName: rec.displayName, aliases: rec.aliases,
+    discordId: client.user?.id, client, rec
   }];
 }
 
@@ -171,7 +181,7 @@ export async function startPack(pool, channel, target, rounds = 10) {
       const found = entryFor(pool, entry.label) ?? pool[0];
       if (!found) break;
       await sendAsBot(found.client, found.rec, channel, entry.text, 'game');
-      await sleep(700 + Math.random() * 1100);
+      await paceSleep(channel.id, 700 + Math.random() * 1100);
     }
   } finally {
     if (packSessions.get(channel.id)?.session === session) {
@@ -259,7 +269,8 @@ async function planFor(client, rec, msg) {
   const isDM = !msg.guildId;
   const c = isDM ? null : cfg(msg.channelId);
   const pinned = isDM ? null : sessionOf(msg.channelId, msg.author.id);
-  const wake = parseWake(msg.content, pool.map((e) => e.label));
+  // Wake by label, display name, or old label (renamed bots).
+  const wake = parseWake(msg.content, pool.map((e) => e.rec ?? e));
   const mentionedIds = new Set(
     [...(msg.mentions?.users?.keys?.() ?? [])]
       .filter((id) => pool.some((e) => e.discordId === id)));
@@ -536,7 +547,7 @@ export async function onMessage(client, rec, msg) {
     const c = msg.guildId ? cfg(msg.channelId) : null;
     if (plan.reactAllowed && c && Math.random() < c.reactRate
       && claim(reactCount, msg.id, MAX_REACTIONS_PER_MSG)) {
-      await sleep(Math.random() * 1600);
+      await paceSleep(msg.channelId, Math.random() * 1600);
       const emoji = c.emojis[Math.floor(Math.random() * c.emojis.length)];
       await msg.react(emoji).catch(() => {});
     }
@@ -611,7 +622,7 @@ async function maybeChimeIn(client, rec, msg, replyText) {
   chimeNextAt.set(msg.channelId, now + CHIME_COOLDOWN_MS);
   pruneMap(chimeNextAt, { maxAgeMs: CLAIM_TTL, maxSize: CLAIM_MAX, now });
   try {
-    await sleep(1500 + Math.random() * 2500);
+    await paceSleep(msg.channelId, 1500 + Math.random() * 2500);
     const channel = await channelFor(entry.client, msg.channelId, msg.channel);
     if (!channel) return;
     await channel.sendTyping?.().catch(() => {});
@@ -665,13 +676,16 @@ export async function line(client, rec, msg, text,
       ownerTrends: state.trends ?? []
     });
     // Human delivery: sometimes two short messages, fitting reaction.
-    const delivery = deliveryPlan(reply, { sentiment, vibe: plan?.vibe ?? 'normal' });
+    const delivery = deliveryPlan(reply, {
+      sentiment, vibe: plan?.vibe ?? 'normal',
+      speed: speedFor(msg.guildId ? msg.channelId : null)
+    });
     if (delivery.reaction && replyTo) {
       msg.react(delivery.reaction).catch(() => {});
     }
     let first = true;
     for (const part of delivery.parts) {
-      await sleep(delivery.delays[delivery.parts.indexOf(part)] ?? humanDelay(part));
+      await sleep(delivery.delays[delivery.parts.indexOf(part)] ?? humanDelay(part, msg.guildId ? msg.channelId : null));
       const sent = await channel.send(replyTo && first
         ? { content: part, reply: { messageReference: msg.id, failIfNotExists: false } }
         : { content: part });
@@ -727,10 +741,10 @@ export async function runConvo(channel, recA, recB, turns,
         const cl = clients.get(rec.id);
         const own = cl ? await channelFor(cl, channel.id, channel) : channel;
         await own.sendTyping?.().catch(() => {});
-        await sleep(humanDelay(entry.text));
+        await sleep(humanDelay(entry.text, channel.id));
         if (stopRequested.has(channel.id)) break;
         await sendAs(rec, entry.text);
-        await sleep(600 + Math.random() * 900);
+        await paceSleep(channel.id, 600 + Math.random() * 900);
       }
     } else {
       let last = topic ? `the topic is: ${topic}` : 'the room has gone quiet';
@@ -747,10 +761,10 @@ export async function runConvo(channel, recA, recB, turns,
         const cl = clients.get(cur.id);
         const own = cl ? await channelFor(cl, channel.id, channel) : channel;
         await own.sendTyping?.().catch(() => {});
-        await sleep(humanDelay(text));
+        await sleep(humanDelay(text, channel.id));
         await sendAs(cur, text);
         last = text; who = cur.label;
-        await sleep(500);
+        await paceSleep(channel.id, 500);
       }
     }
   } catch (e) { log.error('convo', e.message); }
@@ -769,7 +783,7 @@ export async function sendAsBot(client, rec, channel, text, kind = 'reply') {
     const own = await channelFor(client, channel.id, channel);
     if (!own) return null;
     await own.sendTyping?.().catch(() => {});
-    await sleep(humanDelay(text));
+    await sleep(humanDelay(text, channel.id));
     const sent = await own.send(text);
     budget.record(channel.id);
     noteBotMessage(sent?.id, rec.id, kind, {
@@ -789,7 +803,7 @@ async function sendGameLines(pool, channel, lines) {
     const found = entryFor(pool, entry.label) ?? pool[0];
     if (!found) break;
     await sendAsBot(found.client, found.rec, channel, entry.text, 'game');
-    await sleep(500 + Math.random() * 900);
+    await paceSleep(channel.id, 500 + Math.random() * 900);
   }
 }
 
@@ -834,7 +848,7 @@ async function runGame(client, rec, msg, plan) {
         await sent.react('1️⃣').catch(() => {});
         await sent.react('2️⃣').catch(() => {});
       }
-      await sleep(4000 + Math.random() * 4000);
+      await paceSleep(channel.id, 4000 + Math.random() * 4000);
       await sendGameLines(pool, channel, votes);
     } else if (game === 'story') {
       const opener = storyOpener(cast, { topic });
@@ -1005,7 +1019,7 @@ export async function reactAll(msg, clients, emoji, count = 6) {
     await b.rest
       .put(`/channels/${msg.channelId}/messages/${msg.id}/reactions/${encodeURIComponent(emoji)}/@me`)
       .then(() => n++).catch(() => {});
-    await sleep(140);
+    await paceSleep(msg.channelId, 140);
   }
   return n;
 }

@@ -209,7 +209,7 @@ answers each message; the whole army never piles on.
 | How | Example | Who answers |
 | --- | --- | --- |
 | Say the name | `jarvis what do you think` · `hey jarvis, status?` | One elected bot (whoever spoke least recently, or the one you last talked to) |
-| Use a bot's label | `friday thoughts?` | That bot |
+| Use a bot's label or display name | `friday thoughts?` · `big jarvis prime thoughts?` | That bot (old labels keep working after a rename) |
 | @mention | `@jarvis2 you seeing this` | That bot (one of them, if you mention several) |
 | Reply to a bot's message | (Discord reply) `say more` | That same bot, keeping the thread |
 | DM a bot | `hello` | The bot you DM'd |
@@ -316,11 +316,27 @@ since adding bots means pasting raw tokens.
 | `!rate <0.02-1>` | Reaction-mode probability |
 | `!status` | Quick counts |
 | `!doctor` | Full diagnostic: bots, voice, ears, sessions, modes, model, TTS, encryption, uptime |
-| `!rename <old> <new>` | Rename a bot (labels are always unique) |
+| `!names` | List bots: label, display name, online/offline |
+| `!rename <old-label\|@bot> <new name...>` | Rename a bot for real: sets its **server nickname** in every server it's in (multi-word, up to 32 chars). Internal label becomes a unique slug of the name; old label still works for commands/wake. `!rename <old> reset` clears the nickname back to default |
 | `!pitch <label> <0.7-1.4>` | Set a bot's voice pitch |
 | `!reset` | Wipe conversation memory and sessions |
 | `!vibe chill\|normal\|chaotic` | Channel energy: scales banter, chime-ins, ambient, roast heat (budget still caps) |
+| `!speed slow\|normal\|fast\|instant\|<0.25-4>` | Chat speed in this channel: scales typing/split/banter/convo/game/pack/chime-in pacing. `!speed` shows current, `!speed global <...>` sets everywhere, `!speed reset` clears the channel override. Pacing only — the per-channel message budget and cooldowns still apply, even on instant |
 | `!quiet` | Panic switch: sessions, convos, games, followers, interaction, modes, autojoin all off, everyone leaves voice — bots stay online |
+
+### Renaming bots
+
+`!rename friday Big Jarvis Prime` changes the name people actually
+see: it sets that bot's **guild nickname** in every server it's in,
+persists it, and re-applies it on boot (skipping servers where it's
+already correct). It deliberately does **not** change the bot's
+global Discord username — Discord rate-limits bot username changes
+hard (a couple per hour) and they're global, while nicknames are
+instant and per-server. The bot needs the **Change Nickname**
+permission (or Manage Nicknames) in a server; without it the rename
+is still saved and the reply tells you which servers failed and why.
+DMs and other servers where the bot has no nickname show its
+original username. `!rename <old> reset` clears the nickname.
 
 ## Security notes
 

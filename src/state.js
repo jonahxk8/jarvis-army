@@ -1,4 +1,5 @@
 import { loadJson, saveJson } from './store.js';
+import { normalizeSpeed } from './speed.js';
 
 export const state = loadJson('state.json', { channels: {}, guilds: {} });
 state.channels ??= {};
@@ -13,6 +14,8 @@ state.people ??= {};
 state.botSocial ??= {};
 // Owner-added live trends (!trend add), woven into banter/replies.
 state.trends = Array.isArray(state.trends) ? state.trends.slice(0, 50) : [];
+// Global chat speed (!speed global ...); channels may override.
+state.chatSpeed = normalizeSpeed(state.chatSpeed);
 
 let timer = null;
 export function saveState() {
@@ -27,6 +30,7 @@ export function saveState() {
 const DEFAULTS = {
   reply: false, react: false, autoChat: null, reactRate: 0.15, // interact: see cfg()
   vibe: 'normal', // chill | normal | chaotic — scales liveliness, never the budget
+  speed: null, // chat-speed override (!speed ...); null = use global
   emojis: ['🐰', '😂', '💀', '🔥', '👀', '🤖', '😭', '🫡']
 };
 
@@ -37,6 +41,8 @@ export function cfg(channelId) {
   c.interact ??= state.interactDefault;
   if (c.autoChat === undefined) c.autoChat = null;
   if (!['chill', 'normal', 'chaotic'].includes(c.vibe)) c.vibe = 'normal';
+  c.speed = c.speed === null || c.speed === undefined
+    ? null : normalizeSpeed(c.speed, null);
   return c;
 }
 
@@ -87,6 +93,17 @@ export function migrateState(target) {
     target.stateVersion = 2;
     changed = true;
   }
+  // v3 (v2.1.0): chat speed — global default normal, per-channel
+  // override null (inherit). Existing channels untouched otherwise.
+  if (!(target.stateVersion >= 3)) {
+    target.chatSpeed = normalizeSpeed(target.chatSpeed);
+    for (const c of Object.values(target.channels ?? {})) {
+      c.speed = c.speed === null || c.speed === undefined
+        ? null : normalizeSpeed(c.speed, null);
+    }
+    target.stateVersion = 3;
+    changed = true;
+  }
   return changed;
 }
 if (migrateState(state)) saveState();
@@ -96,7 +113,7 @@ export const autoJoinGuilds = () =>
 
 // Counts for !doctor: channels with each mode on, autojoin guilds.
 export function modeCounts() {
-  const counts = { reply: 0, react: 0, autoChat: 0, banterAuto: 0, banterOff: 0, autoJoin: 0, interact: 0, interactOff: 0, vibeChill: 0, vibeNormal: 0, vibeChaotic: 0 };
+  const counts = { reply: 0, react: 0, autoChat: 0, banterAuto: 0, banterOff: 0, autoJoin: 0, interact: 0, interactOff: 0, vibeChill: 0, vibeNormal: 0, vibeChaotic: 0, speedOverrides: 0 };
   for (const c of Object.values(state.channels)) {
     if (c.reply) counts.reply++;
     if (c.react) counts.react++;
@@ -108,6 +125,7 @@ export function modeCounts() {
     if (c.vibe === 'chill') counts.vibeChill++;
     else if (c.vibe === 'chaotic') counts.vibeChaotic++;
     else counts.vibeNormal++;
+    if (c.speed !== null && c.speed !== undefined) counts.speedOverrides++;
   }
   counts.autoJoin = autoJoinGuilds().length;
   return counts;

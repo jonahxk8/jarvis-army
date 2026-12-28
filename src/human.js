@@ -6,6 +6,7 @@
 // bottom. rng and clock are injectable everywhere for tests.
 
 import { extractTopic } from './lines.js';
+import { scaleDelay } from './speed.js';
 
 const clamp01 = (n) => Math.min(1, Math.max(0, n));
 
@@ -169,7 +170,7 @@ const REACTIONS = {
 export const typingDelay = (text, rng = Math.random) =>
   Math.round(Math.min(4200, 350 + String(text ?? '').length * 24) * (0.7 + rng() * 0.7));
 
-export function deliveryPlan(text, { rng = Math.random, sentiment = null, vibe = 'normal' } = {}) {
+export function deliveryPlan(text, { rng = Math.random, sentiment = null, vibe = 'normal', speed = 1 } = {}) {
   let body = String(text ?? '').trim();
   let parts = null;
   // LLM may emit the ||| delimiter for a deliberate two-parter.
@@ -198,7 +199,9 @@ export function deliveryPlan(text, { rng = Math.random, sentiment = null, vibe =
     ? pool[Math.floor(rng() * pool.length) % pool.length] : null;
   return {
     parts,
-    delays: parts.map((p, i) => typingDelay(p, rng) + (i ? 500 + rng() * 900 : 0)),
+    // Typing delay + split-message gap, scaled by chat speed.
+    delays: parts.map((p, i) =>
+      scaleDelay(typingDelay(p, rng) + (i ? 500 + rng() * 900 : 0), speed, rng)),
     reaction
   };
 }

@@ -59,13 +59,25 @@ export function saveJson(name, value) {
 let state = loadJson('tokens.json', { bots: [] });
 state.bots ??= [];
 // Older records stored pitch as a string; normalize on load.
-for (const b of state.bots) if (b.pitch !== undefined) b.pitch = Number(b.pitch) || 1;
+// displayName/aliases arrived with real renaming (v2.1.0).
+for (const b of state.bots) {
+  if (b.pitch !== undefined) b.pitch = Number(b.pitch) || 1;
+  b.displayName ??= null;
+  if (!Array.isArray(b.aliases)) b.aliases = [];
+}
 const save = () => saveJson('tokens.json', state);
 
 export const store = {
   all: () => state.bots,
   enabled: () => state.bots.filter((b) => b.enabled),
-  get: (label) => state.bots.find((b) => b.label.toLowerCase() === String(label).toLowerCase()),
+  // Resolve by label, then old label (alias), then display name —
+  // so commands keep working after a rename.
+  get: (label) => {
+    const wanted = String(label).toLowerCase();
+    return state.bots.find((b) => b.label.toLowerCase() === wanted)
+      ?? state.bots.find((b) => (b.aliases ?? []).some((a) => String(a).toLowerCase() === wanted))
+      ?? state.bots.find((b) => b.displayName && b.displayName.toLowerCase() === wanted);
+  },
   byId: (id) => state.bots.find((b) => b.id === id),
   has: (token) => state.bots.some((b) => b.token === token),
 
@@ -76,6 +88,7 @@ export const store = {
       token,
       label: uniqueLabel(cleanLabel(label) || `bot${state.bots.length + 1}`,
         state.bots.map((b) => b.label)),
+      displayName: null, aliases: [],
       enabled: true, follow: false, listener: false, limited: false,
       pitch: Number((0.92 + Math.random() * 0.2).toFixed(2)),
       discordId: null, lastError: null

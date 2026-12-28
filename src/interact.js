@@ -24,22 +24,54 @@ export const AMBIENT_STATEMENT_CHANCE = 0.25;
 const WAKE_FILLER = /^(?:hey|hi|hello|yo|ok|okay)\b[\s,!:;-]*/i;
 
 // "jarvis what do you think", "hey jarvis, status?", "jarvis2 hi",
-// "yo, friday — thoughts?" -> { kind, label, text }
+// "yo, friday — thoughts?", "big jarvis prime thoughts?" ->
+// { kind, label, text }
 // Mid-sentence names never wake: "I told jarvis yesterday" -> null.
-// The word must be whole: "jarvison" -> null. A bot literally labelled
+// The name must be whole: "jarvison" -> null. A bot literally labelled
 // "jarvis" is reached by generic election, not label wake.
+// `labels` entries may be plain label strings or bot-ish objects
+// ({ label, displayName, aliases }) — renamed bots wake by their
+// display name (multi-word included) and by old labels too. Longest
+// name wins, so "jarvis prime hi" wakes Jarvis Prime, not generic.
 export function parseWake(content, labels = []) {
   if (typeof content !== 'string') return null;
   let text = content.trim();
   if (!text) return null;
   text = text.replace(WAKE_FILLER, '').trim();
+  if (!text) return null;
+
+  const candidates = [];
+  for (const entry of labels ?? []) {
+    if (!entry) continue;
+    if (typeof entry === 'string') {
+      candidates.push({ phrase: entry.toLowerCase(), label: entry.toLowerCase() });
+    } else if (entry.label) {
+      const label = String(entry.label).toLowerCase();
+      candidates.push({ phrase: label, label });
+      if (entry.displayName) {
+        candidates.push({ phrase: String(entry.displayName).toLowerCase(), label });
+      }
+      for (const alias of entry.aliases ?? []) {
+        candidates.push({ phrase: String(alias).toLowerCase(), label });
+      }
+    }
+  }
+  const lower = text.toLowerCase();
+  candidates.sort((a, b) => b.phrase.length - a.phrase.length);
+  for (const { phrase, label } of candidates) {
+    if (!phrase || phrase === 'jarvis') continue; // generic wake below
+    if (!lower.startsWith(phrase)) continue;
+    const after = text.slice(phrase.length);
+    if (after && !/^[\s,!:;.—–-]/.test(after)) continue; // whole name only
+    return { kind: 'label', label, text: after.replace(/^[\s,!:;.—–-]+/, '').trim() };
+  }
+
   const m = text.match(/^([a-z][a-z0-9_-]*|j\.a\.r\.v\.i\.s\.?)\b[\s,!:;.—–-]*/i);
   if (!m) return null;
   const word = m[1].toLowerCase().replace(/\./g, '');
-  const rest = text.slice(m[0].length).trim();
-  if (word === 'jarvis') return { kind: 'generic', label: null, text: rest };
-  const label = [...labels].find((l) => String(l).toLowerCase() === word);
-  if (label) return { kind: 'label', label: String(label).toLowerCase(), text: rest };
+  if (word === 'jarvis') {
+    return { kind: 'generic', label: null, text: text.slice(m[0].length).trim() };
+  }
   return null;
 }
 

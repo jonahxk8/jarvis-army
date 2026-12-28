@@ -12,7 +12,12 @@ import { normalizeVibe } from './human.js';
 import { cfg, clearAllModes, modeCounts, saveState, setInteractAll, state } from './state.js';
 import { refresh } from './autopilot.js';
 import { brainMode, config, ttsProvider } from './core.js';
-import { cleanLabel, clamp, parseCommand, traitFor, truncate } from './util.js';
+import { clamp, parseCommand, traitFor, truncate } from './util.js';
+import {
+  applyNickname, formatNames, parseRenameArgs, planRename, planReset,
+  resolveBot, summarizeNickResults
+} from './names.js';
+import { effectiveSpeed, parseSpeedArgs, speedLabel } from './speed.js';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 export const followers = new Set();
@@ -48,12 +53,12 @@ function helpText() {
   return [
     `**voice** — ${p}jvc · ${p}summon <label> · ${p}leave · ${p}vcfollow [off] · ${p}vcmute/${p}vcunmute · ${p}listen <label|all|off> · ${p}say <label> <words> · ${p}mock [words]`,
     `**chat** — ${p}chat [@user] [label] · ${p}endchat · ${p}convo [turns] [topic] · ${p}stopconvo · ${p}react [emoji]`,
-    `**modes** (this channel) — ${p}interact [off|all on|all off] · ${p}ai [off] · ${p}reactmode [off] · ${p}autochat [on|off|auto] · ${p}vibe chill|normal|chaotic · ${p}rate <0.02-1>`,
+    `**modes** (this channel) — ${p}interact [off|all on|all off] · ${p}ai [off] · ${p}reactmode [off] · ${p}autochat [on|off|auto] · ${p}vibe chill|normal|chaotic · ${p}speed slow|normal|fast|instant|<0.25-4> (here; ${p}speed global <...> everywhere, ${p}speed reset clears) · ${p}rate <0.02-1>`,
     '**anyone can start games** — say `jarvis would you rather` · `jarvis debate <topic>` · `jarvis roast battle` · `jarvis story` · `jarvis rate <thing>` · `jarvis poll <a> or <b>`',
     '**privacy** — say `jarvis forget me` and the army wipes what it remembers about you',
     `**pack** — ${p}pack @user [rounds] (army roasts a volunteer; anyone can say \`jarvis pack me\`, target can say stop anytime)`,
     `**trends** — ${p}trend add <text> · ${p}trend list · ${p}trend remove <n> (bots weave these into banter/replies)`,
-    `**pool** — ${p}status · ${p}doctor · ${p}rename <old> <new> · ${p}pitch <label> <0.7-1.4> · ${p}reset · ${p}quiet (panic: everything stops, bots stay online)`,
+    `**pool** — ${p}status · ${p}doctor · ${p}names · ${p}rename <old|@bot> <new name...> (sets its server nickname; ${p}rename <old> reset undoes) · ${p}pitch <label> <0.7-1.4> · ${p}reset · ${p}quiet (panic: everything stops, bots stay online)`,
     "anyone can talk to the bots: say `jarvis ...`, use a bot's name, @mention one, reply to one, or DM one.",
     'pool management (add/remove tokens) is `/token` — owner only, replies are private.'
   ].join('\n');
@@ -80,6 +85,7 @@ export async function route(msg) {
         `limited bots ${store.all().filter((b) => b.limited && live.has(b.id)).length} (no Message Content intent — mentions/DMs only) · human-active channels ${interactionStats().activeChannels}`,
         `people remembered ${interactionStats().people} · games running ${gamesCount()} · packs running ${packCount()} · live trends ${(state.trends ?? []).length} · context channels ${interactionStats().contextChannels} · threads ${interactionStats().threads}`,
         `vibe — chill ${modes.vibeChill} ch · normal ${modes.vibeNormal} ch · chaotic ${modes.vibeChaotic} ch · bot moods ${moodTracker.summary(store.all().filter((b) => live.has(b.id)))}`,
+        `chat speed ${speedLabel(state.chatSpeed)} global · ${modes.speedOverrides} channel override(s) · here ${speedLabel(effectiveSpeed(msg.guildId ? cfg(msg.channelId) : null, state.chatSpeed))}`,
         ...(aiStackStatus().length
           ? [`free AI today — ${aiStackStatus().map((a) => `${a.provider}/${a.model} ${a.used}/${a.budget || '∞'}${a.exhausted ? ' (spent)' : ''}`).join(' · ')}`]
           : []),
@@ -107,17 +113,46 @@ export async function route(msg) {
       );
     }
 
+    case 'names':
+      return msg.reply(formatNames(store.all(), new Set(live.keys())));
+
     case 'rename': {
-      const [oldLabel, newLabel] = rest;
-      if (!oldLabel || !newLabel) return msg.reply(`usage: ${config.prefix}rename <old> <new>`);
-      const rec = store.get(oldLabel);
-      if (!rec) return msg.reply('unknown bot.');
-      const wanted = cleanLabel(newLabel);
-      if (!wanted) return msg.reply('that name has no usable characters.');
-      const taken = store.get(wanted);
-      if (taken && taken.id !== rec.id) return msg.reply(`${wanted} is taken.`);
-      store.update(rec.id, { label: wanted });
-      return msg.reply(`${oldLabel} is now ${rec.label} — ${traitFor(rec.label)}.`);
+      const parsedRename = parseRenameArgs(rest);
+      if (!parsedRename.ok) {
+        return msg.reply(
+          `usage: ${config.prefix}rename <old-label|@bot> <new name...> — ` +
+          `multi-word ok, up to 32 chars; ${config.prefix}rename <old> reset clears it. ` +
+          `${config.prefix}names lists the pool.`);
+      }
+      const rec = resolveBot(store.all(), parsedRename.target);
+      if (!rec) return msg.reply(`unknown bot — ${config.prefix}names lists labels.`);
+      const plan = parsedRename.reset
+        ? planReset(rec)
+        : planRename(rec, store.all(), parsedRename.nameRaw);
+      if (!plan.ok) return msg.reply(plan.error);
+      const was = rec.displayName ?? rec.label;
+      store.update(rec.id, {
+        label: plan.label, displayName: plan.displayName, aliases: plan.aliases
+      });
+      // Actually change the visible name: guild nickname via the
+      // bot's own client, every server it's in (this one first).
+      const client = live.get(rec.id);
+      let nickLine;
+      if (!client) {
+        nickLine = 'bot is offline — nickname applies when it next comes online.';
+      } else {
+        const results = await applyNickname(client, plan.displayName, { guildId: msg.guildId });
+        nickLine = summarizeNickResults(results, plan.displayName)
+          ?? 'bot is in no servers yet — nickname applies when it joins one.';
+        if (results.some((r) => r.status === 'failed')
+          && !results.some((r) => r.status !== 'failed')) {
+          nickLine = `label/display name saved, but ${nickLine}`;
+        }
+      }
+      return msg.reply(parsedRename.reset
+        ? `${was} reset — back to its default name (label ${rec.label}). ${nickLine}`
+        : `${was} is now "${plan.displayName}" (label ${rec.label}, ${traitFor(rec.label)}). ` +
+          `${nickLine} Say "${plan.displayName} ..." or "${rec.label} ..." to wake it; old name still works.`);
     }
 
     case 'pitch': {
@@ -252,6 +287,39 @@ export async function route(msg) {
       c.vibe = normalizeVibe(word);
       saveState(); refresh();
       return msg.reply(`vibe ${c.vibe} here.`);
+    }
+
+    case 'speed': {
+      const parsedSpeed = parseSpeedArgs(rest);
+      const usage = `usage: ${config.prefix}speed slow|normal|fast|instant|<0.25-4> (this channel) · ` +
+        `${config.prefix}speed global <...> (everywhere) · ${config.prefix}speed reset (clear channel override)`;
+      if (!parsedSpeed.ok) return msg.reply(usage);
+      const c = msg.guildId ? cfg(msg.channelId) : null;
+      if (parsedSpeed.scope === 'show') {
+        return msg.reply(
+          `chat speed here ${speedLabel(effectiveSpeed(c, state.chatSpeed))}` +
+          `${c?.speed != null ? ' (channel override)' : ''} · global ${speedLabel(state.chatSpeed)}. ${usage}`);
+      }
+      if (parsedSpeed.scope === 'reset') {
+        if (!c) return msg.reply('channel override only makes sense in a server channel.');
+        c.speed = null;
+        saveState();
+        return msg.reply(`speed override cleared here — back to global ${speedLabel(state.chatSpeed)}.`);
+      }
+      if (parsedSpeed.scope === 'global') {
+        state.chatSpeed = parsedSpeed.value;
+        saveState();
+        return msg.reply(`chat speed ${speedLabel(state.chatSpeed)} everywhere` +
+          `${c?.speed != null ? ' (this channel keeps its override)' : ''}. ` +
+          'Pacing only — message budget/cooldowns unchanged.');
+      }
+      if (!c) {
+        return msg.reply(`in DMs use ${config.prefix}speed global <...> — channel speed needs a server channel.`);
+      }
+      c.speed = parsedSpeed.value;
+      saveState();
+      return msg.reply(`chat speed ${speedLabel(c.speed)} here ` +
+        `(global ${speedLabel(state.chatSpeed)}). Pacing only — budget/cooldowns unchanged.`);
     }
 
     case 'pack': {
