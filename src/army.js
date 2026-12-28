@@ -1,16 +1,18 @@
 import { Client, Events, GatewayIntentBits, Partials } from 'discord.js';
 import { config, log } from './core.js';
 import { store } from './store.js';
-import { destroyPlayer, getPlayer, speak } from './voice.js';
-import { join, leave, listen } from './voice.js';
+import { destroyPlayer, getPlayer, join, leave, listen, speak } from './voice.js';
 import { maySpeak, think } from './brain.js';
+import { onMessage as chatMessage } from './chat.js';
 
 export const live = new Map();
-export const aiChannels = new Set();
 const spawning = new Set();
+
 const INTENTS = [
-  GatewayIntentBits.Guilds, GatewayIntentBits.GuildVoiceStates,
-  GatewayIntentBits.GuildMessages, GatewayIntentBits.MessageContent
+  GatewayIntentBits.Guilds,
+  GatewayIntentBits.GuildVoiceStates,
+  GatewayIntentBits.GuildMessages,
+  GatewayIntentBits.MessageContent
 ];
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -22,7 +24,7 @@ export async function spawn(rec, retries = 3) {
     for (let attempt = 1; attempt <= retries; attempt++) {
       const client = new Client({ intents: INTENTS, partials: [Partials.Channel] });
       client.jarvis = rec;
-      client.on(Events.MessageCreate, (m) => onMessage(client, rec, m));
+      client.on(Events.MessageCreate, (m) => chatMessage(client, rec, m));
       client.on(Events.Error, (e) => log.error(`[${rec.label}]`, e.message));
       try {
         await client.login(rec.token);
@@ -82,7 +84,8 @@ export function attachEars(client, rec) {
   listen(client, async ({ member, text }) => {
     try {
       const reply = await think(rec, {
-        speaker: member?.displayName ?? 'someone', text,
+        speaker: member?.displayName ?? 'someone',
+        text,
         others: store.all().filter((b) => b.id !== rec.id).map((b) => b.label)
       });
       speak(client, reply, rec.pitch);
@@ -95,24 +98,4 @@ export function attachEars(client, rec) {
       }
     } catch (e) { log.error('brain', e.message); }
   });
-}
-
-async function onMessage(client, rec, msg) {
-  const mentioned = msg.mentions.users.has(client.user.id);
-  const ambient = aiChannels.has(msg.channelId);
-
-  if (msg.author.bot && msg.author.id !== client.user.id) {
-    if (!ambient || !maySpeak(rec, 9000)) return;
-    const r = await think(rec, { speaker: msg.author.username, text: msg.content }).catch(() => null);
-    if (r) { msg.channel.send(`**${rec.label}:** ${r}`); speak(client, r, rec.pitch); }
-    return;
-  }
-  if (!mentioned && !ambient) return;
-  if (!maySpeak(rec, 4000)) return;
-
-  const text = msg.content.replace(/<@!?\d+>/g, '').trim() || 'you said nothing';
-  const reply = await think(rec, { speaker: msg.member?.displayName ?? msg.author.username, text }).catch(() => null);
-  if (!reply) return;
-  await msg.reply({ content: reply, allowedMentions: { repliedUser: false } });
-  speak(client, reply, rec.pitch);
 }
