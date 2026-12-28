@@ -4,12 +4,12 @@ import { connections, join, leave, listenerCount, speak } from './voice.js';
 import { aiStackStatus, memoryStats, reset } from './brain.js';
 import {
   convoCount, endAllSessions, endSession, gamesCount, interactionStats,
-  moodTracker, noteHumanActivity, reactAll, resetChannelMemory,
-  packCount, runConvo, sessionCount, startPack, startSession,
-  stopAllConvos, stopConvo, stopGames
+  moodTracker, noteHumanActivity, previewWelcome, reactAll,
+  resetChannelMemory, packCount, runConvo, sessionCount, startPack,
+  startSession, stopAllConvos, stopConvo, stopGames
 } from './chat.js';
 import { normalizeVibe } from './human.js';
-import { cfg, clearAllModes, modeCounts, saveState, setInteractAll, state } from './state.js';
+import { cfg, clearAllModes, guildCfg, modeCounts, saveState, setInteractAll, state, welcomeCounts } from './state.js';
 import { refresh } from './autopilot.js';
 import { brainMode, config, ttsProvider } from './core.js';
 import { clamp, parseCommand, traitFor, truncate } from './util.js';
@@ -18,6 +18,17 @@ import {
   resolveBot, summarizeNickResults
 } from './names.js';
 import { effectiveSpeed, parseSpeedArgs, speedLabel } from './speed.js';
+import {
+  aliveStats, awakeRecords, pinPresence, presenceSummary,
+  setPresenceEnabled, setSleepEnabled, shufflePresence, sleepBotNow,
+  sleepSummary, wakeBot, wakeBots
+} from './alive.js';
+import {
+  fetchAvatarImage, formatAvatarError, formatWindow, parseSleepWindow,
+  sanitizeStatusText, validateAvatarUrl
+} from './presence.js';
+import { normalizeWelcomeConfig, parseWelcomeArgs } from './welcome.js';
+import { parseRepeatArgs } from './repeat.js';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 export const followers = new Set();
@@ -64,6 +75,60 @@ function helpText() {
   ].join('\n');
 }
 
+
+// --- Pfp helpers -------------------------------------------------------
+// Discord rate-limits avatar changes to roughly 2/hour per bot, so
+// every failure path says so plainly instead of a raw API error.
+const avatarUrlOf = (client) =>
+  client?.user?.avatarURL?.({ size: 512 })
+  ?? client?.user?.displayAvatarURL?.({ size: 512 }) ?? null;
+
+function captureOriginalAvatar(rec, client) {
+  if (rec.originalAvatarCaptured) return;
+  store.update(rec.id, {
+    originalAvatarUrl: client?.user?.avatarURL?.({ size: 1024 }) ?? null,
+    originalAvatarCaptured: true
+  });
+}
+
+async function setBotPfp(rec, image, sourceUrl) {
+  const client = live.get(rec.id);
+  if (!client) return { ok: false, error: `${rec.label} is offline` };
+  captureOriginalAvatar(rec, client);
+  try {
+    await client.user.setAvatar(image.buffer);
+    store.update(rec.id, { customAvatarUrl: sourceUrl });
+    return { ok: true };
+  } catch (e) {
+    return { ok: false, error: formatAvatarError(e) };
+  }
+}
+
+async function resetBotPfp(rec) {
+  const client = live.get(rec.id);
+  if (!client) return { ok: false, error: `${rec.label} is offline` };
+  if (!rec.originalAvatarCaptured) {
+    return { ok: false, error: `${rec.label} still has its original pfp — nothing to reset` };
+  }
+  try {
+    if (rec.originalAvatarUrl) {
+      const image = await fetchAvatarImage(rec.originalAvatarUrl);
+      await client.user.setAvatar(image.buffer);
+    } else {
+      await client.user.setAvatar(null); // back to default avatar
+    }
+    store.update(rec.id, { customAvatarUrl: null });
+    return { ok: true };
+  } catch (e) {
+    return { ok: false, error: e.message?.includes('rate-limit')
+      ? e.message : formatAvatarError(e) };
+  }
+}
+
+const firstAttachment = (msg) =>
+  msg.attachments?.first?.()
+  ?? [...(msg.attachments?.values?.() ?? [])][0] ?? null;
+
 export async function route(msg) {
   const parsed = parseCommand(msg.content, config.prefix);
   if (!parsed) return;
@@ -90,6 +155,11 @@ export async function route(msg) {
           ? [`free AI today — ${aiStackStatus().map((a) => `${a.provider}/${a.model} ${a.used}/${a.budget || '∞'}${a.exhausted ? ' (spent)' : ''}`).join(' · ')}`]
           : []),
         `budget ${config.botBudgetPerMin} bot msgs/min/channel · dead-chat revival after ${Math.round(config.deadChatQuietMs / 60000)}m quiet, cap ${config.deadChatCapPerDay}/day`,
+        (() => { const a = aliveStats(); return `alive — presence ${a.presenceEnabled ? 'on' : 'off'} (${a.pinned} pinned) · sleep ${a.sleepEnabled ? 'on' : 'off'} ${a.tz}: ${a.awake} awake, ${a.asleep} asleep${a.asleepNames.length ? ` (${a.asleepNames.join(', ')})` : ''}${a.guardNames.length ? ` · night watch ${a.guardNames.join(', ')}` : ''}`; })(),
+        (() => { const w = welcomeCounts(); const st = interactionStats(); return `welcome squad — ${w.on} guild(s) on, ${w.off} off, ${w.pinned} pinned channel(s) · welcomed ${st.welcomed} in ${st.welcomeBatches} batch(es)${st.welcomeNoChannel ? ` · ⚠️ ${st.welcomeNoChannel} welcome(s) had no channel (set !welcome #channel)` : ''} · repeat here ${msg.guildId ? (cfg(msg.channelId).repeatEnabled === false ? 'off' : `on @ ${Math.round((cfg(msg.channelId).repeatRate ?? 0.08) * 100)}%`) : 'n/a'} (${st.repeats} echoes, ${st.repeatUnisons} unisons)`; })(),
+        ...(aliveStats().membersLimited
+          ? [`⚠️ ${aliveStats().membersLimited} bot(s) lack the GuildMembers intent — welcome join events rely on mother; enable Server Members Intent in the Developer Portal for every app`]
+          : []),
         `uptime ${fmtUptime(process.uptime())} · prefix ${config.prefix} · max bots ${config.maxBots}`
       ].join('\n'));
     }
@@ -155,6 +225,223 @@ export async function route(msg) {
           `${nickLine} Say "${plan.displayName} ..." or "${rec.label} ..." to wake it; old name still works.`);
     }
 
+
+    case 'presence': {
+      const first = (rest[0] || '').toLowerCase();
+      if (!rest.length) {
+        return msg.reply(
+          `presence ${state.presenceEnabled !== false ? 'on' : 'off'} — statuses rotate every 10-25m per bot.\n`
+          + presenceSummary());
+      }
+      if (first === 'on' || first === 'off') {
+        setPresenceEnabled(first === 'on');
+        return msg.reply(first === 'on'
+          ? 'presence on — statuses rotating again.'
+          : 'presence off — plain online, no status text (sleep still shows idle).');
+      }
+      if (first === 'shuffle') {
+        await shufflePresence();
+        return msg.reply(`shuffled.\n${presenceSummary()}`);
+      }
+      const rec = resolveBot(store.all(), rest[0]);
+      if (!rec) {
+        return msg.reply(`usage: ${config.prefix}presence [on|off|shuffle|<bot> <status...>|<bot> auto]`);
+      }
+      const textRaw = rest.slice(1).join(' ').trim();
+      if (!textRaw) {
+        return msg.reply(rec.presencePin
+          ? `${rec.label} status pinned: "${rec.presencePin}" (${config.prefix}presence ${rec.label} auto to unpin)`
+          : `${rec.label} status is auto-rotating. Pin one: ${config.prefix}presence ${rec.label} <text...>`);
+      }
+      if (/^auto$/i.test(textRaw)) {
+        pinPresence(rec, null);
+        return msg.reply(`${rec.label} status back to auto-rotate.`);
+      }
+      const text = sanitizeStatusText(textRaw);
+      if (!text) return msg.reply('that status has no usable text.');
+      pinPresence(rec, text);
+      return msg.reply(`${rec.label} status pinned: "${text}" (sleep still overrides it).`);
+    }
+
+    case 'pfp': {
+      const targetRaw = rest[0];
+      if (!targetRaw) {
+        return msg.reply(
+          `usage: ${config.prefix}pfp <bot|all> <image-url> — or attach an image to the command. `
+          + `${config.prefix}pfp <bot> shows its pfp, ${config.prefix}pfp <bot> reset restores the original. `
+          + 'Heads up: Discord rate-limits avatar changes to roughly 2/hour per bot.');
+      }
+      const attachment = firstAttachment(msg);
+      const argRaw = rest[1] ?? null;
+      const isReset = /^reset$/i.test(argRaw ?? '');
+      const urlRaw = !isReset && argRaw ? argRaw : attachment?.url ?? null;
+
+      if (/^all$/i.test(targetRaw)) {
+        if (!isReset && !urlRaw) {
+          return msg.reply(`usage: ${config.prefix}pfp all <image-url> (or attach an image) · ${config.prefix}pfp all reset`);
+        }
+        const targets = store.all().filter((r) => live.has(r.id));
+        if (!targets.length) return msg.reply('no bots online.');
+        let image = null;
+        if (!isReset) {
+          try { image = await fetchAvatarImage(urlRaw); }
+          catch (e) { return msg.reply(e.message); }
+        }
+        const results = [];
+        for (const rec of targets) {
+          const result = isReset
+            ? await resetBotPfp(rec)
+            : await setBotPfp(rec, image, urlRaw);
+          results.push(result.ok ? `✅ ${rec.label}` : `❌ ${rec.label}: ${result.error}`);
+          await sleep(600); // sequential, gentle on the API
+        }
+        return msg.reply(
+          `${isReset ? 'pfp reset' : 'matching pfp set'}:\n${results.join('\n')}`.slice(0, 1900));
+      }
+
+      const rec = resolveBot(store.all(), targetRaw);
+      if (!rec) return msg.reply(`unknown bot — ${config.prefix}names lists labels.`);
+      const client = live.get(rec.id);
+      if (!argRaw && !attachment) {
+        const url = client ? avatarUrlOf(client) : rec.customAvatarUrl;
+        return msg.reply(url
+          ? `${rec.label} pfp: ${url}${rec.customAvatarUrl ? ' (custom; reset restores original)' : ''}`
+          : `${rec.label} is offline and has no custom pfp saved.`);
+      }
+      if (!client) return msg.reply(`${rec.label} is offline — bring it online first.`);
+      if (isReset) {
+        const result = await resetBotPfp(rec);
+        return msg.reply(result.ok
+          ? `${rec.label} pfp restored to the original.`
+          : result.error);
+      }
+      const checked = validateAvatarUrl(urlRaw);
+      if (!checked.ok) return msg.reply(checked.error);
+      let image;
+      try { image = await fetchAvatarImage(checked.url); }
+      catch (e) { return msg.reply(e.message); }
+      const result = await setBotPfp(rec, image, checked.url);
+      return msg.reply(result.ok
+        ? `${rec.label} pfp updated. (Discord allows roughly 2 avatar changes/hour per bot.)`
+        : result.error);
+    }
+
+    case 'sleep': {
+      const first = (rest[0] || '').toLowerCase();
+      if (!rest.length) {
+        return msg.reply(
+          `sleep ${state.sleepEnabled !== false ? 'on' : 'off'} (${config.sleepTz}). `
+          + 'Sleeping bots sit out of banter/games/pack; saying their name might get a groggy reply (you always do).\n'
+          + sleepSummary());
+      }
+      if (first === 'on' || first === 'off') {
+        setSleepEnabled(first === 'on');
+        return msg.reply(first === 'on'
+          ? `sleep schedule on (${config.sleepTz}) — staggered windows, night watch keeps 1-2 awake.`
+          : 'sleep schedule off — whole army awake around the clock.');
+      }
+      const rec = resolveBot(store.all(), rest[0]);
+      if (!rec) {
+        return msg.reply(`usage: ${config.prefix}sleep [on|off|<bot> now|<bot> 23-7|<bot> reset]`);
+      }
+      const argRaw = rest.slice(1).join(' ').trim();
+      if (!argRaw) {
+        return msg.reply(`${rec.label} sleeps ${formatWindow(rec.sleepWindow)} (${config.sleepTz}). `
+          + `${config.prefix}sleep ${rec.label} 23-7 to change, ${config.prefix}sleep ${rec.label} now to send it to bed.`);
+      }
+      if (/^now$/i.test(argRaw)) {
+        sleepBotNow(rec);
+        return msg.reply(`${rec.label} sent to sleep until its next window change `
+          + '(night watch may keep it up if the whole army would be out).');
+      }
+      if (/^reset$/i.test(argRaw)) {
+        store.update(rec.id, { sleepWindow: null, sleepOverride: null });
+        return msg.reply(`${rec.label} sleep window reset to its seeded schedule.`);
+      }
+      const window = parseSleepWindow(argRaw);
+      if (!window) {
+        return msg.reply(`usage: ${config.prefix}sleep <bot> 23-7 (24h or 11pm-7am, 1-16h window)`);
+      }
+      store.update(rec.id, { sleepWindow: window, sleepOverride: null });
+      return msg.reply(`${rec.label} now sleeps ${formatWindow(window)} (${config.sleepTz}).`);
+    }
+
+    case 'wake': {
+      const targetRaw = rest[0];
+      if (!targetRaw) return msg.reply(`usage: ${config.prefix}wake <bot|all>`);
+      if (/^all$/i.test(targetRaw)) {
+        wakeBots(store.all());
+        return msg.reply('whole army woken up (until their next sleep window).');
+      }
+      const rec = resolveBot(store.all(), targetRaw);
+      if (!rec) return msg.reply(`unknown bot — ${config.prefix}names lists labels.`);
+      wakeBot(rec);
+      return msg.reply(`${rec.label} is up.`);
+    }
+
+    case 'welcome': {
+      if (!msg.guildId) return msg.reply('welcome squad is per-server — use this in a server.');
+      const parsedWelcome = parseWelcomeArgs(rest);
+      const usage = `usage: ${config.prefix}welcome [#channel|on|off|test|reset]`;
+      if (!parsedWelcome.ok) return msg.reply(usage);
+      const g = guildCfg(msg.guildId);
+      const current = normalizeWelcomeConfig(g.welcome);
+      if (parsedWelcome.action === 'show') {
+        return msg.reply(
+          `welcome squad ${current.enabled ? 'on' : 'off'} here — channel `
+          + `${current.channelId ? `<#${current.channelId}>` : 'server system channel (default)'}. `
+          + `${config.prefix}welcome #channel to pin one, ${config.prefix}welcome test to preview.`);
+      }
+      if (parsedWelcome.action === 'on' || parsedWelcome.action === 'off') {
+        g.welcome = { ...current, enabled: parsedWelcome.action === 'on' };
+        saveState();
+        return msg.reply(`welcome squad ${parsedWelcome.action} here.`);
+      }
+      if (parsedWelcome.action === 'channel') {
+        g.welcome = { ...current, enabled: true, channelId: parsedWelcome.channelId };
+        saveState();
+        return msg.reply(`welcome squad will greet new members in <#${parsedWelcome.channelId}>.`);
+      }
+      if (parsedWelcome.action === 'reset') {
+        g.welcome = { enabled: true, channelId: null };
+        saveState();
+        return msg.reply('welcome squad reset — on, using the server system channel.');
+      }
+      // test
+      const lead = await previewWelcome(msg.channel, {
+        name: msg.member?.displayName ?? msg.author.username,
+        mention: `<@${msg.author.id}>`,
+        guildName: msg.guild?.name
+      });
+      return lead
+        ? undefined
+        : msg.reply('no awake bots online to preview the welcome.');
+    }
+
+    case 'repeat': {
+      if (!msg.guildId) return msg.reply('repeat mode is per-channel — use this in a server.');
+      const parsedRepeat = parseRepeatArgs(rest);
+      const usage = `usage: ${config.prefix}repeat [on|off|rate <0-1>]`;
+      if (!parsedRepeat.ok) return msg.reply(usage);
+      const c = cfg(msg.channelId);
+      if (parsedRepeat.action === 'show') {
+        return msg.reply(
+          `repeat mode ${c.repeatEnabled === false ? 'off' : 'on'} here at `
+          + `${Math.round((c.repeatRate ?? 0.08) * 100)}% of eligible messages `
+          + `(commands/pings/links/long/slur messages never echo; sleeping bots sit out). ${usage}`);
+      }
+      if (parsedRepeat.action === 'on' || parsedRepeat.action === 'off') {
+        c.repeatEnabled = parsedRepeat.action === 'on';
+        saveState();
+        return msg.reply(`repeat mode ${parsedRepeat.action} here.`);
+      }
+      c.repeatRate = parsedRepeat.value;
+      c.repeatEnabled = parsedRepeat.value > 0;
+      saveState();
+      return msg.reply(`repeat rate ${Math.round(parsedRepeat.value * 100)}% here`
+        + `${parsedRepeat.value === 0 ? ' (effectively off)' : ''}.`);
+    }
+
     case 'pitch': {
       const [label, raw] = rest;
       const rec = label ? store.get(label) : null;
@@ -174,7 +461,10 @@ export async function route(msg) {
     case 'mock': {
       const text = truncate(arg || lastSaid.get(msg.channelId) || '', MAX_SAY_CHARS);
       if (!text) return msg.reply('nothing to mock yet.');
-      for (const b of [...bots].sort(() => Math.random() - 0.5).slice(0, 8)) {
+      const awakeIds = new Set(awakeRecords(store.all()).map((r) => r.id));
+      const cast = bots.filter((b) => awakeIds.has(b.jarvis.id));
+      if (!cast.length) return msg.reply('whole army is asleep.');
+      for (const b of cast.sort(() => Math.random() - 0.5).slice(0, 8)) {
         speak(b, text, store.byId(b.jarvis.id)?.pitch ?? 1);
         await sleep(400);
       }
@@ -185,7 +475,7 @@ export async function route(msg) {
       const ch = msg.member?.voice?.channel;
       if (!ch) return msg.reply('get in a voice channel first.');
       await msg.react('⏳');
-      return msg.reply(`brought ${await joinAll(ch.id)} online into ${ch.name}.`);
+      return msg.reply(`brought ${await joinAll(ch.id, { wake: true })} online into ${ch.name}.`);
     }
 
     case 'summon': {
@@ -195,6 +485,7 @@ export async function route(msg) {
       if (!ch) return msg.reply('get in a voice channel first.');
       const c = live.get(rec.id);
       if (!c) return msg.reply(`${rec.label} is offline.`);
+      wakeBot(rec); // owner explicitly summoned it
       await join(c, ch.id);
       if (rec.listener) attachEars(c, rec);
       return msg.react('✅');
@@ -340,7 +631,7 @@ export async function route(msg) {
         id: targetUser.id,
         name: msg.mentions.members?.first()?.displayName ?? targetUser.username,
         likes: (person?.likes ?? []).map((l) => l.value)
-      }, rounds);
+      }, rounds, { wakeSleeping: true });
       if (result === 'busy') return msg.reply('a pack is already running here');
       if (result === 'cooldown') return msg.reply('that target is on pack cooldown, let their aura recover');
       if (result === 'empty') return msg.reply('no bots online to pack with');
@@ -385,10 +676,13 @@ export async function route(msg) {
     case 'chat': {
       const target = msg.mentions.users.first() ?? msg.author;
       const label = arg.replace(/<@!?\d+>/g, '').trim().split(/\s+/)[0];
+      const awakeIds = awakeRecords(store.all())
+        .filter((r) => live.has(r.id)).map((r) => r.id);
       const rec = label
         ? store.get(label)
-        : store.byId([...live.keys()][Math.floor(Math.random() * live.size)]);
+        : store.byId(awakeIds[Math.floor(Math.random() * awakeIds.length)]);
       if (!rec || !live.has(rec.id)) return msg.reply('no bot available.');
+      if (label) wakeBot(rec); // owner explicitly pinned this bot
       startSession(msg.channelId, target.id, rec.id, 12);
       return msg.reply(`${rec.label} is talking to ${target.username}. 12 turns or 15 min idle.`);
     }
@@ -412,8 +706,9 @@ export async function route(msg) {
       for (const r of targets) {
         store.update(r.id, { listener: true });
         const c = live.get(r.id);
-        // Already in voice? Ears on now, no rejoin needed.
-        if (c && connections.has(c.user.id) && attachEars(c, r)) attached++;
+        // Already in voice + awake? Ears on now, no rejoin needed.
+        const awake = awakeRecords([r]).length > 0;
+        if (c && awake && connections.has(c.user.id) && attachEars(c, r)) attached++;
       }
       const names = targets.map((x) => x.label).join(', ');
       return msg.reply(attached
@@ -422,8 +717,10 @@ export async function route(msg) {
     }
 
     case 'convo': {
-      const cast = [...bots].sort(() => Math.random() - 0.5).slice(0, 2);
-      if (cast.length < 2) return msg.reply('need two bots online.');
+      const awakeIds = new Set(awakeRecords(store.all()).map((r) => r.id));
+      const cast = bots.filter((b) => awakeIds.has(b.jarvis.id))
+        .sort(() => Math.random() - 0.5).slice(0, 2);
+      if (cast.length < 2) return msg.reply('need two awake bots online (!wake all).');
       const [a, b] = cast.map((c) => store.byId(c.jarvis.id));
       // !convo · !convo 8 · !convo space travel · !convo 8 space travel
       let turns = 6;
@@ -451,6 +748,7 @@ export async function route(msg) {
       if (!rec) return msg.reply('unknown bot.');
       const c = live.get(rec.id);
       if (!c) return msg.reply(`${rec.label} is offline.`);
+      wakeBot(rec);
       const queued = speak(c, truncate(words.join(' '), MAX_SAY_CHARS), rec.pitch);
       return queued ? msg.react('✅') : msg.reply(`${rec.label}'s speech queue is full.`);
     }
@@ -476,6 +774,8 @@ export async function onVoiceState(oldS, newS) {
   for (const id of followers) {
     const c = live.get(id);
     if (!c) continue;
+    const followerRec = store.byId(id);
+    if (followerRec) wakeBot(followerRec); // following the owner = up
     if (connections.get(c.user.id)?.joinConfig.channelId === newS.channelId) continue;
     const joined = await join(c, newS.channelId).then(() => true).catch(() => false);
     const rec = store.byId(id);

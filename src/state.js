@@ -16,6 +16,12 @@ state.botSocial ??= {};
 state.trends = Array.isArray(state.trends) ? state.trends.slice(0, 50) : [];
 // Global chat speed (!speed global ...); channels may override.
 state.chatSpeed = normalizeSpeed(state.chatSpeed);
+// Alive presence (v2.3.0): rotating statuses + sleep schedule,
+// both default ON (Jiah asked for them); !presence off / !sleep off
+// are the obvious switches. Per-bot pin/window/override live on the
+// bot record in tokens.json.
+state.presenceEnabled ??= true;
+state.sleepEnabled ??= true;
 
 let timer = null;
 export function saveState() {
@@ -31,6 +37,8 @@ const DEFAULTS = {
   reply: false, react: false, autoChat: null, reactRate: 0.15, // interact: see cfg()
   vibe: 'normal', // chill | normal | chaotic — scales liveliness, never the budget
   speed: null, // chat-speed override (!speed ...); null = use global
+  repeatEnabled: true, // repeat mode (!repeat on|off), default on
+  repeatRate: 0.08, // chance per eligible human message
   emojis: ['🐰', '😂', '💀', '🔥', '👀', '🤖', '😭', '🫡']
 };
 
@@ -43,12 +51,22 @@ export function cfg(channelId) {
   if (!['chill', 'normal', 'chaotic'].includes(c.vibe)) c.vibe = 'normal';
   c.speed = c.speed === null || c.speed === undefined
     ? null : normalizeSpeed(c.speed, null);
+  c.repeatEnabled ??= true;
+  c.repeatRate = Number.isFinite(c.repeatRate)
+    ? Math.min(1, Math.max(0, c.repeatRate)) : 0.08;
   return c;
 }
 
 export function guildCfg(guildId) {
   state.guilds[guildId] ??= { autoJoin: null };
-  return state.guilds[guildId];
+  const g = state.guilds[guildId];
+  g.autoJoin ??= null;
+  // Welcome squad: on by default, system channel until !welcome
+  // #channel pins one.
+  g.welcome ??= { enabled: true, channelId: null };
+  g.welcome.enabled ??= true;
+  g.welcome.channelId ??= null;
+  return g;
 }
 
 // Channels autopilot should watch: any mode on, or interaction on
@@ -104,6 +122,24 @@ export function migrateState(target) {
     target.stateVersion = 3;
     changed = true;
   }
+  // v4 (v2.3.0/v2.4.0): alive presence toggles, per-channel repeat
+  // mode (default on, low rate), per-guild welcome squad config.
+  if (!(target.stateVersion >= 4)) {
+    target.presenceEnabled ??= true;
+    target.sleepEnabled ??= true;
+    for (const c of Object.values(target.channels ?? {})) {
+      c.repeatEnabled ??= true;
+      c.repeatRate = Number.isFinite(c.repeatRate)
+        ? Math.min(1, Math.max(0, c.repeatRate)) : 0.08;
+    }
+    for (const g of Object.values(target.guilds ?? {})) {
+      g.welcome ??= { enabled: true, channelId: null };
+      g.welcome.enabled ??= true;
+      g.welcome.channelId ??= null;
+    }
+    target.stateVersion = 4;
+    changed = true;
+  }
   return changed;
 }
 if (migrateState(state)) saveState();
@@ -113,7 +149,7 @@ export const autoJoinGuilds = () =>
 
 // Counts for !doctor: channels with each mode on, autojoin guilds.
 export function modeCounts() {
-  const counts = { reply: 0, react: 0, autoChat: 0, banterAuto: 0, banterOff: 0, autoJoin: 0, interact: 0, interactOff: 0, vibeChill: 0, vibeNormal: 0, vibeChaotic: 0, speedOverrides: 0 };
+  const counts = { reply: 0, react: 0, autoChat: 0, banterAuto: 0, banterOff: 0, autoJoin: 0, interact: 0, interactOff: 0, vibeChill: 0, vibeNormal: 0, vibeChaotic: 0, speedOverrides: 0, repeatOn: 0, repeatOff: 0 };
   for (const c of Object.values(state.channels)) {
     if (c.reply) counts.reply++;
     if (c.react) counts.react++;
@@ -126,6 +162,8 @@ export function modeCounts() {
     else if (c.vibe === 'chaotic') counts.vibeChaotic++;
     else counts.vibeNormal++;
     if (c.speed !== null && c.speed !== undefined) counts.speedOverrides++;
+    if (c.repeatEnabled === false) counts.repeatOff++;
+    else counts.repeatOn++;
   }
   counts.autoJoin = autoJoinGuilds().length;
   return counts;
@@ -152,4 +190,15 @@ export function clearAllModes() {
   for (const g of Object.values(state.guilds)) g.autoJoin = null;
   saveState();
   return was;
+}
+
+// Welcome-squad config summary for !doctor.
+export function welcomeCounts() {
+  let on = 0, off = 0, pinned = 0;
+  for (const g of Object.values(state.guilds)) {
+    if (g.welcome?.enabled === false) off++;
+    else on++;
+    if (g.welcome?.channelId) pinned++;
+  }
+  return { on, off, pinned, guilds: Object.keys(state.guilds).length };
 }

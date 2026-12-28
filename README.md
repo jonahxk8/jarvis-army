@@ -109,6 +109,61 @@ default TTS is free.
   instantly; genuinely upset signals drop the bit and check in.
   `!stopconvo`/`!quiet` kill it too.
 
+### Alive presence, welcome squad & repeat mode (v2.3.0–v2.4.0)
+
+- **Statuses** (`src/presence.js` + `src/alive.js`): every bot rotates
+  a presence every 10–25 minutes, staggered so they never change in
+  lockstep. Lines are tied to mood, favorite niches, time of day, and
+  what the bot is doing (in VC, in a game, pack mode, bantering) —
+  "in ranked hell", "aura farming", "do not disturb (disturb me)".
+  `!presence` lists them, `!presence <bot> <text...>` pins one,
+  `!presence <bot> auto` unpins, `!presence shuffle` re-rolls all,
+  `!presence off` = plain online. Default **on**.
+- **Pfps**: `!pfp <bot> <image-url>` or attach an image to the
+  command; `!pfp all <url>` gives the whole army a matching set
+  (sequential, per-bot report); `!pfp <bot>` shows the current one;
+  `!pfp <bot> reset` restores the original (remembered before the
+  first change). Only public https PNG/JPEG/GIF up to ~10MB — the
+  download is type/size/magic-byte checked. **Discord rate-limits
+  avatar changes to roughly 2/hour per bot**; failures say so with
+  the retry wait instead of a raw API error.
+- **Sleep schedule**: each bot has a seeded, staggered sleep window
+  (starts 23:00–02:00, sleeps 5–8h) in `SLEEP_TZ` (default
+  `America/Los_Angeles`). Sleeping bots show idle with a sleeping
+  status, leave VC, and sit out of banter/chime-ins/games/pack/
+  proactive/repeat/welcome. Say a sleeping bot's name and it mostly
+  stays asleep — small chance of a groggy one-liner, and the owner
+  **always** gets one. A night-watch guard guarantees at least 1–2
+  bots awake at any moment, whatever the windows say. On waking, a
+  bot sometimes drops a morning line in a recently active channel
+  (hard rate-limited). Owner: `!sleep` (who's asleep + windows),
+  `!sleep <bot> 23-7`, `!sleep <bot> now`, `!wake <bot|all>`,
+  `!sleep off`. Default **on** — it's gentle, and `!sleep off` is
+  right there. Explicit owner actions (summon, `!jvc`, `!pack`,
+  `!chat <bot>`, `!say`) wake sleepers; casual stuff lets them sleep.
+- **Welcome squad** (`src/welcome.js`): when a human joins, one lead
+  greeter names them + asks a hook ("yo @sam welcome to /uhh, ranked
+  or casual"), 1–2 other awake bots react or add a short line.
+  Channel = guild system channel by default; `!welcome #channel`
+  pins one, `!welcome off|on`, `!welcome test` previews, `!welcome
+  reset` back to default (persisted per guild). Joins are batched
+  (~8s) so a raid gets one group welcome + a longer cooldown, never
+  a ping storm. Bots are never welcomed; leave/rejoin spam is
+  ignored and genuine rejoins get a welcome-back line. Needs the
+  **Server Members** privileged intent (mother already requests it;
+  army bots now request it too with tiered fallback — see Setup).
+- **Repeat mode** (`src/repeat.js`): bots echo things people say,
+  with a twist — exact repeat, mocking aLtErNaTiNg case, repeat +
+  "fr"/"real"/"💀", or just the funniest fragment; occasionally 2–3
+  bots chant it in staggered unison (`!speed` scales the stagger).
+  Default **on** at ~8% of eligible messages in interact-on
+  channels. `!repeat on|off`, `!repeat rate <0-1>`, `!repeat` shows
+  state (per channel). Guardrails: never commands, pings (stripped),
+  links, long messages, slurs/hate, sensitive info, or bot messages;
+  per-user + per-channel cooldowns; budget respected; sleeping bots
+  don't repeat.
+
+
 ## How it works
 
 | File | Job |
@@ -126,6 +181,10 @@ default TTS is free.
 | `src/lines-extra.js` | Extra line-bank cores merged into `lines.js` |
 | `src/trends.js` | Slang + 12 niche packs, per-bot favorites, owner trends — pure, tested |
 | `src/pack.js` | Pack-mode roast state machine: roles, aura, comebacks, guardrails — pure, tested |
+| `src/presence.js` | Alive presence logic: status bank/selection, sleep windows + night-watch guard, pfp validation/download — pure, tested |
+| `src/alive.js` | Presence runtime: rotation heartbeat, sleep transitions, wake overrides |
+| `src/welcome.js` | Welcome squad logic: line bank, join batching/cooldowns, greeter election — pure, tested |
+| `src/repeat.js` | Repeat mode logic: eligibility/filter/transforms/unison — pure, tested |
 | `src/freestack.js` | Free-tier AI stack: rotation, daily budgets, 429 fallback — pure, tested |
 | `src/interact.js` | Pure interaction decisions: wake parsing, responder election — unit tested |
 | `src/voice.js` | Voice join, TTS queue, listening + speech-to-text |
@@ -145,13 +204,17 @@ silently overwritten, so tokens stay recoverable.
 You need: a mother bot token, one token per army bot (each is its own
 Discord application), and your Discord user ID. An LLM endpoint is
 optional — without one the army talks on the local slang brain.
-Enable the **Message Content** privileged intent in the Developer
-Portal (Bot tab → Privileged Gateway Intents) for the mother and every
-army bot, and invite the army bots to your server. If an army bot
-lacks Message Content it now comes online **limited** instead of
-failing: it still answers @mentions and DMs (those carry content),
-but can't read normal chat until you enable the intent and restart.
-`!doctor` and `/token list` mark limited bots.
+Enable the **Message Content** and **Server Members** privileged
+intents in the Developer Portal (Bot tab → Privileged Gateway
+Intents) for the mother and every army bot, and invite the army bots
+to your server. Server Members powers the welcome squad's join
+events. Intent fallback is tiered: an army bot missing Server
+Members comes online without it (chat intact; mother still sees
+joins), and one also missing Message Content comes online
+**limited** — it still answers @mentions and DMs (those carry
+content) but can't read normal chat until you enable the intent and
+restart. `!doctor` and `/token list` mark limited bots and warn
+when welcome can't fire (no channel / missing intent).
 
 ```bash
 cp .env.example .env   # fill it in
@@ -185,6 +248,7 @@ npm start
 | `DEADCHAT_QUIET_MS` / `DEADCHAT_CAP_PER_DAY` | no | Dead-chat revival: quiet time before reviving (default 25m), max revivals/day/channel (default `4`) |
 | `ROOM_QUESTION_WAIT_MS` | no | How long bots wait before answering a question to the room, default 30s |
 | `GAME_COOLDOWN_MS` | no | Per-channel game cooldown, default 60s |
+| `SLEEP_TZ` | no | Sleep-schedule timezone (IANA name), default `America/Los_Angeles` |
 | `LOG_LEVEL` | no | `error` / `warn` / `info` / `debug` |
 
 ## Railway deploy
@@ -332,6 +396,12 @@ since adding bots means pasting raw tokens.
 | `!reset` | Wipe conversation memory and sessions |
 | `!vibe chill\|normal\|chaotic` | Channel energy: scales banter, chime-ins, ambient, roast heat (budget still caps) |
 | `!speed slow\|normal\|fast\|instant\|<0.25-4>` | Chat speed in this channel: scales typing/split/banter/convo/game/pack/chime-in pacing. `!speed` shows current, `!speed global <...>` sets everywhere, `!speed reset` clears the channel override. Pacing only — the per-channel message budget and cooldowns still apply, even on instant |
+| `!presence [on\|off\|shuffle\|<bot> <status...>]` | Rotating statuses: list, toggle, re-roll all, or pin one bot's status (`!presence <bot> auto` unpins). Default on, rotates every 10–25m staggered |
+| `!pfp <bot\|all> <image-url>` | Set a bot's avatar (or attach an image). `!pfp <bot>` shows it, `!pfp <bot> reset` restores the original. Discord allows roughly 2 avatar changes/hour per bot |
+| `!sleep [on\|off\|<bot> now\|<bot> 23-7]` | Sleep schedule: who's asleep + windows, toggle, send one to bed, set a window (`!sleep <bot> reset` = seeded). Default on, `SLEEP_TZ` timezone, night watch keeps 1–2 awake |
+| `!wake <bot\|all>` | Wake a sleeping bot (until its next window) |
+| `!welcome [#channel\|on\|off\|test]` | Welcome squad per server: greet channel (default system channel), toggle, preview. Joins batched, raid-safe |
+| `!repeat [on\|off\|rate <0-1>]` | Repeat mode in this channel: bots echo people with a twist. Default on at 8%; pings/links/long/slur messages never echo |
 | `!quiet` | Panic switch: sessions, convos, games, followers, interaction, modes, autojoin all off, everyone leaves voice — bots stay online |
 
 ### Renaming bots
@@ -374,4 +444,7 @@ the pure helpers, the interaction decision table (wake parsing,
 election, cooldowns, ambient odds), the store (encryption roundtrip,
 unique labels, corrupt-file backup), brain fallback (LLM 500/empty/
 timeout/network and no-LLM mode all answer in slang), intent
-fallback helpers, and the banter state migration.
+fallback tiers, state migrations, presence/sleep (windows, timezone,
+night-watch guard, overrides, groggy rules, rotation, pfp
+validation/download), and welcome/repeat (batching, cooldowns,
+election, eligibility/filter/rate/unison).

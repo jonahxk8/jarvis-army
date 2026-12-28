@@ -1,4 +1,4 @@
-import { banterAllowed, cfg, saveState, state } from './state.js';
+import { banterAllowed, cfg, guildCfg, saveState, state } from './state.js';
 import { banterExchange, extractTopic, voiceFor } from './lines.js';
 import {
   adaptiveCooldownMs, backoffScale, channelVibe, contentKind,
@@ -27,6 +27,16 @@ import {
   USER_COOLDOWN_MS, decideInteraction, electResponder, isAmbientWorthy,
   isCommandLike, isQuestion, isStopPhrase, parseNameCalls, parseWake
 } from './interact.js';
+import {
+  awakeRecords, isAsleep, markActivityFor, onSleepTransition,
+  setMoodProvider, sleepStates, wakeBots
+} from './alive.js';
+import { groggyDecision, groggyLine, morningLine } from './presence.js';
+import {
+  createWelcomeBatcher, electGreeters, normalizeWelcomeConfig,
+  rejoinDecision, welcomeMessage, welcomeReaction, welcomeSideLine
+} from './welcome.js';
+import { repeatDecision } from './repeat.js';
 
 const sessions = new Map();
 const reactCount = new Map();
@@ -53,6 +63,30 @@ export const contextStore = createContextStore({ maxMessages: 30 });
 const threads = createThreadTracker();
 export const moodTracker = createMoodTracker();
 const budget = createBudget({ perMinute: config.botBudgetPerMin });
+setMoodProvider((rec) => moodTracker.moodFor(rec).mood);
+// Wake-up line: a bot coming off its sleep window sometimes says
+// morning in a recently active channel. Hard rate limits: one per
+// 6h army-wide, only channels with humans around in the last 30m,
+// budget-checked — never a 7am spam cannon into dead channels.
+onSleepTransition(async (t) => {
+  if (t.to !== 'awake' || t.reason !== 'awake') return; // schedule wakes only
+  const now = Date.now();
+  if (now - lastMorningLineAt < 6 * 60 * 60_000) return;
+  if (Math.random() >= 0.35) return;
+  const candidates = [...humanActivity.entries()]
+    .filter(([, v]) => now - v.at < HUMAN_ACTIVE_MS)
+    .sort((a, b) => b[1].at - a[1].at);
+  for (const [channelId] of candidates) {
+    const c = cfg(channelId);
+    if (c.interact === false) continue;
+    if (!budget.allow(channelId, now)) continue;
+    const channel = await channelFor(t.client, channelId, null);
+    if (!channel?.guildId) continue;
+    lastMorningLineAt = now;
+    await sendAsBot(t.client, t.rec, channel, morningLine(), 'proactive');
+    return;
+  }
+});
 const userHits = new Map(); // userId -> [direct-reply timestamps]
 const gamesRunning = new Map(); // channelId -> {game, at, story?}
 const packSessions = new Map(); // channelId -> {session, targetId}
@@ -62,6 +96,14 @@ const pendingRoomQuestions = new Set(); // msgIds with a delayed answer armed
 const revivals = new Map(); // channelId -> {day, count}
 const vcEventNextAt = new Map(); // guildId -> timestamp
 const greetedClaim = new Map(); // dedupe greeting plans per message
+const repeatUserAt = new Map(); // userId -> last repeat of them
+const repeatChannelAt = new Map(); // channelId -> last repeat here
+const welcomeBatcher = createWelcomeBatcher();
+const welcomeTimers = new Map(); // guildId -> timeout
+const welcomedAt = new Map(); // `${guildId}:${userId}` -> last welcome
+const welcomeStats = { welcomed: 0, batches: 0, noChannel: 0, lastAt: 0, lastLeadId: null };
+const repeatStats = { repeats: 0, unisons: 0 };
+let lastMorningLineAt = 0;
 
 const MAX_REACTIONS_PER_MSG = 3;
 const SESSION_TTL = 15 * 60_000;
@@ -106,6 +148,19 @@ function poolFor(client, rec) {
   }];
 }
 
+// Sleep-aware pool views. Generic election, games, pack (self),
+// proactive, chime-ins and banter only ever pick awake bots; a
+// specifically named/mentioned sleeping bot gets the groggy rule.
+const awakePool = (pool, now = Date.now()) => {
+  const awake = new Set(
+    awakeRecords(pool.map((e) => e.rec ?? e), now).map((r) => r.id));
+  return pool.filter((e) => awake.has(e.id));
+};
+const asleepIds = (pool, now = Date.now()) => {
+  const states = sleepStates(pool.map((e) => e.rec ?? e), now);
+  return new Set([...states.values()].filter((x) => x.asleep).map((x) => x.bot.id));
+};
+
 export function startSession(channelId, userId, botId, turns = 10) {
   sessions.set(`${channelId}:${userId}`, {
     botId, left: Math.min(turns, 25), expires: Date.now() + SESSION_TTL
@@ -144,7 +199,12 @@ export const interactionStats = () => ({
   people: peopleCount(state.people),
   games: gamesRunning.size,
   contextChannels: contextStore.size(),
-  threads: threads.size()
+  threads: threads.size(),
+  welcomed: welcomeStats.welcomed,
+  welcomeBatches: welcomeStats.batches,
+  welcomeNoChannel: welcomeStats.noChannel,
+  repeats: repeatStats.repeats,
+  repeatUnisons: repeatStats.unisons
 });
 export const gamesCount = () => gamesRunning.size;
 export const packCount = () => packSessions.size;
@@ -159,10 +219,21 @@ export function stopGames() {
 // Pack mode: whole army roasts one volunteer. One per channel,
 // per-target cooldown, budget-checked every line, target can stop
 // it instantly by saying stop/uncle/chill (handled in planFor).
-export async function startPack(pool, channel, target, rounds = 10) {
+export async function startPack(pool, channel, target, rounds = 10,
+  { wakeSleeping = false } = {}) {
   if (!channel?.id || packSessions.has(channel.id)) return 'busy';
   if (!packCooldown.canPack(target.id)) return 'cooldown';
-  const cast = pool.map((e) => e.rec).filter(Boolean);
+  // Sleeping bots sit out — unless the owner explicitly ordered the
+  // pack, in which case the whole army gets woken for it.
+  let castPool = pool;
+  if (wakeSleeping) {
+    wakeBots(pool.map((e) => e.rec).filter(Boolean));
+  } else {
+    const awake = new Set(awakeRecords(pool.map((e) => e.rec)).map((r) => r.id));
+    castPool = pool.filter((e) => awake.has(e.id));
+  }
+  const cast = castPool.map((e) => e.rec).filter(Boolean);
+  markActivityFor(cast, 'pack', 5 * 60_000);
   const session = createPackSession({
     target, bots: cast, rounds, vibe: cfg(channel.id)?.vibe ?? 'normal'
   });
@@ -178,7 +249,7 @@ export async function startPack(pool, channel, target, rounds = 10) {
       }
       const entry = session.next();
       if (!entry) break;
-      const found = entryFor(pool, entry.label) ?? pool[0];
+      const found = entryFor(castPool, entry.label) ?? castPool[0];
       if (!found) break;
       await sendAsBot(found.client, found.rec, channel, entry.text, 'game');
       await paceSleep(channel.id, 700 + Math.random() * 1100);
@@ -266,6 +337,8 @@ async function replyToBotId(msg, pool) {
 async function planFor(client, rec, msg) {
   const now = Date.now();
   const pool = poolFor(client, rec);
+  const awake = awakePool(pool, now);
+  const sleeping = asleepIds(pool, now);
   const isDM = !msg.guildId;
   const c = isDM ? null : cfg(msg.channelId);
   const pinned = isDM ? null : sessionOf(msg.channelId, msg.author.id);
@@ -364,7 +437,8 @@ async function planFor(client, rec, msg) {
   // Privacy first: "jarvis forget me" / !forgetme always works,
   // even with interaction off. One elected bot confirms.
   if (forgetMe) {
-    const entry = namedEntry ?? electResponder(pool, { preferredId, lastSpokeAt });
+    const entry = (namedEntry && !sleeping.has(namedEntry.id) ? namedEntry : null)
+      ?? electResponder(awake.length ? awake : pool, { preferredId, lastSpokeAt });
     if (entry) {
       if (isDM) {
         // DM forget-me wipes every guild record for this user.
@@ -383,11 +457,12 @@ async function planFor(client, rec, msg) {
   const packTrigger = !isDM && wake && c?.interact !== false
     ? parsePackTrigger(wakeText) : null;
   if (packTrigger && !packSessions.has(msg.channelId)) {
-    const entry = namedEntry ?? electResponder(pool, { preferredId, lastSpokeAt });
+    const entry = (namedEntry && !sleeping.has(namedEntry.id) ? namedEntry : null)
+      ?? electResponder(awake, { preferredId, lastSpokeAt });
     if (entry) {
       return {
         ...plan, action: 'pack', reason: 'pack:self',
-        targetBotId: entry.id, pool,
+        targetBotId: entry.id, pool: awake,
         packTarget: {
           id: msg.author.id, name: speakerName,
           likes: (personFacts?.person?.likes ?? []).map((l) => l.value)
@@ -401,7 +476,7 @@ async function planFor(client, rec, msg) {
     const result = activePack.session.onTargetMessage(msg.content);
     if (result.ended) {
       packSessions.delete(msg.channelId);
-      const entry = electResponder(pool, { preferredId, lastSpokeAt });
+      const entry = electResponder(awake.length ? awake : pool, { preferredId, lastSpokeAt });
       if (entry && result.line) {
         return {
           ...plan, action: 'pack-end', reason: `pack:${result.kind}`,
@@ -416,12 +491,13 @@ async function planFor(client, rec, msg) {
   if (game && now >= (gameCooldownUntil.get(msg.channelId) ?? 0)
     && !gamesRunning.has(msg.channelId)
     && budget.allow(msg.channelId, now, 3)) {
-    const entry = namedEntry ?? electResponder(pool, { preferredId, lastSpokeAt });
+    const entry = (namedEntry && !sleeping.has(namedEntry.id) ? namedEntry : null)
+      ?? electResponder(awake, { preferredId, lastSpokeAt });
     if (entry) {
       gameCooldownUntil.set(msg.channelId, now + config.gameCooldownMs);
       return {
         ...plan, action: 'game', reason: `game:${game.game}`,
-        targetBotId: entry.id, game, pool
+        targetBotId: entry.id, game, pool: awake
       };
     }
   }
@@ -441,7 +517,7 @@ async function planFor(client, rec, msg) {
   if (verdict.action === 'ignore') {
     // Reactions are their own mode: they still fire when interaction
     // is off or ambient passed, never on commands or cooldown blocks.
-    plan.reactAllowed = !isDM && Boolean(c?.react)
+    plan.reactAllowed = !isDM && Boolean(c?.react) && awake.length > 0
       && verdict.reason !== 'command' && verdict.reason !== 'user-cooldown';
     return plan;
   }
@@ -451,17 +527,19 @@ async function planFor(client, rec, msg) {
   if (verdict.target === 'dm') entry = pool.find((e) => e.id === rec.id);
   else if (verdict.target === 'session') {
     entry = pool.find((e) => e.id === pinned.botId)
-      ?? electResponder(pool, { preferredId, lastSpokeAt });
+      ?? electResponder(awake, { preferredId, lastSpokeAt });
     if (entry && verdict.action === 'reply') pinned.botId = entry.id;
   }
   else if (verdict.target === 'reply-to') entry = pool.find((e) => e.id === replyToId);
   else if (verdict.target === 'label') {
     entry = pool.find((e) => String(e.label).toLowerCase() === wake.label);
   } else if (verdict.target === 'mentioned') {
+    const mentioned = pool.filter((e) => mentionedIds.has(e.discordId));
+    const mentionedAwake = mentioned.filter((e) => !sleeping.has(e.id));
     entry = electResponder(
-      pool.filter((e) => mentionedIds.has(e.discordId)),
+      mentionedAwake.length ? mentionedAwake : mentioned,
       { preferredId, lastSpokeAt });
-  } else entry = electResponder(pool, { preferredId, lastSpokeAt });
+  } else entry = electResponder(awake.length ? awake : pool, { preferredId, lastSpokeAt });
 
   // A named bot outranks generic election ("jarvis ask friday" ->
   // friday answers), and every other named bot chimes in briefly
@@ -474,7 +552,7 @@ async function planFor(client, rec, msg) {
       entry = namedEntry;
     }
     const extras = namedEntries
-      .filter((e) => e.id !== entry?.id).slice(0, 2);
+      .filter((e) => e.id !== entry?.id && !sleeping.has(e.id)).slice(0, 2);
     while (extras.length
       && !budget.allow(msg.channelId, now, extras.length + 1)) {
       extras.pop();
@@ -484,6 +562,32 @@ async function planFor(client, rec, msg) {
   }
 
   if (!entry) return { ...plan, action: 'ignore', reason: 'no-responder' };
+
+  // Sleeping target: direct address (name/mention/reply/DM/session)
+  // gets the groggy rule — owner always, others rarely. Ambient
+  // election already picked an awake bot, so this is direct-only.
+  if (sleeping.has(entry.id)) {
+    const direct = isDM || namedEntry?.id === entry.id
+      || ['wake-label', 'mention', 'reply-to', 'session'].includes(verdict.reason);
+    if (!direct) {
+      const substitute = electResponder(awake, { preferredId, lastSpokeAt });
+      if (!substitute) return { ...plan, action: 'ignore', reason: 'asleep' };
+      entry = substitute;
+    } else {
+      const groggy = groggyDecision({ isOwner: msg.author.id === config.ownerId });
+      if (!groggy.reply) {
+        return { ...plan, action: 'ignore', reason: 'asleep', reactAllowed: false };
+      }
+      userCooldown.set(msg.author.id, now);
+      hits.push(now);
+      userHits.set(msg.author.id, hits);
+      lastSpokeAt.set(entry.id, now);
+      return {
+        ...plan, action: 'groggy', reason: `groggy:${groggy.reason}`,
+        targetBotId: entry.id, groggyText: groggyLine()
+      };
+    }
+  }
   plan.targetBotId = entry.id;
   plan.text = brainText(msg, cleanText(msg, pool,
     wake ? wake.text : msg.content));
@@ -550,6 +654,7 @@ export async function onMessage(client, rec, msg) {
     const now = Date.now();
     if (now < (botChainNextAt.get(msg.channelId) ?? 0)) return;
     if (Math.random() >= BOT_CHAIN_CHANCE) return;
+    if (isAsleep(rec.id)) return;
     if (!claim(reactCount, `chain:${msg.id}`, 1)) return;
     if (!maySpeak(rec, 6000)) return;
     botChainNextAt.set(msg.channelId, now + BOT_CHAIN_COOLDOWN_MS);
@@ -566,10 +671,12 @@ export async function onMessage(client, rec, msg) {
   const openStory = gamesRunning.get(msg.channelId);
   if (openStory?.game === 'story' && plan.action === 'ignore'
     && plan.reason !== 'command' && Math.random() < 0.6
+    && !isAsleep(rec.id)
     && budget.allow(msg.channelId, Date.now())) {
     if (claim(reactCount, `story:${msg.id}`, 1)) {
       const text = nextStoryLine(rec, {
-        cast: poolFor(client, rec).map((e) => e.rec), prevText: msg.content
+        cast: awakePool(poolFor(client, rec)).map((e) => e.rec),
+        prevText: msg.content
       });
       await sendAsBot(client, rec, msg.channel, text, 'game');
       return;
@@ -577,16 +684,24 @@ export async function onMessage(client, rec, msg) {
   }
 
   if (plan.action === 'ignore') {
+    // Repeat mode: an elected awake bot echoes the message with a
+    // twist. Runs before proactive so a message gets one treatment.
+    if (msg.guildId && plan.reason !== 'command') {
+      const repeated = await maybeRepeat(client, rec, msg, plan);
+      if (repeated) return;
+    }
     // Proactive layer (phase 4) + greetings (phase 2): only the
     // first bot handler to claim the message acts, budget-gated.
-    if (msg.guildId && plan.reason !== 'command' && plan.reason !== 'user-cooldown') {
+    if (msg.guildId && plan.reason !== 'command' && plan.reason !== 'user-cooldown'
+      && !isAsleep(rec.id)) {
       const acted = await maybeProactive(client, rec, msg, plan);
       if (acted) return;
     }
     // Roll first, claim second — a failed roll must not burn one of
     // the message's reaction slots for bots that would have reacted.
     const c = msg.guildId ? cfg(msg.channelId) : null;
-    if (plan.reactAllowed && c && Math.random() < c.reactRate
+    if (plan.reactAllowed && c && !isAsleep(rec.id)
+      && Math.random() < c.reactRate
       && claim(reactCount, msg.id, MAX_REACTIONS_PER_MSG)) {
       await paceSleep(msg.channelId, Math.random() * 1600);
       const emoji = c.emojis[Math.floor(Math.random() * c.emojis.length)];
@@ -606,6 +721,18 @@ export async function onMessage(client, rec, msg) {
       channelId: msg.channelId, speaker: rec.label,
       text: 'done, forgot you. clean slate, no hard feelings'
     });
+    return;
+  }
+
+  if (plan.action === 'groggy') {
+    const sent = await msg.channel.send({
+      content: plan.groggyText,
+      reply: { messageReference: msg.id, failIfNotExists: false }
+    }).catch(() => null);
+    noteBotMessage(sent?.id, rec.id, 'reply', {
+      channelId: msg.channelId, speaker: rec.label, text: plan.groggyText
+    });
+    if (msg.guildId) budget.record(msg.channelId);
     return;
   }
 
@@ -682,7 +809,7 @@ async function maybeChimeIn(client, rec, msg, replyText) {
     * backoffScale(vibeNow.humanRate);
   if (Math.random() >= chance) return;
   if (!budget.allow(msg.channelId, now)) return;
-  const pool = poolFor(client, rec).filter((e) => e.id !== rec.id);
+  const pool = awakePool(poolFor(client, rec)).filter((e) => e.id !== rec.id);
   if (!pool.length) return;
   const entry = pool[Math.floor(Math.random() * pool.length)];
   chimeNextAt.set(msg.channelId, now + CHIME_COOLDOWN_MS);
@@ -777,10 +904,14 @@ export async function line(client, rec, msg, text,
 // no repeats); with an LLM each turn thinks, falling back to slang
 // on any failure. Either way it never goes silent mid-convo.
 export async function runConvo(channel, recA, recB, turns,
-  { speakVoice = false, clients = new Map(), topic = null, cast = null } = {}) {
+  { speakVoice = false, clients = new Map(), topic = null, cast = null,
+    wakeSleeping = false } = {}) {
   if (running.has(channel.id)) return 0;
-  const members = (cast?.length ? cast : [recA, recB]).filter(Boolean);
+  let members = (cast?.length ? cast : [recA, recB]).filter(Boolean);
+  if (wakeSleeping) wakeBots(members);
+  else members = awakeRecords(members);
   if (members.length < 2) return 0;
+  markActivityFor(members, 'banter', 5 * 60_000);
   running.add(channel.id);
   stopRequested.delete(channel.id);
   let done = 0;
@@ -860,6 +991,203 @@ export async function sendAsBot(client, rec, channel, text, kind = 'reply') {
   } catch (e) { log.warn('sendAsBot', e.message); return null; }
 }
 
+
+// Repeat mode: one elected awake bot echoes a human message with a
+// twist; occasionally 2-3 chant it in staggered unison (speed
+// setting scales the stagger). All guardrails live in repeat.js;
+// budget + cooldowns + claim live here. Only the first handler to
+// claim the message runs the decision, so the rate roll is once.
+async function maybeRepeat(client, rec, msg, plan) {
+  const c = cfg(msg.channelId);
+  if (c.repeatEnabled === false || c.interact === false) return false;
+  if (!claim(reactCount, `repeat:${msg.id}`, 1)) return false;
+  const now = Date.now();
+  const pool = awakePool(poolFor(client, rec))
+    .filter((e) => e.client?.guilds?.cache?.has(msg.guildId));
+  const budgetRoom = Math.max(0, config.botBudgetPerMin - budget.used(msg.channelId, now));
+  const decision = repeatDecision({
+    content: msg.content,
+    isBot: msg.author.bot,
+    commandLike: isCommandLike(msg.content, config.prefix),
+    interact: c.interact !== false,
+    enabled: c.repeatEnabled !== false,
+    rate: c.repeatRate ?? 0.08,
+    now,
+    lastUserRepeatAt: repeatUserAt.get(msg.author.id) ?? 0,
+    lastChannelRepeatAt: repeatChannelAt.get(msg.channelId) ?? 0,
+    awakeBots: pool.length,
+    budgetRoom
+  });
+  if (!decision.repeat) return false;
+
+  repeatUserAt.set(msg.author.id, now);
+  repeatChannelAt.set(msg.channelId, now);
+  pruneMap(repeatUserAt, { maxAgeMs: CLAIM_TTL, maxSize: CLAIM_MAX, now });
+  pruneMap(repeatChannelAt, { maxAgeMs: CLAIM_TTL, maxSize: CLAIM_MAX, now });
+
+  const shuffled = [...pool].sort(() => Math.random() - 0.5);
+  const voices = shuffled.slice(0, decision.voices);
+  repeatStats.repeats++;
+  if (voices.length > 1) repeatStats.unisons++;
+  for (const [i, entry] of voices.entries()) {
+    if (!budget.allow(msg.channelId, Date.now())) break;
+    if (i > 0) await paceSleep(msg.channelId, 500 + Math.random() * 700);
+    const channel = await channelFor(entry.client, msg.channelId, msg.channel);
+    if (!channel) continue;
+    await channel.sendTyping?.().catch(() => {});
+    await paceSleep(msg.channelId, 350 + Math.random() * 600);
+    const sent = await channel.send(decision.text).catch(() => null);
+    if (!sent) continue;
+    budget.record(msg.channelId);
+    noteBotMessage(sent.id, entry.id, 'repeat', {
+      channelId: msg.channelId, speaker: entry.rec.label, text: decision.text
+    });
+    lastSpokeAt.set(entry.id, Date.now());
+  }
+  return true;
+}
+
+// Welcome squad runtime. Member-join events arrive from mother and
+// from every army bot with GuildMembers; the batcher dedupes by
+// user and collects joins for a few seconds so a raid gets one
+// group welcome. Lead greeter names them + asks a hook; side bots
+// react or add a short line. Sleeping bots sit out.
+export async function handleMemberJoin(member, sourceClient = null) {
+  if (!member?.guild || !member.user || member.user.bot) return false;
+  const guildId = member.guild.id;
+  const welcomeCfg = normalizeWelcomeConfig(guildCfg(guildId).welcome);
+  if (!welcomeCfg.enabled) return false;
+  const now = Date.now();
+  const rejoin = rejoinDecision({
+    lastWelcomedAt: welcomedAt.get(`${guildId}:${member.user.id}`) ?? 0, now
+  });
+  if (!rejoin.welcome) return false;
+  const { flushInMs } = welcomeBatcher.add(guildId, {
+    id: member.user.id,
+    name: member.displayName ?? member.user.username,
+    mention: `<@${member.user.id}>`,
+    welcomeBack: rejoin.welcomeBack,
+    guildName: member.guild.name,
+    systemChannelId: member.guild.systemChannelId ?? null,
+    sourceClient
+  }, now);
+  if (!welcomeTimers.has(guildId)) {
+    const timer = setTimeout(() => {
+      welcomeTimers.delete(guildId);
+      flushWelcome(guildId).catch((e) => log.warn('welcome', e.message));
+    }, flushInMs);
+    timer.unref?.();
+    welcomeTimers.set(guildId, timer);
+  }
+  return true;
+}
+
+async function flushWelcome(guildId) {
+  const batch = welcomeBatcher.take(guildId, Date.now());
+  if (!batch?.length) {
+    // Cooldown pushed the flush out; reschedule for the remainder.
+    if (welcomeBatcher.pendingCount(guildId)) {
+      const wait = Math.max(1000,
+        welcomeBatcher.cooldownUntil(guildId) - Date.now());
+      const timer = setTimeout(() => {
+        welcomeTimers.delete(guildId);
+        flushWelcome(guildId).catch((e) => log.warn('welcome', e.message));
+      }, wait);
+      timer.unref?.();
+      welcomeTimers.set(guildId, timer);
+    }
+    return false;
+  }
+  const welcomeCfg = normalizeWelcomeConfig(guildCfg(guildId).welcome);
+  if (!welcomeCfg.enabled) return false;
+  const pool = awakePool(responderPool?.() ?? [])
+    .filter((e) => e.client?.guilds?.cache?.has(guildId));
+  if (!pool.length) return false;
+
+  const channelId = welcomeCfg.channelId ?? batch[0].systemChannelId;
+  let channel = null;
+  if (channelId) {
+    for (const entry of pool) {
+      channel = await channelFor(entry.client, channelId, null);
+      if (channel?.isTextBased?.()) break;
+      channel = null;
+    }
+  }
+  if (!channel) {
+    welcomeStats.noChannel++;
+    log.warn(`welcome: no welcome channel in guild ${guildId} — set one with !welcome #channel`);
+    return false;
+  }
+  if (cfg(channel.id).interact === false && !welcomeCfg.channelId) return false;
+  if (!budget.allow(channel.id, Date.now())) return false;
+
+  const { lead, side } = electGreeters(pool, {
+    lastLeadId: welcomeStats.lastLeadId
+  });
+  if (!lead) return false;
+  const trends = state.trends ?? [];
+  const message = welcomeMessage(batch, {
+    server: batch[0].guildName ?? 'the server',
+    welcomeBack: batch.length === 1 && batch[0].welcomeBack,
+    trend: trends.length ? trends[Math.floor(Math.random() * trends.length)] : null
+  });
+  if (!message) return false;
+
+  const sent = await sendAsBot(lead.client, lead.rec, channel, message.text, 'welcome');
+  if (!sent) return false;
+  welcomeStats.welcomed += batch.length;
+  welcomeStats.batches++;
+  welcomeStats.lastAt = Date.now();
+  welcomeStats.lastLeadId = lead.id;
+  for (const joiner of batch) {
+    welcomedAt.set(`${guildId}:${joiner.id}`, Date.now());
+  }
+  pruneMap(welcomedAt, { maxAgeMs: 30 * 24 * 60 * 60_000, maxSize: 2000 });
+
+  // Side bots: one reacts, one may add a short line (budget-checked).
+  for (const [i, entry] of side.entries()) {
+    const own = await channelFor(entry.client, channel.id, null);
+    if (!own) continue;
+    if (i === 0 || Math.random() < 0.5) {
+      const target = await own.messages?.fetch?.(sent.id).catch(() => null);
+      await target?.react?.(welcomeReaction()).catch(() => {});
+    }
+    if (i === 0 && Math.random() < 0.6
+      && budget.allow(channel.id, Date.now())) {
+      await paceSleep(channel.id, 800 + Math.random() * 1200);
+      await sendAsBot(entry.client, entry.rec, channel,
+        welcomeSideLine(), 'welcome');
+    }
+  }
+  return true;
+}
+
+// !welcome test: preview in the current channel, naming the owner,
+// without touching cooldowns or the welcomed ledger.
+export async function previewWelcome(channel, { name, mention, guildName }) {
+  const pool = awakePool(responderPool?.() ?? [])
+    .filter((e) => !channel.guildId
+      || e.client?.guilds?.cache?.has(channel.guildId));
+  if (!pool.length) return null;
+  const { lead, side } = electGreeters(pool, {
+    lastLeadId: welcomeStats.lastLeadId
+  });
+  const message = welcomeMessage(
+    [{ id: 'preview', name, mention }],
+    { server: guildName ?? 'the server' });
+  const sent = await sendAsBot(lead.client, lead.rec, channel,
+    `(test) ${message.text}`, 'welcome');
+  if (sent && side[0]) {
+    const own = await channelFor(side[0].client, channel.id, null);
+    const target = await own?.messages?.fetch?.(sent.id).catch(() => null);
+    await target?.react?.(welcomeReaction()).catch(() => {});
+  }
+  return lead.rec.label;
+}
+
+export const welcomeStatsSnapshot = () => ({ ...welcomeStats });
+export const repeatStatsSnapshot = () => ({ ...repeatStats });
+
 const entryFor = (pool, label) =>
   pool.find((e) => String(e.label).toLowerCase() === String(label).toLowerCase());
 
@@ -881,6 +1209,7 @@ async function runGame(client, rec, msg, plan) {
   const channel = msg.channel;
   const { game, topic, options } = plan.game;
   gamesRunning.set(msg.channelId, { game, at: Date.now() });
+  markActivityFor(cast, 'game', 5 * 60_000);
   try {
     if (game === 'wyr') {
       const { lines } = wouldYouRather(cast, { topic });
@@ -964,7 +1293,7 @@ async function maybeProactive(client, rec, msg, plan) {
       });
       if (!decision.answer || cfg(channelId).interact === false) return;
       if (!budget.allow(channelId, Date.now())) return;
-      const pool = poolFor(client, rec);
+      const pool = awakePool(poolFor(client, rec));
       const entry = electResponder(pool, { lastSpokeAt }) ?? pool[0];
       if (!entry) return;
       const text = voiceFor(entry.rec).reply(msg.content, {});
@@ -988,7 +1317,7 @@ async function maybeProactive(client, rec, msg, plan) {
   if (!category) return false;
   if (Math.random() >= chance * scale.chime * backoff) return false;
 
-  const pool = poolFor(client, rec);
+  const pool = awakePool(poolFor(client, rec));
   const entry = electResponder(pool, { lastSpokeAt }) ?? pool[0];
   if (!entry) return false;
   const name = plan.speakerName;
@@ -1029,7 +1358,7 @@ export async function revivalTick(mother) {
     if (!budget.allow(channelId, now)) continue;
     const channel = mother.channels.cache.get(channelId);
     if (!channel?.guildId || !channel.isTextBased?.()) continue;
-    const pool = (responderPool?.() ?? [])
+    const pool = awakePool(responderPool?.() ?? [])
       .filter((e) => e.rec && e.client?.guilds?.cache?.has(channel.guildId));
     if (!pool.length) continue;
     const entry = electResponder(pool, { lastSpokeAt }) ?? pool[0];
@@ -1066,7 +1395,7 @@ export async function noteVoiceEvent({ guildId, userName, joined, channel }) {
   const c = cfg(channel.id);
   if (c.interact === false) return false;
   if (!budget.allow(channel.id, now)) return false;
-  const pool = (responderPool?.() ?? [])
+  const pool = awakePool(responderPool?.() ?? [])
     .filter((e) => e.rec && e.client?.guilds?.cache?.has(guildId));
   if (!pool.length) return false;
   vcEventNextAt.set(guildId, now + 5 * 60_000);
@@ -1079,7 +1408,9 @@ export async function noteVoiceEvent({ guildId, userName, joined, channel }) {
 }
 
 export async function reactAll(msg, clients, emoji, count = 6) {
-  const picked = [...clients.values()].sort(() => Math.random() - 0.5).slice(0, count);
+  const awake = [...clients.values()]
+    .filter((b) => !b.jarvis?.id || !isAsleep(b.jarvis.id));
+  const picked = awake.sort(() => Math.random() - 0.5).slice(0, count);
   let n = 0;
   for (const b of picked) {
     await b.rest
@@ -1098,4 +1429,5 @@ export function resetChannelMemory() {
   contextStore.clear(); threads.clear(); budget.clear();
   userHits.clear(); gamesRunning.clear(); gameCooldownUntil.clear();
   pendingRoomQuestions.clear(); revivals.clear(); vcEventNextAt.clear();
+  repeatUserAt.clear(); repeatChannelAt.clear();
 }

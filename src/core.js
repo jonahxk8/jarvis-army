@@ -1,5 +1,6 @@
 import http from 'node:http';
 import { normalizeBaseUrl, parseEnvInt } from './util.js';
+import { DEFAULT_SLEEP_TZ, normalizeTimeZone } from './presence.js';
 import { describeStack, providersFromEnv } from './freestack.js';
 
 // dotenv is a real dependency in production; loading it optionally
@@ -62,6 +63,8 @@ export const config = {
   deadChatCapPerDay: parseEnvInt(process.env.DEADCHAT_CAP_PER_DAY, 4, { min: 0, max: 24 }),
   roomQuestionWaitMs: parseEnvInt(process.env.ROOM_QUESTION_WAIT_MS, 30_000, { min: 5_000, max: 180_000 }),
   gameCooldownMs: parseEnvInt(process.env.GAME_COOLDOWN_MS, 60_000, { min: 0, max: 600_000 }),
+  // Sleep schedule timezone (IANA name); invalid values fall back.
+  sleepTz: normalizeTimeZone(process.env.SLEEP_TZ, DEFAULT_SLEEP_TZ),
   elevenLabs: process.env.ELEVENLABS_API_KEY || null,
   openai: process.env.OPENAI_API_KEY || null,
   tokensKey: process.env.TOKENS_KEY || null,

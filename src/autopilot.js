@@ -6,6 +6,7 @@ import { contextStore, humanActive, isBusy, lastHumanTopic, revivalTick, runConv
 import { vibeScale } from './human.js';
 import { log } from './core.js';
 import { parseEnvInt } from './util.js';
+import { awakeRecords } from './alive.js';
 
 const nextBanterAt = new Map(); // channelId -> timestamp
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -50,9 +51,14 @@ async function tick() {
     // live is keyed by pool id, connections by Discord user id — keep
     // the two straight, and only count/pick bots that are actually
     // members of this guild (others can never join its channel).
+    // Sleeping bots don't wander into voice; awake ones fill in.
+    const awake = new Set(awakeRecords(
+      [...live.keys()].map((id) => store.byId(id)).filter(Boolean))
+      .map((r) => r.id));
     const members = [...live.entries()]
       .map(([id, client]) => ({ id, client, rec: store.byId(id) }))
-      .filter(({ client, rec }) => rec?.enabled && client.guilds.cache.has(g.guildId));
+      .filter(({ id, client, rec }) =>
+        rec?.enabled && awake.has(id) && client.guilds.cache.has(g.guildId));
     const here = members.filter(({ client }) =>
       connections.get(client.user.id)?.joinConfig.channelId === g.channelId);
     const min = g.min ?? 3;
@@ -115,9 +121,13 @@ async function banterTick() {
       nextBanterAt.set(channelId, now + 30_000);
       continue;
     }
+    const awake = new Set(awakeRecords(
+      [...live.keys()].map((id) => store.byId(id)).filter(Boolean))
+      .map((r) => r.id));
     const pool = [...live.entries()]
       .map(([id, client]) => ({ id, client, rec: store.byId(id) }))
-      .filter(({ client, rec }) => rec?.enabled && client.guilds.cache.has(channel.guildId));
+      .filter(({ id, client, rec }) =>
+        rec?.enabled && awake.has(id) && client.guilds.cache.has(channel.guildId));
     if (pool.length < 2) {
       nextBanterAt.set(channelId, now + 30_000);
       continue;

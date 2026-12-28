@@ -6,10 +6,11 @@ import { store } from './store.js';
 import { attachEars, kill, killAll, live, spawn, spawnAll } from './army.js';
 import { connections, join } from './voice.js';
 import { followers, onVoiceState, restoreFollowers, route, trackMessage } from './commands.js';
-import { noteVoiceEvent, reactAll, runConvo, startSession } from './chat.js';
+import { handleMemberJoin, noteVoiceEvent, reactAll, runConvo, startSession } from './chat.js';
 import { cfg, guildCfg, saveState } from './state.js';
 import { refresh, start as startAutopilot, stop as stopAutopilot } from './autopilot.js';
 import { applyMode, clamp, redactTokens } from './util.js';
+import { awakeRecords, startAlive, stopAlive, wakeBot } from './alive.js';
 
 const mother = new Client({
   intents: [
@@ -83,6 +84,7 @@ mother.once(Events.ClientReady, async () => {
   const following = restoreFollowers();
   if (following) log.info(`followers restored: ${following}`);
   startAutopilot(mother, () => followers.size > 0);
+  startAlive(); // rotating statuses + sleep schedule
 });
 
 mother.on(Events.InteractionCreate, async (i) => {
@@ -119,7 +121,7 @@ mother.on(Events.InteractionCreate, async (i) => {
     }
 
     if (sub === 'list') {
-      const rows = store.all().map((b) => `${live.has(b.id) ? '🟢' : '⚪'} ${b.label}${b.limited && live.has(b.id) ? ' (limited: no Message Content)' : ''}${b.lastError ? ` — ${b.lastError}` : ''}`);
+      const rows = store.all().map((b) => `${live.has(b.id) ? '🟢' : '⚪'} ${b.label}${b.limited && live.has(b.id) ? ' (limited: no Message Content)' : b.membersLimited && live.has(b.id) ? ' (no GuildMembers intent)' : ''}${b.lastError ? ` — ${b.lastError}` : ''}`);
       return i.editReply(rows.join('\n').slice(0, 1900) || 'empty.');
     }
 
@@ -147,6 +149,7 @@ mother.on(Events.InteractionCreate, async (i) => {
       if (!rec || !live.has(rec.id)) return i.editReply('no such live bot.');
       if (!ch) return i.editReply('join a voice channel first.');
       const c = live.get(rec.id);
+      wakeBot(rec);
       await join(c, ch.id);
       if (rec.listener) attachEars(c, rec);
       return i.editReply(`${rec.label} summoned.`);
@@ -155,18 +158,24 @@ mother.on(Events.InteractionCreate, async (i) => {
     if (sub === 'chat') {
       const user = i.options.getUser('user');
       const label = i.options.getString('label');
+      const awakeIds = awakeRecords(store.all())
+        .filter((r) => live.has(r.id)).map((r) => r.id);
       const rec = label
         ? store.get(label)
-        : store.byId([...live.keys()][Math.floor(Math.random() * live.size)]);
+        : store.byId(awakeIds[Math.floor(Math.random() * awakeIds.length)]);
       if (!rec || !live.has(rec.id)) return i.editReply('no bot available.');
+      if (label) wakeBot(rec);
       const turns = clamp(i.options.getInteger('turns') ?? 12, 1, 25);
       startSession(i.channelId, user.id, rec.id, turns);
       return i.editReply(`${rec.label} is talking to ${user.username}.`);
     }
 
     if (sub === 'convo') {
-      const cast = [...live.values()].sort(() => Math.random() - 0.5).slice(0, 2);
-      if (cast.length < 2) return i.editReply('need two bots online.');
+      const awakeIds = new Set(awakeRecords(store.all()).map((r) => r.id));
+      const cast = [...live.values()]
+        .filter((c) => awakeIds.has(c.jarvis.id))
+        .sort(() => Math.random() - 0.5).slice(0, 2);
+      if (cast.length < 2) return i.editReply('need two awake bots online (!wake all).');
       const [a, b] = cast.map((c) => store.byId(c.jarvis.id));
       const topic = i.options.getString('topic')?.slice(0, 200) || null;
       await i.editReply(`starting — ${a.label} vs ${b.label}${topic ? ` on ${topic}` : ''}`);
@@ -233,6 +242,13 @@ mother.on(Events.MessageCreate, async (m) => {
   await route(m).catch((e) => { log.error('cmd', e.message); m.react('⚠️').catch(() => {}); });
 });
 
+// Welcome squad: mother has GuildMembers, so join events land here
+// even if some army apps lack the intent. Army bots with the intent
+// report the same join; chat.js dedupes/batches.
+mother.on(Events.GuildMemberAdd, (member) => {
+  handleMemberJoin(member, mother).catch((e) => log.warn('welcome', e.message));
+});
+
 mother.on(Events.VoiceStateUpdate, (o, n) => {
   onVoiceState(o, n).catch(() => {});
   // VC awareness in text: a human joining VC sometimes gets a line
@@ -258,6 +274,7 @@ const shutdown = async (sig) => {
   closing = true;
   log.warn(`${sig} — draining`);
   stopAutopilot();
+  stopAlive();
   killAll();
   await new Promise((r) => setTimeout(r, 1500));
   mother.destroy(); health.close();

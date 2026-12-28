@@ -3,16 +3,33 @@ import { config, log } from './core.js';
 import { store } from './store.js';
 import { destroyPlayer, getPlayer, join, leave, listen, speak, unlisten } from './voice.js';
 import { maySpeak, think } from './brain.js';
-import { onMessage as chatMessage, setResponderPool } from './chat.js';
+import { handleMemberJoin, onMessage as chatMessage, setResponderPool } from './chat.js';
 import { redactTokens } from './util.js';
-import { intentsFor, isDisallowedIntentsError } from './intents.js';
+import { intentsForTier, isDisallowedIntentsError } from './intents.js';
 import { reapplyNickname, summarizeNickResults } from './names.js';
+import {
+  isAsleep, onSleepTransition, registerBot, unregisterBot, wakeBots
+} from './alive.js';
 
 export const live = new Map();
 const spawning = new Set();
 
-const intentBits = (limited) =>
-  intentsFor({ limited }).map((name) => GatewayIntentBits[name]);
+const intentBits = (tier) =>
+  intentsForTier(tier).map((name) => GatewayIntentBits[name]);
+
+// Sleep transitions and voice: a bot that falls asleep leaves VC
+// (nobody wants a snoring bot in channel); ears re-attach on wake
+// if it is somehow still connected.
+onSleepTransition(async (t) => {
+  const client = live.get(t.rec.id);
+  if (!client) return;
+  if (t.to === 'asleep') {
+    detachEars(client);
+    leave(client);
+  } else if (t.rec.listener && connections.has(client.user?.id)) {
+    attachEars(client, t.rec);
+  }
+});
 
 // chat.js elects one responder per human message from this pool; it
 // can't import army.js itself (circular), so army registers the list.
@@ -31,14 +48,20 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 export async function spawn(rec, retries = 3) {
   if (live.has(rec.id) || spawning.has(rec.id)) return live.get(rec.id) ?? null;
   spawning.add(rec.id);
-  let limited = false;
+  let tier = 0; // intent fallback tier, see intents.js
   try {
     for (let attempt = 1; attempt <= retries; attempt++) {
       const client = new Client({
-        intents: intentBits(limited), partials: [Partials.Channel]
+        intents: intentBits(tier), partials: [Partials.Channel]
       });
       client.jarvis = rec;
       client.on(Events.MessageCreate, (m) => chatMessage(client, rec, m));
+      // Welcome squad: every bot with GuildMembers sees the join;
+      // chat.js dedupes/batches so only one welcome fires.
+      client.on(Events.GuildMemberAdd, (member) => {
+        handleMemberJoin(member, client).catch((e) =>
+          log.warn('welcome', e.message));
+      });
       client.on(Events.Error, (e) => log.error(`[${rec.label}]`, e.message));
       // Register the ready waiter BEFORE login — ClientReady can fire
       // during login, and a listener added after would wait forever.
@@ -51,12 +74,19 @@ export async function spawn(rec, retries = 3) {
       try {
         await client.login(rec.token);
         await ready;
-        store.update(rec.id, { discordId: client.user.id, lastError: null, limited });
+        const limited = tier >= 2;
+        const membersLimited = tier >= 1;
+        store.update(rec.id, {
+          discordId: client.user.id, lastError: null, limited, membersLimited
+        });
         getPlayer(client.user.id);
         live.set(rec.id, client);
+        registerBot(client, rec);
         log.info(limited
           ? `online (limited, no Message Content intent): ${rec.label} — mentions/DMs still work; enable the intent in the Developer Portal for full chat`
-          : `online: ${rec.label}`);
+          : membersLimited
+            ? `online (no GuildMembers intent): ${rec.label} — chat fine, welcome squad relies on mother for join events`
+            : `online: ${rec.label}`);
         // Re-apply a persisted rename as guild nicknames (best-
         // effort, skips servers already correct, never blocks boot).
         if (rec.displayName) {
@@ -70,13 +100,16 @@ export async function spawn(rec, retries = 3) {
         return client;
       } catch (e) {
         client.destroy();
-        // Privileged intent off for this app: retry without it
-        // instead of leaving the bot offline forever.
-        if (!limited && isDisallowedIntentsError(e)) {
-          limited = true;
-          store.update(rec.id, { limited: true });
-          log.warn(`${rec.label}: disallowed intents — retrying limited (no Message Content)`);
-          attempt--; // the limited retry is not a failed attempt
+        // Privileged intent off for this app: drop one tier and
+        // retry instead of leaving the bot offline forever. Tier 1
+        // loses GuildMembers only; tier 2 also loses MessageContent.
+        if (tier < 2 && isDisallowedIntentsError(e)) {
+          tier++;
+          store.update(rec.id, {
+            membersLimited: tier >= 1, limited: tier >= 2
+          });
+          log.warn(`${rec.label}: disallowed intents — retrying at intent tier ${tier} (${tier === 1 ? 'no GuildMembers' : 'no MessageContent'})`);
+          attempt--; // the fallback retry is not a failed attempt
           continue;
         }
         store.update(rec.id, { lastError: redactTokens(e.message).slice(0, 200) });
@@ -102,6 +135,7 @@ export async function spawnAll() {
 
 export function kill(rec) {
   const c = live.get(rec.id);
+  unregisterBot(rec);
   if (!c) return;
   live.delete(rec.id);
   leave(c); // guards a missing user itself
@@ -111,11 +145,15 @@ export function kill(rec) {
 
 export const killAll = () => store.all().forEach(kill);
 
-export async function joinAll(channelId) {
+export async function joinAll(channelId, { wake = false } = {}) {
+  // Owner explicitly bringing the army in wakes sleepers; autopilot
+  // wander-join never does (it filters awake bots itself).
+  if (wake) wakeBots([...live.keys()].map((id) => store.byId(id)).filter(Boolean));
   let n = 0;
   for (const [id, client] of live) {
     const rec = store.byId(id);
     if (!rec?.enabled) continue;
+    if (!wake && isAsleep(id)) continue;
     try {
       await join(client, channelId);
       if (rec.listener) attachEars(client, rec);
@@ -128,6 +166,7 @@ export async function joinAll(channelId) {
 
 export function attachEars(client, rec) {
   return listen(client, async ({ member, text, channelId }) => {
+    if (isAsleep(rec.id)) return; // sleeping bots don't hear/reply
     const contextId = `voice:${channelId ?? 'unknown'}`;
     try {
       const reply = await think(rec, {
@@ -140,7 +179,8 @@ export function attachEars(client, rec) {
       for (const [id, other] of live) {
         if (id === rec.id) continue;
         const orec = store.byId(id);
-        if (!orec || (!orec.listener && Math.random() > 0.35)) continue;
+        if (!orec || isAsleep(id)) continue;
+        if (!orec.listener && Math.random() > 0.35) continue;
         if (!maySpeak(orec, 12000)) continue;
         speak(other, await think(orec, {
           speaker: rec.label, text: reply, contextId

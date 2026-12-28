@@ -64,6 +64,15 @@ for (const b of state.bots) {
   if (b.pitch !== undefined) b.pitch = Number(b.pitch) || 1;
   b.displayName ??= null;
   if (!Array.isArray(b.aliases)) b.aliases = [];
+  // Alive presence (v2.3.0): pinned status, sleep window/override,
+  // and the original avatar so !pfp reset can restore it.
+  b.presencePin ??= null;
+  b.sleepWindow ??= null;
+  b.sleepOverride ??= null;
+  b.originalAvatarUrl ??= null;
+  b.originalAvatarCaptured ??= false;
+  b.customAvatarUrl ??= null;
+  b.membersLimited ??= false;
 }
 const save = () => saveJson('tokens.json', state);
 
@@ -89,6 +98,9 @@ export const store = {
       label: uniqueLabel(cleanLabel(label) || `bot${state.bots.length + 1}`,
         state.bots.map((b) => b.label)),
       displayName: null, aliases: [],
+      presencePin: null, sleepWindow: null, sleepOverride: null,
+      originalAvatarUrl: null, originalAvatarCaptured: false,
+      customAvatarUrl: null, membersLimited: false,
       enabled: true, follow: false, listener: false, limited: false,
       pitch: Number((0.92 + Math.random() * 0.2).toFixed(2)),
       discordId: null, lastError: null
