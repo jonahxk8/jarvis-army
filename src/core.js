@@ -46,7 +46,7 @@ export const log = {
   info: (...a) => emit('info', a), debug: (...a) => emit('debug', a)
 };
 
-if (!config.tokensKey && config.prod) log.warn('TOKENS_KEY unset — token store will be plaintext');
+if (!config.tokensKey && config.prod) log.warn('TOKENS_KEY unset — store will be plaintext');
 
 let stats = () => ({ online: 0, total: 0, inVoice: 0 });
 export const setStats = (fn) => { stats = fn; };
