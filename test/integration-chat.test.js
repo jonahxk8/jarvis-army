@@ -30,7 +30,10 @@ test('normalizeEngineReply keeps split parts and meta', () => {
     parts: ['nah', 'not happening'], category: 'disagree',
     style: 'dry', archetype: 'dry-wit'
   });
-  assert.equal(out.text, 'nah ||| not happening');
+  // Delimiter never leaks into the single-string text; the split
+  // travels as a parts array instead.
+  assert.equal(out.text, 'nah not happening');
+  assert.deepEqual(out.parts, ['nah', 'not happening']);
   assert.equal(out.category, 'disagree');
   assert.equal(brain.normalizeEngineReply('  yo ').text, 'yo');
   assert.equal(brain.normalizeEngineReply(''), null);
@@ -250,4 +253,92 @@ test('chat wiring: mother path, dedupe claim, wake diagnostics', () => {
   // Owner cooldown bypass + direct-name budget soft-cap note.
   assert.match(chatSrc, /const cooldownReady = isOwner/);
   assert.match(chatSrc, /budgetBypassed/);
+});
+
+// --- voice fix cluster C: greeting pile-on + ||| delimiter leak ---
+const converse = await import('../src/converse.js');
+const repeat = await import('../src/repeat.js');
+const games = await import('../src/games.js');
+const pack = await import('../src/pack.js');
+const welcome = await import('../src/welcome.js');
+const activity = await import('../src/activity.js');
+const autopilotSrc = fs.readFileSync(
+  path.join(here, '../src/autopilot.js'), 'utf8');
+
+test('delimiter never leaks from pure line generators', () => {
+  const cast = [{ label: 'zo' }, { label: 'jo' }, { label: 'cash' }];
+  const texts = [
+    ...games.wouldYouRather(cast, { topic: 'cats ||| dogs' }).lines.map((l) => l.text),
+    ...games.debateLines(cast, 'pineapple ||| pizza').lines.map((l) => l.text),
+    ...games.roastBattle(cast).map((l) => l.text),
+    games.storyOpener(cast, { topic: 'the ||| incident' }).text,
+    games.nextStoryLine(cast[0], { cast }),
+    ...games.rateThing(cast, 'ranked ||| queue').map((l) => l.text),
+    games.pollLines(cast, ['cats |||', '||| dogs']).opener.text,
+    ...games.pollLines(cast, ['cats', 'dogs']).votes.map((l) => l.text),
+    welcome.welcomeMessage([{ id: '1', name: 'sam ||| x' }],
+      { server: 'uhh ||| server', trend: 'ranked |||' }).text,
+    activity.eventAnnouncement('daily-question', { topic: 'ranked ||| queue' }),
+    activity.eventRecap('trivia-night', { winner: 'sam ||| x' }),
+    repeat.repeatTransform('ranked is a horror ||| game').text,
+    repeat.stripMentions('hey ||| chat')
+  ];
+  const session = pack.createPackSession({
+    target: { id: 'u1', name: 'sam ||| x', likes: ['ranked |||'] },
+    bots: cast, rounds: 6
+  });
+  for (let i = 0; i < 8; i++) texts.push(session.next()?.text ?? '');
+  for (const text of texts) assert.ok(!text.includes('|||'), text);
+});
+
+test('greeting/smalltalk: converse + repeat never join unaddressed', () => {
+  const now = Date.now();
+  const greeting = converse.analyzeThread([
+    { authorId: 'u1', name: 'Sam', bot: false, text: 'hey zo', at: now - 1000 }
+  ], { now });
+  assert.equal(greeting.greetingExchange, true);
+  assert.equal(converse.entryDecision(greeting, { id: 'b-cash', label: 'cash' },
+    { now, rng: () => 0 }).join, false);
+  // Bot just answered the greeting: next bot backs off.
+  const answered = converse.analyzeThread([
+    { authorId: 'u1', name: 'Sam', bot: false, text: 'hi jo', at: now - 5000 },
+    { authorId: 'b-jo', name: 'jo', bot: true, text: 'yo whats good', at: now - 3000 },
+    { authorId: 'u2', name: 'Jo', bot: false, text: 'ranked queue is broken tonight', at: now - 1000 }
+  ], { now });
+  assert.equal(converse.entryDecision(answered, { id: 'b-cash', label: 'cash' },
+    { now, rng: () => 0 }).reason, 'greeting-just-answered');
+  // Function words are not a topic.
+  const funcs = converse.analyzeThread([
+    { authorId: 'u1', name: 'Sam', bot: false, text: 'what is this thing', at: now - 1000 },
+    { authorId: 'u2', name: 'Jo', bot: false, text: 'yeah what is that', at: now - 500 }
+  ], { now });
+  assert.equal(converse.hasRealTopic(funcs), false);
+  assert.equal(repeat.repeatEligibility({ content: 'hey zo' }).reason,
+    'greeting-smalltalk');
+  assert.equal(repeat.repeatEligibility({ content: 'lol same' }).ok, false);
+});
+
+test('chat wiring: send-boundary delimiter + named-bot-only greetings', () => {
+  // Helper + every final send boundary in chat.js.
+  assert.match(chatSrc, /export function splitSendParts\(text, maxParts = 3\)/);
+  assert.match(chatSrc, /export const stripSendDelimiter/);
+  assert.match(chatSrc, /content: stripSendDelimiter\(text\)/);
+  assert.match(chatSrc, /const body = stripSendDelimiter\(first && typo/);
+  assert.match(chatSrc, /let parts = splitSendParts\(body, 3\)/);
+  assert.match(chatSrc, /const sent = await own\.send\(part\)/);
+  assert.doesNotMatch(chatSrc, /own\.send\(body\)/);
+  assert.doesNotMatch(chatSrc, /\$\{plan\.absenceLine\} \|\|\|/);
+  assert.match(chatSrc, /prependCallbackLine\(plan\.absenceLine, reply\)/);
+  assert.match(chatSrc, /export function prependCallbackLine/);
+  // Light-touch classification, ambient/multi-name/chime/chain guards.
+  assert.match(chatSrc, /export function isLightTouchText\(text, names = \[\]\)/);
+  assert.match(chatSrc, /reason: lightTouch \? 'greeting-light-touch'/);
+  assert.match(chatSrc, /hasRealTopic\(msg\.content, botNames\) \? namedEntries/);
+  assert.match(chatSrc, /greetingRecentlyAnswered\(msg\.channelId\)\) return;/);
+  assert.match(chatSrc, /shortenLightReply\(reply\)/);
+  assert.match(chatSrc, /noteGreetingAnswered\(msg\.channelId, rec\.id\)/);
+  // Autopilot proactive split respects its budget; banter defers.
+  assert.match(autopilotSrc, /parts\.length > Math\.max\(1, 6 - used\)/);
+  assert.match(autopilotSrc, /greetingRecentlyAnswered\(channelId, now\)/);
+  assert.match(autopilotSrc, /greetingRecentlyAnswered\(channel\.id, now\)\) return null/);
 });

@@ -100,7 +100,7 @@ test('opinions are persistent, consistent, shift slowly', () => {
   const scores = ['jarvis', 'friday', 'edith', 'karen', 'jocasta']
     .map((label) => opinionFor(social, { id: label, label }, 'ranked'));
   assert.ok(new Set(scores).size > 1);
-  assert.match(opinionLabel(0.9), /elite/);
+  assert.match(opinionLabel(0.9), /good/);
   assert.match(opinionLabel(-0.9), /cooked/);
   assert.ok(b); // (cast member)
 });

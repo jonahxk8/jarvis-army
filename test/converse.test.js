@@ -422,3 +422,16 @@ test('corny detector catches the banned stuff', () => {
   }
   assert.equal(isCorny('sam not wrong about pineapple pizza'), false);
 });
+
+test('entryDecision: greeting/name-call/smalltalk never joined unaddressed', () => {
+  for (const text of ['hey zo', 'hi jo', 'hello everyone', 'lol', 'wyd']) {
+    const t = analyzeThread([msg('u1', 'Sam', text, NOW - 1000)], { now: NOW });
+    const d = entryDecision(t, bot({ archetype: 'instigator' }), joinCtx());
+    assert.equal(d.join, false, text);
+  }
+  // Named bot may still answer its own greeting.
+  const named = analyzeThread(
+    [msg('u1', 'Sam', 'hey zo', NOW - 1000)], { now: NOW });
+  assert.equal(entryDecision(named, bot(),
+    joinCtx({ namedBot: true })).join, true);
+});

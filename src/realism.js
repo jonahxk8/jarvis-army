@@ -17,6 +17,19 @@ const clamp01 = (n) => Math.min(1, Math.max(0, Number(n) || 0));
 const clamp = (n, lo, hi) => Math.min(hi, Math.max(lo, n));
 const pick = (rng, arr) => arr[Math.floor(rng() * arr.length) % arr.length];
 
+// The ||| split delimiter is internal transport only: always split
+// it into parts, never let it reach a sent message. Extra segments
+// fold into the last part instead of being dropped or leaked.
+export const splitDelimiterParts = (text, cap = Infinity) => {
+  const segments = String(text ?? '').split('|||')
+    .map((part) => part.trim()).filter(Boolean);
+  if (segments.length <= cap) return segments;
+  return [...segments.slice(0, cap - 1),
+    segments.slice(cap - 1).join(' ')];
+};
+export const stripDelimiter = (text) =>
+  splitDelimiterParts(text).join(' ');
+
 // Style-name defaults. Energy drives typing speed, split chance and
 // reaction odds; typingStyle drives the feel (bursty = fast multi-
 // message, careful = slow single well-formed message).
@@ -97,10 +110,8 @@ export function normalizePersonality(personality) {
 // explicit split marker from the brain (same convention as human.js).
 
 const CONTINUATIONS = [
-  'wait actually yeah', 'wait actually nvm, that sounded better in my head',
-  'nah fr tho', 'ok that came out wrong but u get it',
-  'wait no, the other thing. u know what i mean', 'anyways yeah',
-  'hold on, actually true tho', 'ignore how i worded that'
+  'wait actually yeah', 'wait nvm', 'nah wait',
+  'ok that came out wrong', 'anyways', 'ignore how i worded that'
 ];
 
 function splitPoints(body) {
@@ -134,19 +145,21 @@ function splitBody(body, wantParts, rng) {
     prev = cut;
   }
   parts.push(body.slice(prev).trim());
-  return parts.filter(Boolean);
+  return parts.map(stripDelimiter).filter(Boolean);
 }
 
 export function typingPlan(text, personality, { rng = Math.random, speed = 1 } = {}) {
-  const body = String(text ?? '').trim();
+  const raw = String(text ?? '').trim();
+  const body = stripDelimiter(raw);
   if (!body) return { parts: [], delays: [], continuation: false };
   const who = normalizePersonality(personality);
   const feel = STYLE_FEEL[who.typingStyle];
 
   let parts;
-  if (body.includes('|||')) {
-    parts = body.split('|||').map((s) => s.trim()).filter(Boolean).slice(0, 3);
-    if (!parts.length) parts = [body.replace(/\|\|\|/g, ' ').trim()];
+  if (raw.includes('|||')) {
+    // Explicit split marker: every segment becomes a part (extras
+    // fold into the last), the delimiter itself never survives.
+    parts = splitDelimiterParts(raw, 3);
   } else {
     // Longer thoughts split more; bursty/high-energy bots split most,
     // careful bots send one composed message.
@@ -207,7 +220,7 @@ function typoTransform(word, rng) {
 }
 
 export function typoPlan(text, personality, { rng = Math.random, mood = null, sentiment = null } = {}) {
-  const body = String(text ?? '');
+  const body = stripDelimiter(text);
   const who = normalizePersonality(personality);
   const moodName = mood ?? sentiment?.mood ?? null;
   if (['sad', 'venting', 'serious'].includes(moodName)) return null;
@@ -286,15 +299,15 @@ export function reactThenReply(personality, sentiment, rng = Math.random) {
 // Rare: the bot edits its own message to append a clarification, the
 // way people do when a line landed wrong. Never on short/serious text.
 const EDIT_APPENDS = [
-  ' (u know what i mean)', ' — wait that sounded weird, u get it tho',
-  ' (ignore how i worded that)', ' edit: ok that came out wrong lol',
-  ' (not like that, relax)', ' — u get the point'
+  ' (u know what i mean)', ' wait that sounded weird',
+  ' (ignore how i worded that)', ' edit: ok that came out wrong',
+  ' (not like that)', ' u get the point'
 ];
 
 export function editPlan(text, rngOrOpts = Math.random, maybeOpts = {}) {
   const opts = typeof rngOrOpts === 'function' ? { ...maybeOpts, rng: rngOrOpts } : (rngOrOpts ?? {});
   const rng = opts.rng ?? Math.random;
-  const body = String(text ?? '').trim();
+  const body = stripDelimiter(text);
   const mood = opts.mood ?? opts.sentiment?.mood ?? null;
   if (body.length < 30 || SERIOUS_RE.test(body)) return null;
   if (['sad', 'venting', 'serious'].includes(mood)) return null;
@@ -365,16 +378,16 @@ export function batteryEffects(batteryOrState) {
 }
 
 const BREAK_LINES = [
-  'aight imma go recharge, dont burn the server down',
-  'my social battery is at like 2 percent, brb',
-  'i need a minute, chat drained me fr',
-  'going quiet for a bit, ping me if its actually important',
-  'low battery behavior rn, talk later'
+  'aight imma go recharge',
+  'battery at like 2 percent, brb',
+  'need a minute, im drained',
+  'going quiet for a bit',
+  'im drained, talk later'
 ];
 const BACK_LINES = [
-  'aight im back, battery full, what did i miss',
-  'recharged. who needs humbling',
-  'back from the void, talk to me'
+  'aight im back, what did i miss',
+  'recharged, who needs humbling',
+  'back, talk to me'
 ];
 export const batteryBreakLine = (rng = Math.random) => pick(rng, BREAK_LINES);
 export const batteryBackLine = (rng = Math.random) => pick(rng, BACK_LINES);

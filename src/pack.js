@@ -13,10 +13,12 @@
 // chat.js owns the actual sending.
 
 const pick = (rng, arr) => arr[Math.floor(rng() * arr.length) % arr.length];
-const fill = (tpl, { name, like, other }) => tpl
-  .replaceAll('{name}', name || 'bro')
-  .replaceAll('{like}', like || 'that')
-  .replaceAll('{other}', other || 'the last bot');
+const clean = (text) => String(text ?? '')
+  .replace(/\|{3,}/g, ' ').replace(/[ \t]{2,}/g, ' ').trim();
+const fill = (tpl, { name, like, other }) => clean(tpl
+  .replaceAll('{name}', clean(name) || 'bro')
+  .replaceAll('{like}', clean(like) || 'that')
+  .replaceAll('{other}', clean(other) || 'the last bot'));
 
 // Roast material. {name} = target display name, {like} = a casual
 // known like from people memory (light use only).
@@ -81,7 +83,7 @@ export const ROAST_BANKS = {
     '{name} is cooked and everyone can see it', '{name} fell off and kept falling',
     '{name} is tweaking over nothing', 'old man behavior from {name} and its not even noon',
     '{name} is about to crash out over chat', 'nobody is glazing {name}. nobody',
-    '{name} has no rizz and less self awareness', 'bad takes from {name} all day',
+    '{name} has no pull and less self awareness', 'bad takes from {name} all day',
     '{name} is committed to being wrong', '{name} is lying and doing it badly'
   ]
 };
@@ -246,7 +248,7 @@ export function createPackSession({
     return fill(pick(rng, bank), { name: target.name, like });
   };
   const emit = (label, text, role) => {
-    const entry = { label, text, role, score: { ...score }, turn };
+    const entry = { label, text: clean(text), role, score: { ...score }, turn };
     history.push(entry);
     return entry;
   };

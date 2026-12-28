@@ -460,6 +460,9 @@ export function pickIntervention(serverState, ctx = {}) {
       || ctx.activeHours === false || ctx.quietHours === true) {
     return none('outside active hours');
   }
+  if (ctx.greetingRecent === true || ctx.lightTouch === true) {
+    return none('greeting exchange, backing off', 60_000);
+  }
 
   const { globalUntil, byKind } = cooldownUntils(ctx, now);
   if (globalUntil > now) return none('global cooldown', globalUntil - now);
@@ -680,7 +683,7 @@ export function activityStats(state) {
 const ANNOUNCE = {
   'daily-question': [
     'daily question{topic}. answer it or dont',
-    'question of the day{topic}. lurkers, this means you'
+    'question of the day{topic}. one answer each'
   ],
   'trivia-night': [
     'trivia night{topic}. first right answer gets the point',
@@ -688,7 +691,7 @@ const ANNOUNCE = {
   ],
   'roast-tournament': [
     'roast tournament. bracket is set, chat votes each round',
-    'roast tournament{topic}. everyone roasts, one winner'
+    'roast tournament{topic}. chat votes'
   ],
   'debate-league': [
     'debate league{topic}. pick a side',
@@ -696,11 +699,11 @@ const ANNOUNCE = {
   ],
   'wyr-marathon': [
     'wyr marathon. pick one, neither is not an answer',
-    'would you rather, back to back. commit to something'
+    'would you rather, back to back. pick one'
   ],
   'bot-of-week': [
     'bot of the week vote is open. one vote each',
-    'vote bot of the week. pick the one that carried'
+    'vote bot of the week. thats it'
   ],
   'chaos-hour': [
     'chaos hour. next 60 minutes the bots are worse',
@@ -718,17 +721,24 @@ const RECAP = {
   'chaos-hour': ['chaos hour over{winner}. back to normal settings']
 };
 
+const cleanLine = (text) => String(text ?? '')
+  .replace(/\|{3,}/g, ' ').replace(/[ \t]{2,}/g, ' ').trim();
+
 export function eventAnnouncement(type, { topic = null, rng = Math.random } = {}) {
   const lines = ANNOUNCE[type];
   if (!lines) return null;
-  return pickRng(rng, lines).replace('{topic}', topic ? `: ${topic}` : '');
+  const cleanTopic = topic ? cleanLine(topic).slice(0, 60) : null;
+  return cleanLine(pickRng(rng, lines)
+    .replace('{topic}', cleanTopic ? `: ${cleanTopic}` : ''));
 }
 
 export function eventRecap(type, results = {}, { rng = Math.random } = {}) {
   const lines = RECAP[type];
   if (!lines) return null;
   const winner = results?.winner ?? results?.champion ?? results?.top ?? null;
-  return pickRng(rng, lines).replace('{winner}', winner ? `: ${winner}` : '');
+  const cleanWinner = winner ? cleanLine(winner).slice(0, 60) : null;
+  return cleanLine(pickRng(rng, lines)
+    .replace('{winner}', cleanWinner ? `: ${cleanWinner}` : ''));
 }
 
 // ------------------------------------------------------------ scheduling

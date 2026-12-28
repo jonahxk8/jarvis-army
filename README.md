@@ -1,6 +1,6 @@
 # jarvis-army
 
-**v3.0.0** — one "mother" Discord bot that commands a pool of other
+**v3.1.0** — one "mother" Discord bot that commands a pool of other
 bots: the army. Every army bot runs the JARVIS persona
 (`persona/jarvis.md`) — normal group-chat voice, not a butler — with
 its own label, voice pitch, and a real personality (one of 10
@@ -12,9 +12,9 @@ control all of it; nobody else can.
 
 **Runs 100% free. No AI keys needed — AI is OFF by default.**
 The built-in local engine (below) is THE brain: a combinatorial
-line bank — 60 categories, 2,079 cores, 47 openers, 34 tails —
-**~2.93 million reachable unique replies per personality agent**
-(2,927,644 by `combinatorialSpace()` in `src/lines.js`, proven by
+line bank — 60 categories, 2,023 cores, 47 openers, 34 tails —
+**~2.83 million reachable unique replies per personality agent**
+(2,827,935 by `combinatorialSpace()` in `src/lines.js`, proven by
 test; each archetype styles that space differently), plus an
 accuracy layer that reads intent, sentiment, negation ("i dont
 like X" ≠ "i like X"), question type, topic, slang abbreviations
@@ -28,6 +28,36 @@ Voice rule, hard: dry, short, lowercase-ish, a little mean, funny
 because understated and specific. No brand-account energy, no
 motivational poster lines, no forced meme-speak, no emoji spam.
 `test/corny.test.js` audits every line bank against that rule.
+
+## What's new in v3.1.0
+
+Voice quality emergency pass, from live screenshots where replies
+were corny/AI-like ("Hey zo" got a debate take on the topic
+"hey", `|||` split markers leaked into chat, an unaddressed bot
+piled onto a greeting, slang in every line):
+
+- **Short by default**: most replies 1-6 words, mirroring the
+  input's energy/length. Greeting -> greeting ("yo", "wsg",
+  "what"), name-only -> "yeah?", question -> answer first.
+- **Greeting/function words are never topics**, and unmentioned
+  trends/niches/dialogue topics never inject into social turns.
+- **Delimiter guarantee**: `|||` always splits into separate
+  messages or is stripped at every send boundary (chat, banter,
+  games, pack, welcome, activity, converse, repeat, commands).
+- **Named bot answers greetings**; unaddressed bots don't pile
+  on, and a 90s backoff follows a greeting answer.
+- **Slang sparse and current** (cooked, crash out, twin, unc,
+  chopped, tuff, glazing, clanker — one token max, usually
+  none). Dead sincere slang (rizz, mid, slay, bet, no cap,
+  based, bruh, sheesh, bussin, cheugy, demure, periodt) and
+  formulaic templates ("holds up", "is solid", "situation right
+  now", "talk rn is wild") are blocklisted in tests.
+- Opener/tail seasoning cut from ~45-90%/~30-80% to ~10-25%/
+  ~5-20%; question-backs rare; insults get short clapbacks,
+  compliments short appreciation, never neutral "hmm".
+- `test/voice-golden.test.js`: 112-case golden evaluation set
+  (screenshot cases first) asserting category, length caps,
+  no delimiter, no dead slang, no topic hallucination.
 
 ## What's new in v3.0.0
 

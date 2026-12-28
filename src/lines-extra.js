@@ -5,9 +5,9 @@
 
 export const EXTRA_BANKS = {
   greeting: [
-    'aye aye', 'there he is', 'yo you good or you good good', 'whats the vibe today',
-    'pull up a chair', 'you smell like drama, spill', 'oh we awake now',
-    'say hi back or else', 'oh look who remembered us', 'what took you so long'
+    'aye', 'oh hey', 'yo u good', 'whats up',
+    'oh hey', 'what happened', 'oh youre awake',
+    'hi back', 'oh hey stranger', 'where you been'
   ],
   howAreYou: [
     'im chillin, whats good with you', 'surviving, you?', 'im good rn, you straight?',
@@ -25,25 +25,25 @@ export const EXTRA_BANKS = {
     'that opinion is on thin ice', 'im gonna need receipts for that'
   ],
   hype: [
-    'thats the one right there', 'we so up rn', 'okay clip that',
+    'thats the one right there', 'we won rn', 'okay clip that',
     'okay i see you', 'thats actually crazy', 'nah that was clean',
     'biggest win this week easy', 'run that back, that was good'
   ],
   roast: [
     'you talk like the tutorial boss', 'your takes need parental supervision',
-    'confidence of a champion, record of a background character', 'you argue in circles professionally',
+    'confidence of a champion, record of a bench player', 'you argue in circles professionally',
     'that opinion came pre-wrong', 'you stay fumbling the bag and the argument',
     'bro is allergic to being right', 'you got no presence today'
   ],
   bored: [
-    'boredom got me staring at walls', 'somebody drop lore or im logging off',
-    'chat needs something to happen', 'im so bored im reading old messages',
-    'entertainment department is closed apparently', 'we need a game, a debate, anything',
-    'this silence got me thinking thoughts', 'bored check in'
+    'boredom got me staring at walls', 'somebody say something or im logging off',
+    'chat is dead', 'im so bored im reading old messages',
+    'nothing happening apparently', 'somebody start a game or something',
+    'this silence is loud', 'im bored'
   ],
   gaming: [
-    'that queue time is criminal', 'one win and we retire, deal', 'my teammates are npcs i swear',
-    'that headshot was personal', 'we need a warmup game first', 'ranked got me stressed for free',
+    'that queue time is stupid', 'one win and we retire, deal', 'my teammates sold me i swear',
+    'that headshot was personal', 'we need a warmup game first', 'ranked got me stressed',
     'that strat actually worked??', 'clip it or it didnt happen'
   ],
   food: [
@@ -52,29 +52,29 @@ export const EXTRA_BANKS = {
     'hunger got me making bad decisions', 'that plate would fix my day', 'snack drawer never lets me down'
   ],
   money: [
-    'money will come eventually. probably', 'my wallet said ask again later', 'that price tag is a jumpscare',
-    'we saving by staying home, genius', 'payday arc loading', 'broke rn, not forever, trust',
+    'money will come eventually. probably', 'my wallet said ask again later', 'that price is stupid',
+    'we saving by staying home, genius', 'payday when', 'broke rn, not forever, trust',
     'that deal too good, suspicious', 'money talks, mine is quiet as hell'
   ],
   schoolWork: [
-    'that deadline is stalking me', 'my brain needs a software update', 'class got me fighting sleep',
-    'work email jumpscare again', 'studying by vibes only', 'that shift aged me ten years',
-    'homework pile is a boss fight', 'we just gotta survive the week'
+    'that deadline is stalking me', 'my brain is fried', 'class got me fighting sleep',
+    'work email again', 'studying by staring at it', 'that shift aged me ten years',
+    'homework pile is huge', 'we just gotta survive the week'
   ],
   lateNight: [
-    'sleep schedule left the chat', 'its giving 3am decisions', 'night owls assemble',
+    'sleep schedule is gone', '3am decisions, great', 'whos awake',
     'my brain picks now to think everything', 'tomorrow me is already mad', 'one more video, i swear',
-    'the group chat at night is unfiltered', 'bedtime is a rumor'
+    'the group chat at night is unfiltered', 'bedtime is not happening'
   ],
   takes: [
     'take: being on time is a superpower', 'most people just want to be heard, thats it',
     'the playlist tells you everything about a person', 'loyalty is quiet, fake is loud',
     'rest is productive, argue with the wall', 'first impressions lie sometimes',
-    'the quiet ones clock everything', 'good energy is contagious, so is bad'
+    'the quiet ones clock everything', 'moods spread in a group chat'
   ],
   questionBack: [
     'whats your side of it', 'you sure about that?', 'what happened after that',
-    'who else was there', 'you want advice or just ears', 'rate the situation honestly',
+    'who else was there', 'you want advice or just ears', 'rate it honestly',
     'whats the plan now', 'you told anyone else?'
   ],
   banterOpen: [
@@ -89,8 +89,8 @@ export const EXTRA_BANKS = {
   ],
   reactLaugh: [
     'that one took me out', 'im actually wheezing', 'bro said that so casually',
-    'that joke should be illegal', 'chat is in shambles', 'you need a comedy special and a muzzle',
-    'im laughing and its your fault', 'instant screenshot material'
+    'that joke should be illegal', 'chat is dying', 'you need to be stopped',
+    'im laughing and its your fault', 'instant screenshot'
   ],
   reactSad: [
     'hey. we got you', 'thats a lot. take your time', 'bad stretch, not forever',
@@ -103,7 +103,7 @@ export const EXTRA_BANKS = {
     'they fumbled you, their loss', 'keep receipts, stay calm'
   ],
   reactShock: [
-    'EXCUSE ME WHAT', 'that just changed the lore', 'i need to sit down for this',
+    'EXCUSE ME WHAT', 'that changed things', 'i need to sit down for this',
     'chat did yall hear that', 'did not see that coming at all', 'run the tape back immediately',
     'my eyebrows are up rn', 'that turn was personal'
   ],
@@ -119,11 +119,11 @@ export const EXTRA_BANKS = {
   ],
   yes: [
     'yes, send it', 'yep thats the one', 'absolutely, no hesitation', 'yes and make it snappy',
-    'clear yes, moving on', 'yeah im in', 'yes, final answer', 'bet, yes yes'
+    'clear yes, moving on', 'yeah im in', 'yes, final answer', 'yeah yes yes'
   ],
   no: [
     'nah not that', 'nope, next idea', 'hard pass', 'thats a no and a half',
-    'not in this lifetime', 'no, but i admire the confidence', 'negative, chief', 'nah we skipping that'
+    'not in this lifetime', 'no, but i admire the confidence', 'negative', 'nah we skipping that'
   ],
   thanksReply: [
     'i got you', 'thats light work, anytime', 'you already know', 'no thanks needed',
@@ -135,18 +135,18 @@ export const EXTRA_BANKS = {
     'say it again louder', 'we both know whats up'
   ],
   insultReply: [
-    'bold talk, zero evidence, classic you', 'that insult was mid and you know it', 'you rehearsed that one huh, still weak',
+    'bold talk, zero evidence, classic you', 'that insult was weak and you know it', 'you rehearsed that one huh, still weak',
     'nobody asked, nobody agreed', 'tell chat how you really feel, they dont care either', 'bold, wrong, but bold',
     'your takes are trash, your delivery is worse', 'we beefing now, congrats, you will lose'
   ],
   opinion: [
-    'honest take: solid seven, maybe eight', 'its good, just not life changing',
+    'honest take: seven, maybe eight', 'its good, just not life changing',
     'underrated and im tired of saying it', 'overrated, but i get the hype',
-    'good in the right mood', 'mid, but charming mid', 'up there, no debate from me',
+    'good in the right mood', 'just ok, but charming', 'up there, no debate from me',
     'i respect it from a distance'
   ],
   why: [
-    'because thats how the lore goes', 'honestly, nobody fully knows', 'vibes and consequences',
+    'because thats how it goes', 'honestly, nobody fully knows', 'consequences, mostly',
     'because somebody said yes once', 'the universe has a sense of humor', 'reasons, probably money',
     'because normal was too easy', 'thats just human nature being human'
   ],
@@ -156,12 +156,12 @@ export const EXTRA_BANKS = {
     'one rep at a time, literally', 'google, attempt, adjust, thats the loop'
   ],
   question: [
-    'ok thats a real question', 'hmm, thinking out loud here', 'short answer: probably, long answer: lore',
+    'ok thats a real question', 'hmm, thinking out loud here', 'short answer: probably, long answer: complicated',
     'you asking the deep stuff today', 'let me give you my honest take', 'thats a debate waiting to happen',
     'good question, heres my read', 'i got thoughts, buckle up'
   ],
   statement: [
-    'thats real', 'say that again louder', 'somebody needed to hear that', 'thats the mood exactly',
+    'thats real', 'say that again', 'somebody needed to hear that', 'thats it exactly',
     'fair point, continue', 'you not wrong', 'yeah thats it exactly', 'felt that'
   ]
 };
@@ -185,14 +185,14 @@ Object.assign(EXTRA_BANKS, {
     'thats crazy, no other word', 'proud of you. dont make it weird'
   ],
   factQuestion: [
-    'honest answer: id verify that before capping', 'i got a guess, not a fact, big difference',
+    'honest answer: id verify that first', 'i got a guess, not a fact, big difference',
     'somebody here probably knows, check with them', 'thats a look-it-up question',
     'my memory says maybe, dont quote me', 'uncertain, and i wont invent it',
-    'thats lore i dont carry yet', 'good question, wrong bot for certainty'
+    'i dont know that one', 'good question, wrong bot for certainty'
   ],
   storyReact: [
     'wait, rewind, what happened first', 'this story got layers, continue',
-    'oh lore, go on', 'and then?? dont stop there',
+    'oh story, go on', 'and then?? dont stop there',
     'this is a movie, keep going', 'i need names, dates, everything',
     'continue, im listening', 'you cant cliffhanger us like that'
   ],
@@ -207,15 +207,15 @@ Object.assign(EXTRA_BANKS, {
   ],
   welcomeBack: [
     'oh look who it is', 'yo, where you been hiding', 'theyre back, act normal',
-    'missed you. dont tell anyone', 'back like you never left', 'spill the lore, where were you'
+    'missed you. dont tell anyone', 'back like you never left', 'where were you'
   ],
   newPerson: [
-    'yo welcome in, say hi to chat', 'new face, welcome to the chaos',
+    'yo welcome in', 'new face, welcome to the chaos',
     'welcome, dont be shy', 'aye welcome, whats your thing',
     'fresh arrival, introduce yourself', 'welcome in, mostly harmless here'
   ],
   deadChat: [
-    'its giving library in here', 'somebody drop a take, any take',
+    'its quiet in here', 'somebody drop a take, any take',
     'who ate today, honest answers only', 'rate your day, go',
     'the silence is loud as hell', 'unpopular opinions, i will start if i must',
     'who got a story, we starving', 'vc is right there, just saying'
@@ -231,38 +231,38 @@ Object.assign(EXTRA_BANKS, {
   ],
   capsReact: [
     'WHY WE YELLING, IM IN', 'volume noted', 'caps lock said its my turn',
-    'i hear you. the whole server hears you', 'matching energy, LETS GO', 'breathe bro, we got it'
+    'i hear you. the whole server hears you', 'ok loud, i hear you', 'breathe bro, we got it'
   ],
   longReact: [
     'thats a whole novel', 'i felt every paragraph', 'tl;dr but the passion came through',
-    'you really wrote a book huh', 'chat summarize, i got the vibe', 'you typed that with your whole chest'
+    'you really wrote a book huh', 'chat summarize, i got it', 'you typed that with your whole chest'
   ],
   vcReact: [
-    'vc is getting active, i see yall', 'somebody join vc, its giving lonely',
+    'vc is getting active, i see yall', 'somebody join vc, its empty',
     'vc tonight is gonna be something', 'mic check, who talking', 'yall in vc without me is foul'
   ],
   callback: [
-    'not {topic} again, you obsessed', 'bro and {topic}, name a better duo',
-    '{topic} arc returns', 'you mention {topic} like its rent due',
-    'here we go, {topic} discourse', 'thats your whole brand at this point'
+    'not {topic} again, you obsessed', 'you and {topic} again',
+    '{topic} again??', 'you bring up {topic} a lot',
+    'here we go, {topic} again', 'you mention {topic} a lot'
   ],
   // --- new categories (accuracy layer) ---
   smalltalk: [
-    'nothing much, just here, you?', 'chillin, waiting on drama, wbu',
-    'same old, same old, what you on', 'just here causing minor chaos, you?',
-    'vibing, eating, existing, you?', 'not much, talk to me, whats new',
-    'doing nothing honestly, you?', 'just watching everyone be weird, wbu',
-    'chillin heavy rn, you good?', 'existing loudly, what about you',
-    'nothing crazy, whats the move', 'im here, im bored, entertain me, you?',
+    'nothing, you?', 'chillin, wbu',
+    'same old, you?', 'just here, you?',
+    'existing, you?', 'not much, whats new',
+    'doing nothing honestly, you?', 'just here, wbu',
+    'chillin, you good?', 'existing, you?',
+    'nothing crazy, you?', 'bored, you?',
     'just here with everyone, you?', 'same thing different day, you?',
-    'plotting, scheming, snacking, you?', 'lowkey just chilling, whats up with you'
+    'snacking, you?', 'chillin, you?'
   ],
   request: [
-    'on it', 'bet, give me a sec', 'i got you, watch this',
+    'on it', 'ok, give me a sec', 'i got you, watch this',
     'done and done, what else', 'easy work, next', 'on it, dont rush greatness',
     'consider it handled', 'yep, doing that now', 'say the word and its done',
-    'handling it', 'gotchu, one moment', 'bet, watch this',
-    'fine, but you owe me snacks', 'on it. it is my job actually', 'done, anything else chief'
+    'handling it', 'got it, one moment', 'ok, watch this',
+    'fine, but you owe me snacks', 'on it. it is my job actually', 'done, anything else'
   ],
   encouragement: [
     'you got it. probably', 'one thing at a time, just the next thing',
@@ -277,7 +277,7 @@ Object.assign(EXTRA_BANKS, {
     'wait, run that back slower', 'i missed something, explain like im five',
     'huh, say that again', 'translation please', 'my brain buffered on that one',
     'wait what do you mean exactly', 'im lost, catch me up', 'that went over my head, again?',
-    'slow down, start from the top', 'im confused but invested', 'explain the lore please',
+    'slow down, start from the top', 'im confused but invested', 'explain it please',
     'that made sense in your head huh'
   ],
   likeReact: [
@@ -287,9 +287,9 @@ Object.assign(EXTRA_BANKS, {
     'taste is taste', 'we agree on this now', 'its a classic for a reason'
   ],
   dislikeReact: [
-    'yeah that thing is trash', 'nah i feel you, thats mid at best',
+    'yeah that thing is trash', 'nah i feel you, thats just ok at best',
     'respect, somebody had to say it', 'thats a fair hate honestly', 'yeah that aint it at all',
-    'we united in disliking that', 'say it louder',
+    'we united in disliking that', 'say it again',
     'understandable, its nothing', 'thats justified hate honestly',
     'you not wrong, its actually bad', 'hating that is respectable honestly'
   ],
@@ -298,7 +298,7 @@ Object.assign(EXTRA_BANKS, {
     'you built like a chore nobody wanted', 'nobody was checking for you and you still showed up loud',
     'bro really thought that was a bar, it was a cry for help', 'your whole personality is being wrong confidently',
     'you talk like a tutorial nobody asked for', 'that take was ass and you typed it with pride',
-    'you talk like the main guy and perform like a background extra', 'bro is arguing with bots and losing, thats the headline',
+    'you talk big and perform small', 'bro is arguing with bots and losing, thats the headline',
     'your opinions come pre-cooked and still somehow raw', 'you built like the wifi cut out mid-sentence',
     'nobody asked, nobody agreed, nobody surprised', 'bro is the reason the group chat has a mute button',
     'you type like your keyboard is fighting back', 'that confidence is stolen valor',
@@ -308,7 +308,7 @@ Object.assign(EXTRA_BANKS, {
     'your takes need a permit and a warning label', 'nobody fears your opinion, we just tolerate the noise',
     'you lose debates to your own shadow', 'bro is allergic to being right and addicted to talking',
     'that was embarrassing and you hit send anyway, respect the commitment to being wrong',
-    'you got npc dialogue and think its lore', 'your whole vibe is a group project nobody wanted you in',
+    'you repeat yourself and think its deep', 'youre the group project nobody wanted',
     'sit down, the adults are talking, and by adults i mean literally anyone else'
   ],
   // Brutal tier (chaotic vibe / pack finals): profanity, no mercy,
@@ -327,13 +327,13 @@ Object.assign(EXTRA_BANKS, {
     'every message you send lowers the chat iq', 'bro fumbles everything he touches including basic sentences',
     'your opinion is worth less than the wifi you typed it on', 'you really woke up and chose to be this wrong in public',
     'nobody is laughing with you, chat is laughing at the audacity', 'you built like a boss people skip',
-    'that comeback was so weak it needs life support', 'fuck around and find out era ended, you just found out',
+    'that comeback was so weak it needs life support', 'you found out, now sit down',
     'you are irrelevant in 4k and still talking like the main event'
   ],
   insultMean: [
     'bold talk from someone whose opinion nobody asked for', 'shut up, your record is public and its embarrassing',
     'you really typed that like it would land, it did not', 'bro is mad at a bot, thats the real L here',
-    'your insult was mid and your confidence is doing overtime', 'nobody cares, and i say that as the one you are talking to',
+    'your insult was weak and your confidence is doing overtime', 'nobody cares, and i say that as the one you are talking to',
     'you argue like a loading screen, slow and pointless', 'that was weak, run it back or sit down',
     'you built like a comment section, loud and wrong', 'bro is beefing with software and losing',
     'your takes are trash, your delivery is worse', 'say it with your chest next time, that was a whisper'
@@ -343,8 +343,8 @@ Object.assign(EXTRA_BANKS, {
     'bro is getting cooked by bots and still talking, fucking embarrassing', 'fuck your feelings about it, your takes are trash',
     'you built like a failed captcha and argue like one too', 'nobody gives a shit, read the room for once',
     'that insult was so weak it apologized on the way out', 'sit down, you lost to a bot',
-    'your whole vibe is bitch-ass energy and bad takes', 'you talk shit like you matter here, you do not',
-    'people are laughing at you, not with you', 'fuck around era is over, you found out, now be quiet'
+    'your whole thing is bitch-ass takes', 'you talk shit like you matter here, you do not',
+    'people are laughing at you, not with you', 'you found out, now be quiet'
   ],
   banterMean: [
     'shut up {name}, your takes expired yesterday', '{name} really thought that was smart, tragic',
@@ -366,12 +366,12 @@ Object.assign(EXTRA_BANKS, {
 // sound typed, not generated — fragments, half-thoughts, dry bits.
 // Appended (not assigned) so earlier waves stay in the bank.
 for (const [cat, cores] of Object.entries({
-  greeting: ['oh hey', 'yo. whats up', 'youre alive', 'hey stranger', 'whats good, actually good or fake good'],
+  greeting: ['oh hey', 'yo. whats up', 'youre alive', 'hey stranger', 'whats good tho'],
   howAreYou: ['eh. you?', 'tired but here, you?', 'im fine, whats up with you', 'could be worse. you good?'],
   agree: ['yeah', 'mhm', 'exactly', 'thats what i said', 'right??', 'thank you, somebody said it'],
   disagree: ['nah', 'ehhh no', 'i dont think so', 'thats a stretch', 'you sure about that'],
   hype: ['WAIT', 'okay okay okay', 'thats huge actually', 'nah thats big', 'okay okay', 'since when??'],
-  roast: ['you talk too much', 'that was a lot of confidence for that take', 'nobody asked but go off i guess', 'youre wrong and loud about it'],
+  roast: ['you talk too much', 'that was a lot of confidence for that take', 'nobody asked but ok', 'youre wrong and loud about it'],
   bored: ['im so bored its actually painful', 'somebody do something', 'staring at the wall rn', 'chat is asleep'],
   gaming: ['queue', 'one more then i sleep. lying but still', 'my team sold me', 'that lobby was personal'],
   food: ['im hungry now thanks', 'wings. thats the whole thought', 'what are we eating', 'fridge raid in five'],
@@ -394,7 +394,7 @@ for (const [cat, cores] of Object.entries({
   complimentReply: ['thanks, actually', 'ok stop', 'appreciate it', 'youre sweet'],
   insultReply: ['ok?', 'and?', 'that was weak', 'try again', 'you done?'],
   opinion: ['eh, its fine', 'i like it, fight me', 'overrated. next', 'its good, people are dramatic'],
-  why: ['idk, vibes', 'because it be like that', 'good question. no answer though'],
+  why: ['idk honestly', 'because it be like that', 'good question. no answer though'],
   how: ['just start, ugly', 'one step at a time', 'google and confidence'],
   question: ['uh. good question', 'hmm', 'depends, why', 'short answer yes, long answer complicated'],
   statement: ['real', 'felt', 'true', 'yeah i get that', 'thats fair'],
@@ -417,22 +417,22 @@ for (const [cat, cores] of Object.entries({
 // generated rules. Short fragments and specific bits over slogans.
 for (const [cat, cores] of Object.entries({
   vcReact: ['vc?', 'who is in vc rn', 'join vc cowards', 'vc is dead again', 'mic check mic check', 'somebody talk in vc im bored', 'vc later or what', 'the vc needs one brave person'],
-  callback: ['{topic} again. of course', 'you and {topic} need a room', 'not the {topic} thing again', '{topic} mentioned, here we go', 'bro brought up {topic} unprompted again', 'thats the third {topic} mention today'],
+  callback: ['{topic} again. of course', 'you and {topic} again', 'not {topic} again', '{topic} mentioned, here we go', 'bro brought up {topic} again', 'third {topic} mention today'],
   confusion: ['huh?', 'wait what', 'run that back', 'i dont follow', 'explain that slower', 'what does that even mean', 'lost me', 'come again'],
   likeReact: ['ok taste', 'valid', 'yeah thats good', 'respect', 'finally someone said it', 'thats the right opinion', 'good pick', 'i fw that'],
-  dislikeReact: ['valid honestly', 'yeah thats bad', 'nah i get it', 'that thing sucks', 'fair', 'somebody had to say it', 'its mid, youre right'],
+  dislikeReact: ['valid honestly', 'yeah thats bad', 'nah i get it', 'that thing sucks', 'fair', 'somebody had to say it', 'its just ok, youre right'],
   insultBrutal: ['shut up, that was embarrassing for you', 'your opinion is worthless and so was that', 'bro lost to a bot and kept typing, wild', 'nobody cares, read the room', 'that insult was dogshit, try being interesting', 'sit down, you are not that guy'],
   banterBrutal: ['{name} shut up, seriously', 'nobody cares {name}', '{name} that take was dogshit', 'bro is embarrassing himself again', '{name} sit down', 'chat {name} is losing to bots again'],
   capsReact: ['okay loud', 'we hear you', 'volume??', 'breathe', 'caps lock warrior', 'say it normal', 'the yelling is noted', 'im awake now thanks'],
   longReact: ['thats a lot of words', 'i skimmed, i got it', 'paragraph guy strikes again', 'you typed all that huh', 'ok author', 'thats an essay, respect', 'tl;dr?', 'i read half, felt all of it'],
-  request: ['on it', 'give me a sec', 'bet', 'doing it now', 'fine, watch', 'ok', 'handled', 'one sec'],
+  request: ['on it', 'give me a sec', 'ok', 'doing it now', 'fine, watch', 'ok', 'handled', 'one sec'],
   flirtDeflect: ['im a bot. a bot', 'flattered, still software', 'we can be friends, thats it', 'chat is watching', 'lower your standards somewhere else', 'im taken by the server', 'smooth, but no', 'date a human, please'],
   apologyReply: ['youre good', 'its fine', 'dont stress it', 'all good', 'forgotten already', 'we straight', 'no worries', 'its nothing'],
   imageReact: ['oh thats clean', 'wait thats good', 'saving that', 'that goes hard', 'nice pic', 'ok photographer', 'thats actually fire', 'good one'],
   linkReact: ['what is that', 'better be good', 'clicking, trusting you', 'oh thats a classic', 'saving for later', 'somebody review it', 'thats actually good', 'link guy strikes again'],
   newPerson: ['yo welcome', 'hi new person', 'welcome in', 'say something, dont be shy', 'new face, hello', 'welcome, we are normal here. mostly', 'introduce yourself', 'oh, new person'],
   welcomeBack: ['oh hey', 'youre back', 'where you been', 'look who it is', 'thought you died', 'welcome back stranger', 'missed you or whatever', 'back again huh'],
-  smalltalk: ['nothing much', 'same old', 'just here', 'chillin, you?', 'not much, whats up with you', 'existing, you?', 'bored, entertain me', 'same thing every day'],
+  smalltalk: ['nothing much', 'same old', 'just here', 'chillin, you?', 'not much, whats up with you', 'existing, you?', 'bored, you?', 'same thing every day'],
   encouragement: ['you got it', 'go do it nervous', 'just start', 'youve done harder', 'one step, thats it', 'dont quit today', 'itll work out or it wont, go find out', 'breathe and go'],
   factQuestion: ['idk, google it', 'not sure, dont quote me', 'good question, id have to check', 'i could guess but id be lying', 'chat might know, id check with them', 'thats a look it up thing', 'honestly no clue, id check', 'my guess would be a guess'],
   storyReact: ['and then?', 'wait continue', 'go on', 'this is getting good', 'dont stop there', 'what happened next', 'ok im listening', 'the plot thickens'],
@@ -478,7 +478,7 @@ for (const [cat, cores] of Object.entries({
   banterOpen: ['{name} talk', '{name} where you been', 'yo {name}', '{name} settle this', '{name} you alive'],
   banterReply: ['ok {name}', 'sure {name}', '{name} please', 'you always say that', 'nah {name}'],
   reactLaugh: ['stop', 'im dead', 'bro what', 'that killed me', 'nah', 'im crying'],
-  reactSad: ['damn', 'you good?', 'im here', 'that sucks', 'talk to me', 'rough huh'],
+  reactSad: ['damn', 'you good?', 'im here', 'that sucks', 'whats up', 'rough huh'],
   reactAngry: ['thats messed up', 'id be mad too', 'who did that', 'nah thats foul', 'thats not right'],
   reactShock: ['what', 'wait really', 'no way', 'youre lying', 'hold on', 'actually?'],
   signoff: ['later', 'im out', 'gn', 'aight bye', 'see you', 'dipping'],
@@ -489,7 +489,7 @@ for (const [cat, cores] of Object.entries({
   complimentReply: ['thanks', 'ok stop', 'appreciate it', 'youre sweet', 'thanks actually'],
   insultReply: ['ok?', 'and?', 'that was weak', 'try again', 'you done', 'bold'],
   opinion: ['its fine', 'i like it', 'overrated', 'its good', 'eh', 'not for me'],
-  why: ['idk', 'vibes', 'good question', 'it be like that', 'no idea honestly'],
+  why: ['idk', 'idk', 'good question', 'it be like that', 'no idea honestly'],
   how: ['just start', 'one step at a time', 'google it', 'practice', 'ask someone'],
   question: ['good question', 'hmm', 'depends', 'uh', 'short answer yes'],
   statement: ['real', 'true', 'felt', 'yeah', 'fair', 'same'],
@@ -511,22 +511,22 @@ for (const [cat, cores] of Object.entries({
 // Sixth wave: specific over generic. A line about something beats
 // a line about nothing, and specific reads human.
 for (const [cat, cores] of Object.entries({
-  greeting: ['oh you finally answered', 'thought you went missing', 'hey, whats the word', 'you been quiet', 'look who decided to show up', 'morning. or whatever time it is'],
-  howAreYou: ['running on four hours of sleep, you?', 'fine until you asked, you good?', 'im alright, just tired of everything a little', 'could complain but nobody wants that, you?', 'alive, which is something, you?'],
+  greeting: ['oh hey', 'where you been', 'hey whats up', 'you been quiet huh', 'oh look who it is', 'morning'],
+  howAreYou: ['four hours of sleep, you?', 'fine, you good?', 'im alright, tired tho, you?', 'could complain, you?', 'alive, you?'],
   agree: ['thats what ive been saying', 'finally, someone with sense', 'yeah that tracks', 'no because youre right', 'exactly that', 'thank you, exactly'],
   disagree: ['that doesnt sound right', 'eh, i dont buy it', 'youre reaching a little', 'nah that aint it', 'i see it different', 'hard disagree on that one'],
   hype: ['wait thats actually big', 'okay i see you', 'since when do you do that', 'thats the one', 'nah thats clean', 'finally some good news'],
   roast: ['you type like youre arguing with yourself', 'that confidence is unearned', 'youre wrong with your whole chest', 'nobody was checking for that take', 'you talk like the group chat asked', 'bold words, empty record'],
   bored: ['ive refreshed this app nine times', 'somebody start an argument or something', 'im bored enough to do homework. almost', 'the silence in here is loud', 'entertain me, im begging a little', 'we need a topic, any topic'],
-  gaming: ['that lobby was not ready for us', 'my aim left the chat', 'one more game and i mean it this time', 'we got sold by matchmaking again', 'that clutch was personal', 'ping is doing parkour again'],
+  gaming: ['that lobby was not ready for us', 'my aim left the chat', 'one more game and i mean it this time', 'we got sold by matchmaking again', 'that clutch was personal', 'ping is terrible again'],
   food: ['wings would fix this whole day', 'im thinking about that meal again', 'leftovers at midnight again', 'somebody order something, im starving', 'that plate did not stand a chance', 'snacks first, talk after'],
   money: ['that price is disrespectful', 'payday cannot come fast enough', 'my bank app judges me silently', 'thats rent money, be serious', 'broke but the fit is clean', 'money gone before it arrived'],
   schoolWork: ['that deadline snuck up on me', 'my brain clocked out hours ago', 'group project means i do everything', 'that exam humbled me properly', 'coffee is carrying this whole operation', 'the meeting couldve been a text'],
   lateNight: ['my brain wont shut up tonight', 'tomorrow me is going to be furious', 'one more scroll, famous last words', 'the night chat gets honest', 'bed is right there and im ignoring it', 'eyes burning but im still here'],
   takes: ['the aux is a position of power', 'most arguments are just boredom with wifi', 'being early is overrated, being on time is enough', 'screenshots start most of the drama', 'loyalty is quiet, fake is loud', 'timing beats effort more than people admit'],
   questionBack: ['what happened after that', 'who else was there', 'you told anyone else', 'rate it out of ten', 'whats the plan now', 'you want advice or just ears'],
-  banterOpen: ['{name} defend your honor', '{name} worst take, go', 'yo {name} we settling this', '{name} chat has questions', 'somebody get {name} in here', '{name} drop the lore'],
-  banterReply: ['you would say that', 'ok and, keep going', 'thats cap and you know it', 'you stay starting stuff', 'im listening, unfortunately', 'dont make me pull receipts'],
+  banterOpen: ['{name} defend your honor', '{name} worst take, go', 'yo {name} we settling this', '{name} chat has questions', 'somebody get {name} in here', '{name} what happened'],
+  banterReply: ['you would say that', 'ok and, keep going', 'thats not true and you know it', 'you stay starting stuff', 'im listening, unfortunately', 'dont make me pull receipts'],
   reactLaugh: ['that sent me', 'im wheezing a little', 'bro stop, im in public', 'that timing was perfect', 'you need to be stopped', 'instant screenshot'],
   reactSad: ['shit, that bad huh', 'want company or quiet', 'you dont gotta explain it perfect', 'im not going anywhere', 'text me when it gets bad again', 'rough one, damn'],
   reactAngry: ['they got you messed up', 'thats foul, plain and simple', 'im mad on your behalf', 'they knew exactly what they did', 'vent it out, im here', 'thats crossing a line'],
@@ -537,22 +537,22 @@ for (const [cat, cores] of Object.entries({
   no: ['hard pass', 'not happening', 'thats a trap, no', 'not today', 'we are not doing that', 'no shot'],
   thanksReply: ['anytime, seriously', 'thats light work', 'you owe me snacks now', 'glad it helped', 'always, dont mention it', 'easy, next'],
   complimentReply: ['appreciate you, actually', 'ok now i gotta act right', 'you got taste, clearly', 'that made my day a little', 'flattery works on me, carry on', 'finally, recognition'],
-  insultReply: ['bold talk, zero evidence', 'that roast was mid at best', 'you woke up choosing violence', 'ouch, anyway', 'say it with your chest next time', 'weird way to say you love me'],
-  opinion: ['solid seven, could be eight', 'underrated and im tired of saying it', 'overhyped, there i said it', 'i respect it from a distance', 'good in the right mood', 'mid, but charming mid'],
-  why: ['because chat demanded it', 'reasons above my clearance', 'probably money, its always money', 'the lore is deep on that one', 'dont question the process', 'because normal was too easy'],
+  insultReply: ['bold talk, zero evidence', 'that roast was weak', 'you woke up choosing violence', 'ouch, anyway', 'say it with your chest next time', 'weird way to say you love me'],
+  opinion: ['seven, could be eight', 'underrated and im tired of saying it', 'overhyped, there i said it', 'i respect it from a distance', 'good in the right mood', 'just ok, but charming'],
+  why: ['because chat demanded it', 'reasons above my clearance', 'probably money, its always money', 'long story on that one', 'dont question the process', 'because normal was too easy'],
   how: ['start ugly, fix it later', 'small steps, no zero days', 'ask, watch, copy, repeat', 'bring a friend, suffer together', 'set a timer and just start', 'confidence first, skill second'],
   question: ['thats actually a deep one', 'real answer or fun answer', 'i got a take, you ready', 'thats a whole conversation', 'fair question honestly', 'hmm, let me think'],
-  statement: ['thats the mood today', 'you said what everyone was thinking', 'ok i see you', 'thats wild, go on', 'noted', 'that tracks honestly'],
+  statement: ['thats today', 'you said what everyone was thinking', 'ok i see you', 'thats wild, go on', 'noted', 'that tracks honestly'],
   advice: ['say it straight, people respect that', 'take the break, you earned it', 'write it down, then decide', 'talk to them before it becomes a thing', 'pick the option future you wont hate', 'start stupid small'],
   venting: ['thats a lot to carry', 'youre not overreacting, thats foul', 'let it out then we figure it out', 'that would break me too', 'say it all, we got time', 'no fixing, just listening'],
   bragging: ['okay flex then', 'thats actually huge', 'run it back, i wasnt looking', 'chat he actually did it', 'since when, genuinely', 'thats the comeback story'],
   encouragement: ['nervous means you care, annoying but true', 'just the next step, thats it', 'you survived worse than this', 'dont quit on a bad day', 'go do it scared', 'small progress counts'],
-  smalltalk: ['nothing much, waiting on drama, you?', 'same old, what you on', 'just here causing minor chaos', 'chillin heavy, you good?', 'existing loudly, you?', 'plotting and snacking, you?'],
-  deadChat: ['somebody drop a take, any take', 'who ate today, be honest', 'rate your day out of ten', 'the vc is right there', 'who got lore, we need lore', 'wake up, its giving library in here'],
-  welcomeBack: ['back from the dead, respect', 'we were about to send a search party', 'spill the lore, where were you', 'the legend returns, allegedly', 'you been gone a minute', 'catch up quick, what happened'],
-  newPerson: ['welcome to the chaos', 'introduce yourself, dont be shy', 'you picked a good chat, probably', 'fresh arrival, hello', 'we dont bite, the bots might', 'say something, anything'],
+  smalltalk: ['nothing much, you?', 'same old, what you on', 'just here', 'chillin, you good?', 'existing, you?', 'snacking, you?'],
+  deadChat: ['somebody drop a take, any take', 'who ate today, be honest', 'rate your day out of ten', 'the vc is right there', 'who got a story', 'wake up, its too quiet in here'],
+  welcomeBack: ['back from the dead, respect', 'where were you', 'where were you', 'oh youre back', 'you been gone a minute', 'catch up quick, what happened'],
+  newPerson: ['welcome in', 'introduce yourself, dont be shy', 'you picked a good chat, probably', 'fresh arrival, hello', 'we dont bite, the bots might', 'say something, anything'],
   roastMean: ['your whole personality is being wrong confidently', 'nobody asked, nobody agreed, nobody surprised', 'you stay fumbling basic stuff', 'your record speaks and it said sit down', 'that argument had no legs and you ran it', 'you lose debates to your own shadow'],
-  insultMean: ['your insult was mid and your confidence is overtime', 'chat, bro is beefing with software', 'that was weak, run it back or sit down', 'nobody cares, and im the one youre talking to', 'bold, wrong, but bold', 'you rehearsed that huh, still weak'],
+  insultMean: ['your insult was weak and your confidence is overtime', 'chat, bro is beefing with software', 'that was weak, run it back or sit down', 'nobody cares, and im the one youre talking to', 'bold, wrong, but bold', 'you rehearsed that huh, still weak'],
   banterMean: ['{name} your takes expired yesterday', 'bro is wrong in surround sound', 'chat, {name} is fumbling live', 'you stay losing {name}', '{name} argues like the wifi owes him money', 'nobody asked {name}']
 })) {
   (EXTRA_BANKS[cat] ??= []).push(...cores);
@@ -561,22 +561,22 @@ for (const [cat, cores] of Object.entries({
 // Seventh wave: fresh specifics for the thinner categories.
 for (const [cat, cores] of Object.entries({
   vcReact: ['vc is empty and its your fault', 'join vc, bring snacks', 'who muted themselves and vanished', 'vc tonight or we are cowards', 'the vc echo is crazy rn', 'somebody unmute, im lonely'],
-  callback: ['{topic} mention number three today', 'bro has a {topic} quota to hit', 'the {topic} agenda continues', 'you dream about {topic} at this point', '{topic} again, clockwork', 'we get it, {topic}'],
+  callback: ['third {topic} mention today', 'bro mentions {topic} daily', '{topic} again, of course', 'you think about {topic} a lot', '{topic} again, of course', 'we get it, {topic}'],
   confusion: ['that made sense in your head huh', 'slow down, start over', 'im lost, catch me up', 'wait, since when', 'explain it like im tired', 'that went over my head'],
   likeReact: ['oh you got taste', 'valid pick', 'thats the correct opinion', 'respect, thats good', 'finally, sense', 'i fw that heavy'],
-  dislikeReact: ['yeah that thing is bad', 'fair hate honestly', 'somebody had to say it', 'its mid and you know it', 'valid, carry on hating', 'that aint it at all'],
+  dislikeReact: ['yeah that thing is bad', 'fair hate honestly', 'somebody had to say it', 'its just ok and you know it', 'valid, carry on hating', 'that aint it at all'],
   insultBrutal: ['shut up, nobody was talking to you', 'that insult embarrassed you more than me', 'bro lost to software, sit with that', 'your opinion is dogshit, next', 'nobody cares, read the room', 'weak as hell, try again'],
   banterBrutal: ['{name} shut up, seriously', 'nobody cares {name}, at all', '{name} that take was dogshit', 'bro is losing to bots again', '{name} sit down', 'chat, {name} is fumbling'],
   capsReact: ['okay loud', 'we hear you, unfortunately', 'breathe first', 'caps lock said its my turn', 'say it normal next time', 'the whole server heard that'],
   longReact: ['thats a lot of words', 'i skimmed and got it', 'paragraph guy is back', 'you typed all that with your chest', 'ok author, we see you', 'tl;dr but i felt it'],
-  request: ['on it, give me a sec', 'bet, watch this', 'fine, but you owe me', 'doing it now', 'handled, next', 'say the word and its done'],
+  request: ['on it, give me a sec', 'ok, watch this', 'fine, but you owe me', 'doing it now', 'handled, next', 'say the word and its done'],
   flirtDeflect: ['im software, be serious', 'flattered, still a bot', 'friends, thats the offer', 'chat is watching, behave', 'date a human, i believe in you', 'my heart is a server rack'],
   apologyReply: ['youre good, seriously', 'its nothing', 'forgotten, move on', 'we straight', 'dont stress it', 'all good here'],
-  imageReact: ['oh thats clean', 'saving that immediately', 'that pic goes hard', 'ok photographer era', 'wait thats actually fire', 'good capture, genuinely'],
+  imageReact: ['oh thats clean', 'saving that immediately', 'that pic goes hard', 'ok photographer', 'wait thats actually fire', 'good capture, genuinely'],
   linkReact: ['better be worth the click', 'oh thats a classic', 'saving for later, trust', 'chat review that', 'the algorithm knows you', 'dropping links like a dj'],
-  newPerson: ['yo welcome in', 'new face, hello', 'introduce yourself', 'welcome to the chaos', 'dont be shy, say something', 'new person, welcome'],
+  newPerson: ['yo welcome in', 'new face, hello', 'introduce yourself', 'welcome in', 'dont be shy, say something', 'new person, welcome'],
   welcomeBack: ['oh look who it is', 'where you been hiding', 'back from the dead', 'thought you forgot us', 'spill, where were you', 'welcome back stranger'],
-  smalltalk: ['nothing much, you?', 'same old same old', 'just vibing, wbu', 'chillin, whats the move', 'existing, you good?', 'bored, entertain me'],
+  smalltalk: ['nothing much, you?', 'same old same old', 'just here, wbu', 'chillin, you?', 'existing, you good?', 'bored, you?'],
   encouragement: ['you got it, go', 'nervous is normal', 'just the next step', 'youve done harder things', 'dont quit today', 'breathe and send it'],
   factQuestion: ['idk, look it up', 'not sure, dont quote me', 'good question, id look it up', 'i wont invent a number', 'chat might know that one, ask them', 'thats above my pay grade'],
   storyReact: ['and then what', 'wait, continue', 'this is getting good', 'dont cliffhanger us', 'names and dates, go', 'im listening, keep going'],

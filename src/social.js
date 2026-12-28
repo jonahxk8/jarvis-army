@@ -253,9 +253,9 @@ export function shiftOpinion(botSocial, bot, topic, delta = 0.08) {
 }
 
 export const opinionLabel = (score) =>
-  score >= 0.55 ? 'elite, no debate'
-    : score >= 0.2 ? 'solid, i mess with it'
-      : score > -0.2 ? 'mid, honestly'
+  score >= 0.55 ? 'good, no debate'
+    : score >= 0.2 ? 'good, i mess with it'
+      : score > -0.2 ? 'whatever, honestly'
         : score > -0.55 ? 'overrated, fight me'
           : 'cooked, absolutely not';
 

@@ -70,6 +70,14 @@ import { batteryBackLine, batteryBreakLine } from '../src/realism.js';
 export const CORNY_PATTERNS = [
   ['xd/rawr/uwu', /\b(xd|rawr|uwu|owo)\b/i],
   ['dead slang sincere', /\b(yeet|dab|dabbing|on fleek)\b/i],
+  // Late-2026 research: these read corny/dated used sincerely.
+  // (Input recognition and brainrot-jokes-about-brainrot are the
+  // only exceptions, and those banks aren't scanned as lines.)
+  ['dead slang 2026',
+    /\b(rizz|slay|bussin|sheesh|cheugy|demure|periodt|bruh|vibe check|no cap|its giving|it's giving|pookie)\b/i],
+  ['sincere mid', /\bmid\b(?![-\s](game|sentence|day|night))/i],
+  ['formulaic template',
+    /\b(holds up|is solid|situation right now|talk rn is wild|defend that|standing on that)\b/i],
   ['fellow humans', /\b(fellow humans|greetings,? humans|hello fellow)\b/i],
   ['lets gooo', /\blets gooo+\b|\blets go,? team\b|\bgo team\b/i],
   ['motivational poster', /\b(you got this|you can do it|believe in yourself|dream big|never give up|stay positive|good vibes only)\b/i],

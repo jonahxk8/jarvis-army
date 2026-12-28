@@ -10,7 +10,8 @@ import { pruneMap, traitFor } from './util.js';
 import { maybeSlangInsert } from './advanced.js';
 import {
   ensureEngineState, forgetEngineUser, generateReply,
-  perceiveMessage, resolveReferences
+  perceiveMessage, resolveReferences, splitDelimiterParts,
+  stripDelimiter, tidyShortReply
 } from './engine.js';
 
 // Resolve persona/ relative to the repo, not the process cwd, so the
@@ -206,26 +207,39 @@ export function callEngine(fn, payload = {}) {
 }
 
 // Engine replies may be a bare string or a metadata object; fold
-// both into { text, category, style, archetype, ... } for outcome
-// learning in chat.js.
+// both into { text, parts, category, style, archetype, ... } for
+// outcome learning in chat.js. The ||| split delimiter is internal
+// transport only: it is ALWAYS split into parts here, and the
+// single-string text field is the clean space-join. It must never
+// reach a sent message, a DM, or voice.
 export function normalizeEngineReply(raw) {
   if (typeof raw === 'string') {
-    return raw.trim() ? { text: raw.trim(), category: null, style: null } : null;
+    const parts = splitDelimiterParts(raw);
+    return parts.length
+      ? { text: parts.join(' '), parts, category: null, style: null }
+      : null;
   }
   if (!raw || typeof raw !== 'object') return null;
-  const text = Array.isArray(raw.parts) && raw.parts.length > 1
-    ? raw.parts.join(' ||| ')
-    : raw.text ?? raw.reply ?? raw.line ?? raw.content
-      ?? raw.message ?? (Array.isArray(raw.parts) ? raw.parts.join(' ||| ') : null);
-  if (!String(text ?? '').trim()) return null;
+  let parts = Array.isArray(raw.parts)
+    ? raw.parts.flatMap((part) => splitDelimiterParts(part)) : [];
+  const rawText = raw.text ?? raw.reply ?? raw.line ?? raw.content
+    ?? raw.message ?? null;
+  if (!parts.length && rawText !== null && rawText !== undefined) {
+    parts = splitDelimiterParts(rawText);
+  }
+  if (!parts.length) return null;
+  const text = parts.join(' ');
   return {
-    text: String(text).trim(),
+    text,
+    parts,
     category: raw.category ?? raw.intent ?? raw.kind ?? null,
     style: raw.style ?? raw.entryStyle ?? raw.tone ?? null,
     archetype: raw.archetype ?? null,
     confidence: Number.isFinite(raw.confidence) ? raw.confidence : null,
     meta: raw.meta ?? null,
-    raw
+    // Shallow copy with the delimiter scrubbed, so nothing
+    // downstream can resurrect it from raw.text / raw.parts.
+    raw: { ...raw, text, parts }
   };
 }
 
@@ -287,6 +301,12 @@ function engineOpts(rec, opts = {}) {
     vibe: opts.vibe ?? 'normal',
     sentiment: opts.sentiment ?? null,
     others: opts.others ?? [], otherBots: opts.others ?? [],
+    // Addressed bot names, so perception can strip them: "hey zo"
+    // is a greeting to zo, never a take on the topic "hey".
+    names: [rec?.label, ...(opts.others ?? []),
+      ...(Array.isArray(opts.names) ? opts.names : [])].filter(Boolean),
+    botNames: [rec?.label, ...(opts.others ?? [])].filter(Boolean),
+    perception: opts.perception ?? null,
     fromBot: Boolean(opts.speaker) && (opts.others ?? []).includes(opts.speaker),
     ownerTrends: opts.ownerTrends ?? [], trends: opts.ownerTrends ?? [],
     approvedSlang, slang: approvedSlang,
@@ -319,18 +339,52 @@ function slangFloor(rec, opts, rich) {
       vibe: rich.vibe, ownerTrends: rich.ownerTrends
     });
   }
-  if (rich.opinion && rich.topic && Math.abs(rich.opinion.score) >= 0.55
+  // Opinion/callback prefixes only in a real exchange about that
+  // topic — never injected into a greeting or one-word message.
+  const inputWords = String(opts.text ?? '').split(/\s+/)
+    .filter(Boolean).length;
+  const topicMentioned = rich.topic
+    && String(opts.text ?? '').toLowerCase()
+      .includes(String(rich.topic).toLowerCase());
+  if (rich.opinion && topicMentioned && inputWords >= 4
+    && Math.abs(rich.opinion.score) >= 0.55
     && Math.random() < 0.5) {
-    out = `${rich.topic} is ${rich.opinion.label}. ${out}`;
+    out = `${rich.topic} is ${rich.opinion.label}, ${stripDelimiter(out)}`;
   }
-  if (rich.callback && Math.random() < 0.35) {
+  if (rich.callback && inputWords >= 4 && Math.random() < 0.35) {
     const cb = voice.line('callback', { topic: rich.callback.value, topicChance: 1 });
-    out = `${cb} — ${out}`;
+    out = `${stripDelimiter(cb)}, ${stripDelimiter(out)}`;
   }
-  if (rich.mood === 'tired' && Math.random() < 0.3) out += ' (im half asleep rn)';
+  if (rich.mood === 'tired' && inputWords >= 3 && Math.random() < 0.3) {
+    out += ' (im half asleep rn)';
+  }
   const category = opts.sentiment?.mood === 'venting' ? 'venting'
     : opts.sentiment?.mood === 'sad' ? 'reactSad' : 'statement';
-  return { text: out, category, style: 'slang-floor', archetype: rich.profile?.archetype ?? null };
+  const parts = splitDelimiterParts(out);
+  return {
+    text: parts.join(' '), parts, category, style: 'slang-floor',
+    archetype: rich.profile?.archetype ?? null
+  };
+}
+
+
+// Style + tidy each part separately so part boundaries survive and
+// the single-string text is always the clean space-join (never
+// |||). Lowercase default, no trailing period on short replies
+// (dry/deadpan excepted), emoji off. DMs/full replies keep length
+// but still lose the delimiter.
+function styledParts(picked, rich) {
+  const rawParts = Array.isArray(picked.parts) && picked.parts.length
+    ? picked.parts.flatMap((part) => splitDelimiterParts(part))
+    : splitDelimiterParts(picked.text);
+  const parts = rawParts.map((part) => {
+    if (rich.full) return stripDelimiter(part);
+    return tidyShortReply(styleLine(part, rich.profile, {
+      category: picked.category ?? 'statement',
+      catchphrase: false, emoji: false
+    }), rich.profile, { category: picked.category ?? 'statement' });
+  }).filter(Boolean);
+  return parts.length ? parts : ['real'];
 }
 
 // Local brain = the engine. Perceive + dialogue-update first (unless
@@ -345,18 +399,12 @@ export function localThinkWithMeta(rec, opts = {}) {
   // back to the plain slang voice, no perception/dialogue writes.
   if (state?.systems?.engine === false) {
     const picked = slangFloor(rec, opts, rich);
-    let out = picked.text;
-    if (!rich.full) {
-      out = styleLine(out, rich.profile, {
-        category: picked.category ?? 'statement',
-        catchphrase: false, emoji: false
-      });
-    }
+    const parts = styledParts(picked, rich);
     return {
-      text: out,
+      text: parts.join(' '),
       meta: {
         source: 'slang-floor', category: picked.category ?? null,
-        style: picked.style ?? null,
+        style: picked.style ?? null, parts,
         archetype: picked.archetype ?? rich.profile?.archetype ?? null,
         confidence: null, dialogue: rich.dialogue ?? null,
         perception: null
@@ -371,11 +419,12 @@ export function localThinkWithMeta(rec, opts = {}) {
   // state itself is updated by generateReply — or already was by
   // chat's plan, in which case updateDialogue:false avoids a
   // double-counted turn.
-  let perception = opts.perception ?? rich.perception ?? null;
-  if (!perception) {
-    perception = callEngine(perceiveMessage,
-      { state, rec, text: rich.text, opts: rich });
-  }
+  // Always re-perceive with bot names in hand: a caller perception
+  // may carry topic "hey" for "hey zo" and must not survive.
+  let perception = rich.text
+    ? callEngine(perceiveMessage,
+      { state, rec, text: rich.text, opts: rich })
+    : (opts.perception ?? rich.perception ?? null);
   if (perception && typeof perception === 'object') {
     const resolved = callEngine(resolveReferences, {
       state, rec, text: rich.text,
@@ -403,29 +452,30 @@ export function localThinkWithMeta(rec, opts = {}) {
     callEngine(generateReply, { state, rec, text: rich.text, opts: rich }));
   const picked = generated ?? slangFloor(rec, opts, rich);
 
-  let out = picked.text;
-  // Approved server slang, sparse: only when the engine didn't
-  // already use a phrase, never on support lines.
-  if (!rich.supportOnly && rich.approvedSlang.length) {
+  // Approved server slang, sparse: only in a real exchange, never
+  // on support/social lines, never stacked.
+  const inputWords = String(rich.text ?? '').split(/\s+/)
+    .filter(Boolean).length;
+  let pickedOut = picked;
+  if (!rich.supportOnly && rich.approvedSlang.length
+    && inputWords >= 5
+    && !['greeting', 'thanksReply', 'signoff', 'smalltalk', 'howAreYou']
+      .includes(picked.category)) {
     const chance = Math.min(0.08, 0.03 + (rich.profile?.slang ?? 0.4) * 0.08);
-    out = maybeSlangInsert(out,
+    const inserted = maybeSlangInsert(stripDelimiter(picked.text),
       { slang: { approved: rich.approvedSlang, candidates: {}, rejected: [] } },
       Math.random, chance);
+    if (inserted !== picked.text) {
+      pickedOut = { ...picked, text: inserted, parts: [inserted] };
+    }
   }
-  // Surface style (lowercase/terse/profanity gate) without stacking
-  // catchphrases/emoji. DMs/full replies are never cut down.
-  if (!rich.full) {
-    out = styleLine(out, rich.profile, {
-      category: picked.category ?? 'statement',
-      catchphrase: false, emoji: false
-    });
-  }
+  const parts = styledParts(pickedOut, rich);
   return {
-    text: out,
+    text: parts.join(' '),
     meta: {
       source: generated ? 'engine' : 'slang-floor',
       category: picked.category ?? null,
-      style: picked.style ?? null,
+      style: picked.style ?? null, parts,
       archetype: picked.archetype ?? rich.profile?.archetype ?? null,
       confidence: picked.confidence ?? null,
       dialogue: picked.raw?.dialogue ?? dialogue,
@@ -441,7 +491,9 @@ export function localThink(rec, opts = {}) {
 // System prompt for the OPTIONAL free-AI path (AI_MODE=free only).
 // Built for human texting: personality, context, people snippets,
 // mood/opinions, channel vibe, approved slang, dialogue/lore
-// summary, and the ||| two-message delimiter.
+// summary. Voice rules are explicit: short, lowercase, slang
+// sparse, mirror their length; the ||| delimiter is optional and
+// rare, and is always split before anything is sent.
 export function buildSystemPrompt(rec, opts = {}) {
   const rich = engineOpts(rec, opts);
   const profile = rich.profile;
@@ -463,16 +515,18 @@ export function buildSystemPrompt(rec, opts = {}) {
       : null,
     rich.sentiment ? `Their mood reads ${rich.sentiment.mood}. ${rich.supportOnly ? 'Supportive only, zero roasting.' : 'Match their energy.'}` : null,
     `Channel vibe: ${rich.vibe}. ${rich.vibe === 'chill' ? 'Keep it low-key, light teasing only.' : rich.vibe === 'chaotic' ? 'Brutal roast energy when roasting/clapping back, within your personality: genuinely disrespectful about what people say/do, never slurs or protected traits.' : 'Mean group-chat energy when roasting/clapping back, within your personality: sharp and disrespectful, never slurs or protected traits.'}`,
-    trendsSummary(rich.ownerTrends),
+    `${trendsSummary(rich.ownerTrends)} Only mention a trend or niche if they brought it up first.`,
     rich.approvedSlang.length
       ? `Approved server slang (use at most one, most replies none): ${rich.approvedSlang.slice(0, 12).join(', ')}.`
       : null,
-    rich.loreSummary ? `Channel lore: ${rich.loreSummary}` : null,
-    rich.channelMemorySummary ? `Channel memory: ${rich.channelMemorySummary}` : null,
-    dialogueSummary ? `Dialogue so far: ${dialogueSummary}` : null,
-    rich.contextSummary ? `Recent chat:\n${rich.contextSummary}` : null,
-    'Reply like a human texting: 1 short message, fragments ok, slang sparse (most messages have none). Dry, a little mean when roasting, never corny or hype.',
-    'Occasionally (not often) split into two short messages separated by ||| .',
+    rich.loreSummary ? `Channel lore: ${stripDelimiter(rich.loreSummary)}` : null,
+    rich.channelMemorySummary ? `Channel memory: ${stripDelimiter(rich.channelMemorySummary)}` : null,
+    dialogueSummary ? `Dialogue so far: ${stripDelimiter(dialogueSummary)}` : null,
+    rich.contextSummary ? `Recent chat:\n${stripDelimiter(rich.contextSummary)}` : null,
+    'Reply like a person texting in a group chat: usually 1-6 words, lowercase, no period at the end, fragments fine. Match their length and energy: a greeting gets a greeting back ("yo", "whats good"), a name on its own gets "yeah?", a one-word message gets a short reaction. Never write more than they did by much.',
+    'Slang is sparse: most replies have none, never more than one slang word, never stack it. Trying hard is embarrassing. Never use dead slang: rizz, mid, slay, bet, no cap, based, bruh, sheesh, bussin, cheugy, demure, periodt, its giving. Current slang (cooked, twin, unc, chopped, tuff, glazing, clanker) only rarely, only if it fits.',
+    'Answer questions first, short. Do not answer a question with a question. Do not bring up topics, trends or niches they did not mention. No formulaic takes ("holds up", "is solid", "situation right now", "discourse", "arc"). Dry, a little mean when roasting, never corny or hype, emoji almost never.',
+    'One message normally. Rarely, two short messages separated by ||| — the delimiter is optional, and never appears inside a single message.',
     'No lists, no markdown, no essays, no motivational posters, no assistant voice. Never say you are an AI model.'
   ];
   return lines.filter(Boolean).join('\n');
@@ -485,9 +539,10 @@ export async function thinkWithMeta(rec, opts = {}) {
   const { speaker, text, contextId = 'default' } = opts;
   const userId = opts.userId ?? idOf(opts.user) ?? opts.authorId ?? null;
   const finish = (out, meta) => {
+    const clean = stripDelimiter(out);
     remember(rec, contextId, 'user', `${speaker}: ${text}`, userId);
-    remember(rec, contextId, 'assistant', out);
-    return { text: out, meta };
+    remember(rec, contextId, 'assistant', clean);
+    return { text: clean, meta };
   };
 
   if (!config.llm) {
@@ -505,22 +560,31 @@ export async function thinkWithMeta(rec, opts = {}) {
     ...past,
     { role: 'user', content: `${speaker}: ${text}` }
   ]).catch(() => null);
-  let out = hit?.text
+  const rawOut = hit?.text
     .replace(/\*\*|__|\`/g, '').replace(/^\s*[-*]\s*/gm, '').trim();
-  if (out) {
+  if (rawOut) {
+    // Split the optional ||| delimiter into parts immediately; the
+    // returned text is the clean join, parts ride in meta.
+    const rich = engineOpts(rec, opts);
+    let parts = splitDelimiterParts(rawOut);
     // Style enforcement only when the caller supplied a personality
     // (chat does): direct legacy callers keep verbatim AI text.
     // Never cut DM/full replies, mentions, urls, or code.
-    const rich = engineOpts(rec, opts);
-    const safe = opts.personality && !rich.full && out.length < 280
-      && !/<[@#]|https?:|`/.test(out);
+    const safe = opts.personality && !rich.full && rawOut.length < 280
+      && !/<[@#]|https?:|`/.test(rawOut);
     if (safe) {
-      out = styleLine(out, rich.profile, {
-        category: rich.supportOnly ? 'venting' : 'statement',
-        catchphrase: false, emoji: false
+      parts = parts.map((part) => tidyShortReply(
+        styleLine(part, rich.profile, {
+          category: rich.supportOnly ? 'venting' : 'statement',
+          catchphrase: false, emoji: false
+        }), rich.profile, {}));
+    }
+    if (parts.length) {
+      return finish(parts.join(' '), {
+        source: 'free-ai', category: null, style: null, parts,
+        archetype: rich.profile?.archetype ?? null
       });
     }
-    return finish(out, { source: 'free-ai', category: null, style: null, archetype: rich.profile?.archetype ?? null });
   }
   logFallback('free stack exhausted or down');
   const local = localThinkWithMeta(rec, opts);

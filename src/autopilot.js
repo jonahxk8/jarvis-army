@@ -23,8 +23,9 @@ import {
   connections, join, leave, speak, voiceProfileForBot
 } from './voice.js';
 import {
-  contextStore, humanActive, isBusy, lastHumanTopic, revivalTick,
-  runConvo, sendAsBot
+  contextStore, greetingRecentlyAnswered, humanActive, isBusy,
+  isLightTouchText, lastHumanTopic, revivalTick, runConvo, sendAsBot,
+  shortenLightReply, splitSendParts, stripSendDelimiter
 } from './chat.js';
 import * as chatNs from './chat.js';
 import { vibeScale } from './human.js';
@@ -208,10 +209,19 @@ function budgetOk(channelId, now = Date.now(), cap = 6) {
 async function sendProactive(entry, channel, text, kind = 'proactive') {
   if (!entry || !channel || !text) return null;
   if (!budgetOk(channel.id)) return null;
-  const sent = await sendAsBot(entry.client, entry.rec, channel, text, kind);
+  // `|||` splits only when the proactive budget has room for every
+  // part; otherwise it merges to plain spaces (never sent raw).
+  let parts = splitSendParts(text, 3);
+  const used = (sendLog.get(channel.id) ?? [])
+    .filter((at) => Date.now() - at < 60_000).length;
+  if (parts.length > Math.max(1, 6 - used)) {
+    parts = [parts.join(' ')];
+  }
+  const sent = await sendAsBot(entry.client, entry.rec, channel,
+    parts.join(' ||| '), kind);
   if (sent) {
     const list = sendLog.get(channel.id) ?? [];
-    list.push(Date.now());
+    for (let i = 0; i < parts.length; i++) list.push(Date.now());
     sendLog.set(channel.id, list);
   }
   return sent;
@@ -520,6 +530,10 @@ async function banterTick() {
       nextBanterAt.set(channelId, now + 30_000);
       continue;
     }
+    if (greetingRecentlyAnswered(channelId, now)) {
+      nextBanterAt.set(channelId, now + 60_000);
+      continue;
+    }
     const homeGroup = listGroups(state).find((grp) =>
       grp.settings?.homeChannelId === channelId
       && (!grp.guildId || grp.guildId === channel.guildId));
@@ -538,7 +552,11 @@ async function banterTick() {
     const turns = 2 + Math.floor(Math.random() * 4);
     await runConvo(channel, chosen[0], chosen[1], turns, {
       clients: live, cast: chosen,
-      topic: contextStore.currentTopic(channelId) ?? lastHumanTopic(channelId)
+      topic: (() => {
+        const t = contextStore.currentTopic(channelId)
+          ?? lastHumanTopic(channelId);
+        return t && !isLightTouchText(t) ? t : null;
+      })()
     });
   }
   const known = new Set(liveChannels());
@@ -568,6 +586,7 @@ async function groupAutomationTick() {
       const due = nextGroupBanterAt.get(group.name) ?? 0;
       const channel = mother.channels.cache.get(group.settings.homeChannelId);
       if (now >= due && channel?.guildId && channel.isTextBased?.()
+        && !greetingRecentlyAnswered(channel.id, now)
         && !isBusy(channel.id)
         && textGate(state, channel.guildId, channel.id, group)
         && banterAllowed(cfg(channel.id), { humanActive: humanActive(channel.id, now) })) {
@@ -645,6 +664,7 @@ function welcomeBackTarget(guild, now) {
 }
 
 async function executeIntervention(guild, channel, kind, signals, now) {
+  if (greetingRecentlyAnswered(channel.id, now)) return null;
   const cast = pickCast(guild.id, 3, { kind, now });
   if (!cast.length) return null;
   const [lead, second] = cast;
@@ -775,7 +795,9 @@ async function executeIntervention(guild, channel, kind, signals, now) {
   let sent = null;
   for (const [i, line] of lines.entries()) {
     if (i > 0) await sleep(900 + Math.random() * 1400);
-    const result = await sendProactive(line.entry, channel, line.text, 'proactive');
+    const text = kind === 'trivia' ? stripSendDelimiter(line.text)
+      : shortenLightReply(line.text, 160);
+    const result = await sendProactive(line.entry, channel, text, 'proactive');
     if (i === 0) sent = result;
     if (!result && i === 0) return null; // never burn a cooldown on a failed send
   }
@@ -830,6 +852,7 @@ async function activityTick() {
       vcHumans: signals.vcHumans,
       newMembers: signals.newMembersToday,
       chaosHour: chaos,
+      greetingRecent: greetingRecentlyAnswered(channel.id, now),
       inActiveHours: true // already gated above; active hours always win
     });
     if (!pickResult || pickResult.kind === 'none') continue;
@@ -1136,8 +1159,9 @@ export async function checkGuildMilestones(guild, { announce = true } = {}) {
     const signals = guildSignals(guild, now);
     const channel = chooseTextChannel(guild, signals);
     const cast = pickCast(guild.id, 1, { now });
-    if (channel && cast[0]) {
-      await sendProactive(cast[0], channel, crossed[0].line, 'proactive');
+    if (channel && cast[0] && !greetingRecentlyAnswered(channel.id, now)) {
+      await sendProactive(cast[0], channel,
+        shortenLightReply(crossed[0].line, 160), 'proactive');
     }
   }
   if (crossed.length) saveState();
@@ -1168,6 +1192,7 @@ async function retentionTick() {
     const serverState = readServerStateDetailed(signals).label;
     const channel = chooseTextChannel(guild, signals);
     if (!channel) continue;
+    if (greetingRecentlyAnswered(channel.id, now)) continue;
     const cast = pickCast(guild.id, 1, { now });
     if (!cast.length) continue;
     const lead = cast[0];
@@ -1191,7 +1216,8 @@ async function retentionTick() {
       const text = step.line.includes(name)
         ? step.line.replace(name, `<@${userId}>`)
         : `<@${userId}> ${step.line}`;
-      const sent = await sendProactive(lead, channel, text, 'proactive');
+      const sent = await sendProactive(lead, channel,
+        shortenLightReply(text, 160), 'proactive');
       if (sent) {
         markOnboardingTouch(state, {
           guildId: guild.id, userId, action: step.action, now
@@ -1220,7 +1246,7 @@ async function retentionTick() {
             ?? (loop?.topic ? `we never settled ${loop.topic}. continue` : null);
         if (text) {
           acted = Boolean(await sendProactive(
-            lead, channel, String(text).slice(0, 300), 'proactive'));
+            lead, channel, shortenLightReply(String(text), 160), 'proactive'));
         }
       }
     }
@@ -1252,7 +1278,8 @@ async function retentionTick() {
         const text = name && row.line.includes(name)
           ? row.line.replace(name, `<@${row.userId}>`)
           : `<@${row.userId}> ${row.line}`;
-        const sent = await sendProactive(lead, channel, text, 'proactive');
+        const sent = await sendProactive(lead, channel,
+          shortenLightReply(text, 160), 'proactive');
         if (sent) {
           retention.lastInactiveAt = now;
           touched[row.userId] = now;
@@ -1338,7 +1365,8 @@ async function vcSocialTick() {
         connections.get(e.client.user.id)?.joinConfig.channelId === ch.id);
       if (!host || Math.random() >= 0.35) continue;
       vcSilenceAt.set(ch.id, now);
-      speak(host.client, vcSilencePrompt(), voiceProfileForBot(host.rec),
+      speak(host.client, stripSendDelimiter(vcSilencePrompt()),
+        voiceProfileForBot(host.rec),
         { channelId: ch.id, guildId: guild.id, leader: true });
       markActivityFor([host.rec], 'vc', 5 * 60_000);
     }
@@ -1380,8 +1408,8 @@ async function vcSocialTick() {
     if (mover.rec.listener) attachEars(mover.client, mover.rec);
     markActivityFor([mover.rec], 'vc', 10 * 60_000);
     setTimeout(() => speak(mover.client,
-      pick(['pulled up. what did i miss', 'yo. continue',
-        'heard noise. im here now']), voiceProfileForBot(mover.rec),
+      stripSendDelimiter(pick(['pulled up. what did i miss', 'yo. continue',
+        'heard noise. im here now'])), voiceProfileForBot(mover.rec),
       { channelId: liveVc.ch.id, guildId: guild.id }), 1000).unref?.();
   }
 }

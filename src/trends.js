@@ -13,10 +13,15 @@ import { hashSeed, seededRng } from './util.js';
 
 // Current slang, used naturally and sparingly. Brainrot terms are
 // ONLY for joking about brainrot, never sincere.
+// Current, sparingly: at most one per message, most messages none.
+// Dead sincere slang (rizz, mid, slay, bet, no cap, based, bruh,
+// sheesh, bussin, demure, its giving, periodt, gyatt...) is never
+// used straight. 'aura farming' only as an accusation, 'clanker'
+// only rarely and self-aware about bots.
 export const SLANG = [
-  'aura', 'cooked', 'glazing', 'rizz', 'cap', 'fr', 'ngl',
-  'lowkey', 'bet', 'locked in', 'crash out', 'tweaking',
-  'chopped', 'unc', 'chat', 'ratio', 'glaze', 'negative aura'
+  'cooked', 'crash out', 'twin', 'unc', 'chopped', 'tuff',
+  'glaze', 'glazing', 'fairs', 'motion', 'bop', 'lowkey', 'ngl',
+  'fr', 'deadass', 'ong', 'icl', 'chat'
 ];
 // Only ever as jokes ABOUT brainrot, never sincere.
 export const BRAINROT_JOKES = [
@@ -55,7 +60,7 @@ export const NICHES = {
     takes: [
       'sub vs dub war is tired, watch how u want', 'filler is where the characters actually get to exist',
       'that arc carried the whole show', 'power scaling debates never end',
-      'the manga is always better is cap sometimes', 'a good opening is half the show'
+      'the manga is not always better', 'a good opening is half the show'
     ],
     questions: [
       'what u watching rn', 'sub or dub',
@@ -63,7 +68,7 @@ export const NICHES = {
     ],
     banter: [
       'new episode dropped and chat is silent', 'that finale had me staring at the wall',
-      'power scaling debate, somebody start', 'best aura in anime, go'
+      'power scaling debate, somebody start', 'strongest character in anime, go'
     ],
     debate: ['sub is always better than dub', 'filler arcs are underrated',
       'the manga beats the anime every time']
@@ -74,7 +79,7 @@ export const NICHES = {
       'travis', 'carti', 'yeat', 'future', 'metro', 'producer', 'playlist', 'aux',
       'leak', 'snippet', 'feature', 'bars', 'flow'],
     takes: [
-      'aux is a position of power', 'a good beat carries a mid verse every time',
+      'aux is a position of power', 'a good beat carries a weak verse every time',
       'album of the year debates start fights here', 'features make or break the song',
       'snippets hype songs that never drop', 'old heads and new wave both got classics'
     ],
@@ -174,9 +179,9 @@ export const NICHES = {
     keywords: ['iphone', 'android', 'samsung', 'phone', 'battery', 'charger', 'airpods',
       'pc', 'setup', 'monitor', 'keyboard', 'gpu', 'cpu', 'wifi', 'update', 'app'],
     takes: [
-      'battery life is the only spec that matters daily', 'green bubble discourse is tired',
+      'battery life is the only spec that matters daily', 'green bubble argument is tired',
       'a clean setup actually helps', 'updates break more than they fix',
-      'wifi dying mid game is personal', 'cable management is a personality trait'
+      'wifi dying mid game is personal', 'cable management matters more than people admit'
     ],
     questions: [
       'iphone or android', 'setup tour when', 'battery health, be honest',
@@ -204,7 +209,7 @@ export const NICHES = {
     ],
     banter: [
       'somebody clip that', 'who got boosted by the algorithm',
-      'stream schedule when', 'viral or cooked'
+      'stream schedule when', 'viral or nothing'
     ],
     debate: ['clips matter more than full videos', 'the algorithm is rigged',
       'posting a lot beats being talented']
@@ -219,7 +224,7 @@ export const NICHES = {
       'budgeting is just a spreadsheet that judges u', 'grinding without rest is just being tired'
     ],
     questions: [
-      'side hustle or regular job', 'saving for what rn', 'investing or just vibing',
+      'side hustle or regular job', 'saving for what rn', 'investing or not',
       'payday plans'
     ],
     banter: [
@@ -313,9 +318,8 @@ export function nicheBanter(bot, { rng = Math.random, ownerTrends = [] } = {}) {
   if (ownerTrends.length && rng() < 0.3) {
     const trend = pick(rng, ownerTrends);
     return pick(rng, [
-      `${trend}, thoughts`, `ok ${trend}. talk`,
-      `${trend} is actually crazy rn`, `who put yall on ${trend}`,
-      `rate ${trend} out of ten`
+      `${trend}??`, `ok ${trend}`, `${trend}, thoughts`,
+      `wait ${trend}`, `who put yall on ${trend}`
     ]);
   }
   const [fav] = nichesFor(bot);
@@ -335,7 +339,10 @@ export const trendChance = (vibe) =>
 // Summary for the optional free-AI prompt so AI replies stay current.
 export function trendsSummary(ownerTrends = []) {
   const parts = [
-    `Current slang to use naturally and sparingly: ${SLANG.slice(0, 18).join(', ')}.`,
+    `Current slang, at most one token in a message and most messages none: ${SLANG.join(', ')}. ` +
+    'Never sincere: rizz, mid, slay, bet, no cap/cap, based, bruh, vibe check, sheesh, ' +
+    'bussin, cheugy, demure, its giving, periodt, gyatt, skibidi, yeet, dab, on fleek. ' +
+    'Default register: lowercase, no end period, 1-6 words. Trying hard is embarrassing.',
     `Niches chat talks about: ${Object.values(NICHES).map((p) => p.label).join(', ')}.`
   ];
   if (ownerTrends.length) parts.push(`Live trends the owner added: ${ownerTrends.slice(0, 10).join('; ')}.`);

@@ -48,7 +48,7 @@ const MENTION_RE = /<@[!&]?\d+>|<#\d+>|@(?:everyone|here)\b/gi;
 // Strip every ping form. User mentions become plain @name only
 // when the caller supplies a name map; otherwise they vanish.
 export function stripMentions(text, names = {}) {
-  return String(text ?? '')
+  return String(text ?? '').replace(/\|{3,}/g, ' ')
     .replace(/<@!?(\d+)>/g, (whole, id) => (names[id] ? `@${names[id]}` : ''))
     .replace(/<@&\d+>|<#\d+>/g, '')
     .replace(/@(?:everyone|here)\b/gi, '')
@@ -74,6 +74,23 @@ export function repeatEligibility({
   if (isSensitive(text)) return { ok: false, reason: 'sensitive' };
   const cleaned = stripMentions(text);
   if (cleaned.length < REPEAT_MIN_CHARS) return { ok: false, reason: 'only-mentions' };
+  // Greetings/one-word/smalltalk get no echo pile-on.
+  const toks = cleaned.toLowerCase().replace(/['’]/g, '')
+    .replace(/[^\p{L}\p{N}\s-]/gu, ' ').split(/\s+/).filter(Boolean);
+  const LIGHT = new Set((
+    'hi hey hello yo sup hiya gm gn morning afternoon evening night ' +
+    'good whats what up wsp wsg how are you u doing hru wyd everyone ' +
+    'everybody chat guys all lol lmao haha dead fr real ok okay yeah ' +
+    'nah nope yes thanks thank bye goodbye same true facts mood ' +
+    'crazy wild damn bruh bro dude nice cool awesome great fine bet'
+  ).split(/\s+/));
+  if (toks.length === 1
+    || (toks.length >= 1 && toks.length <= 6 && toks.every((t) => LIGHT.has(t)))
+    || (['hi', 'hey', 'hello', 'yo', 'sup', 'gm', 'gn'].includes(toks[0])
+      && toks.length <= 3
+      && toks.slice(1).filter((t) => !LIGHT.has(t)).length <= 1)) {
+    return { ok: false, reason: 'greeting-smalltalk' };
+  }
   // Mostly emoji/symbols reads as spam when echoed.
   const letters = (cleaned.match(/[\p{L}\p{N}]/gu) ?? []).length;
   if (letters < 3) return { ok: false, reason: 'no-words' };
@@ -85,7 +102,7 @@ export const alternatingCase = (text) => [...String(text)]
   .join('');
 
 const SUFFIXES = Object.freeze([
-  'fr', 'real', '💀', 'fr fr', 'no cap', 'chat is this real',
+  'fr', 'real', '💀', 'fr fr', 'chat is this real',
   '😭', 'bro said it not me', 'real talk', '💀💀'
 ]);
 

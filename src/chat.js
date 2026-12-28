@@ -85,6 +85,142 @@ import {
   normalizeAutomation, orderByLeader
 } from './config.js';
 
+// --- send-boundary delimiter + light-touch (greeting) guards --------
+// `|||` is an internal split marker (brain parts, absence/callback
+// prepends). It must NEVER reach Discord: every send path in this
+// file funnels through splitSendParts/stripSendDelimiter at the
+// final boundary (sendAsBot, line(), direct sends, labelled convo
+// fallback, TTS text), splitting into separate messages when the
+// budget allows and merging to plain spaces when it does not.
+export function splitSendParts(text, maxParts = 3) {
+  const parts = String(text ?? '').split(/\|{3,}/)
+    .map((p) => p.replace(/[ \t]{2,}/g, ' ').trim())
+    .filter(Boolean);
+  if (parts.length <= maxParts) return parts;
+  return [...parts.slice(0, maxParts - 1),
+    parts.slice(maxParts - 1).join(' ')];
+}
+export const stripSendDelimiter = (text) =>
+  splitSendParts(text, Number.MAX_SAFE_INTEGER).join(' ');
+
+// Greetings / name-calls / one-word / smalltalk are light-touch:
+// only the addressed bot answers, briefly. Unaddressed bots never
+// pile on (no ambient, chime, converse entry, bot-chain, repeat,
+// announcement, or banter right after), because humans do not all
+// answer a greeting. A real question/topic is not light-touch.
+const LIGHT_TOKENS = new Set((
+  'hi hey hello yo sup hiya heyy hii yoo gm gn morning afternoon ' +
+  'evening night good whats what up wsp wsg how are you u doing ' +
+  'hru wyd there everyone everybody anybody anyone someone chat ' +
+  'guys all lol lmao lmfao haha hahaha dead fr frfr real ok okay ' +
+  'k kk yeah yea yep yup nah nope no yes thanks thank ty thx np ' +
+  'bye goodbye see ya later same true facts mood valid crazy wild ' +
+  'damn bruh bro dude man pls please sorry mb my bad wait hold on ' +
+  'actually btw tho though just like honestly tbh idk idc ikr ong ' +
+  'smh wow oh oof rip gg wp nice cool awesome great fine alright ' +
+  'aight bet word period exactly literally basically ' +
+  'this that it its is are was were be been the a an and or but if ' +
+  'then so as at by for with about into to from in on of i me my ' +
+  'we our they them their he she him her his can could do does ' +
+  'did have has had will would should when where why who which '
+).split(/\s+/));
+const GREETING_TOKENS = new Set([
+  'hi', 'hey', 'hello', 'yo', 'sup', 'hiya', 'heyy', 'hii', 'yoo',
+  'gm', 'gn', 'morning', 'afternoon', 'evening', 'wsp', 'wsg'
+]);
+const lightTokens = (text) => String(text ?? '')
+  .replace(/<@[!&]?\d+>|<#\d+>/g, ' ')
+  .toLowerCase().replace(/['’]/g, '')
+  .replace(/[^\p{L}\p{N}\s-]/gu, ' ')
+  .split(/\s+/).filter(Boolean);
+
+// Remove addressed bot names (phrases) so "hey zo" / "zo jo hi"
+// classify on what was actually said to them.
+function withoutNames(tokens, names = []) {
+  let out = [...tokens];
+  const phrases = (names ?? [])
+    .map((n) => lightTokens(n)).filter((p) => p.length)
+    .sort((a, b) => b.length - a.length);
+  for (const phrase of phrases) {
+    const kept = [];
+    for (let i = 0; i < out.length;) {
+      if (phrase.every((t, k) => out[i + k] === t)) { i += phrase.length; continue; }
+      kept.push(out[i++]);
+    }
+    out = kept;
+  }
+  return out;
+}
+
+export function isLightTouchText(text, names = []) {
+  const tokens = withoutNames(lightTokens(text), names);
+  if (!tokens.length) return true; // pure name-call
+  if (tokens.length === 1) return true; // one-word
+  if (tokens.length <= 6 && tokens.every((t) => LIGHT_TOKENS.has(t))) {
+    return true;
+  }
+  // Name + greeting with at most one extra word ("hey zo", "hi jo",
+  // "yo cash whats good" is all-light above).
+  if (GREETING_TOKENS.has(tokens[0]) && tokens.length <= 3
+    && tokens.slice(1).filter((t) => !LIGHT_TOKENS.has(t)).length <= 1) {
+    return true;
+  }
+  return false;
+}
+
+// A real topic/question worth more than one bot: not light-touch,
+// and either an actual question or >=3 content words. Function-word
+// fragments ("what is this", "zo jo ranked") do not qualify.
+export function hasRealTopic(text, names = []) {
+  if (isLightTouchText(text, names)) return false;
+  const tokens = withoutNames(lightTokens(text), names);
+  const content = tokens.filter((t) => !LIGHT_TOKENS.has(t) && t.length >= 3);
+  return isQuestion(text) ? content.length >= 1 : content.length >= 3;
+}
+
+// Greeting replies stay short and human: first split part, capped
+// at a word boundary, no ellipsis, no second message.
+export function shortenLightReply(text, maxChars = 70) {
+  const first = splitSendParts(text)[0] ?? '';
+  if (first.length <= maxChars) return first;
+  const cut = first.slice(0, maxChars);
+  const at = cut.lastIndexOf(' ');
+  return (at > 20 ? cut.slice(0, at) : cut)
+    .replace(/[\s,;:—–-]+$/, '').trim();
+}
+
+// Absence/callback prepend: never on a greeting or an already-short
+// reply, and never when it would make the whole thing long. Returns
+// the reply unchanged when the prepend is skipped; the internal
+// delimiter is split at the send boundary, never sent raw.
+export function prependCallbackLine(prefix, reply, { lightTouch = false } = {}) {
+  const cleanPrefix = stripSendDelimiter(prefix);
+  const cleanReply = String(reply ?? '');
+  if (!cleanPrefix || lightTouch) return cleanReply;
+  const replyText = stripSendDelimiter(cleanReply);
+  if (replyText.length <= 40 || replyText.split(/\s+/).filter(Boolean).length <= 6) {
+    return cleanReply;
+  }
+  if (cleanPrefix.length + replyText.length > 180) return cleanReply;
+  return `${cleanPrefix} ||| ${cleanReply}`;
+}
+
+// One bot answered a greeting here recently: everyone else backs
+// off instead of joining the exchange.
+const greetingAnsweredAt = new Map(); // channelId -> {at, botId}
+export const GREETING_BACKOFF_MS = 90_000;
+export function greetingRecentlyAnswered(channelId, now = Date.now()) {
+  if (!channelId) return false;
+  const hit = greetingAnsweredAt.get(channelId);
+  return Boolean(hit && now - hit.at < GREETING_BACKOFF_MS);
+}
+function noteGreetingAnswered(channelId, botId = null) {
+  if (!channelId) return;
+  greetingAnsweredAt.delete(channelId);
+  greetingAnsweredAt.set(channelId, { at: Date.now(), botId });
+  pruneMap(greetingAnsweredAt, { maxAgeMs: GREETING_BACKOFF_MS * 4, maxSize: 500 });
+}
+
 const sessions = new Map();
 const reactCount = new Map();
 const running = new Set();
@@ -794,7 +930,7 @@ function voicePresenceFor(botId, guildId) {
 }
 
 export function speakEligibleText(text, { sentiment = null } = {}) {
-  const body = String(text ?? '').trim();
+  const body = stripSendDelimiter(text);
   if (!body || body.length > 160) return null;
   if (/https?:|www\.|<[@#]|@everyone|@here|`/.test(body)) return null;
   if (sentiment?.mood === 'venting') return null;
@@ -1353,6 +1489,12 @@ async function planFor(client, rec, msg) {
     }
   }
   const namedEntry = namedEntries[0] ?? null;
+  const botNames = identities.flatMap((i) => [
+    i.label, i.displayName, i.discordUsername, i.username,
+    i.globalName, i.nickname, i.guildNickname, ...i.aliases,
+    ...i.wakeNames
+  ]).filter(Boolean);
+  const lightTouch = isLightTouchText(msg.content, botNames);
   const mentionedIds = new Set(
     [...(msg.mentions?.users?.keys?.() ?? [])]
       .filter((id) => pool.some((e) => e.discordId === id)));
@@ -1383,6 +1525,7 @@ async function planFor(client, rec, msg) {
     sentiment, content, vibe, person: null, personFacts: null,
     speakerName, topic: extractTopic(msg.content), callback: null,
     greet: null, game: null, allowed, announcements: [],
+    lightTouch, botNames,
     recentLines: [], threadAnalysis: null, perception: null,
     dialogue: null, dialogueUpdated: false, debate: null,
     entryStyle: null, familiarity: null, absenceLine: null,
@@ -1574,7 +1717,7 @@ async function planFor(client, rec, msg) {
   const retention = wake && !commandLike
     ? parseRetentionTrigger(wakeText) : null;
 
-  const verdict = decideInteraction({
+  let verdict = decideInteraction({
     isBot: false,
     isDM,
     commandLike,
@@ -1591,6 +1734,15 @@ async function planFor(client, rec, msg) {
     ambientReady: now >= (ambientNextAt.get(msg.channelId) ?? 0),
     userCooldownReady: cooldownReady
   });
+
+  if (verdict.reason === 'ambient'
+    && (lightTouch || greetingRecentlyAnswered(msg.channelId, now))) {
+    verdict = {
+      action: 'ignore',
+      reason: lightTouch ? 'greeting-light-touch' : 'greeting-just-answered',
+      target: null
+    };
+  }
 
   const plan = {
     ...basePlan, ...verdict,
@@ -1739,17 +1891,18 @@ async function planFor(client, rec, msg) {
   } else entry = electResponder(awake.length ? awake : pool, { preferredId, lastSpokeAt });
 
   // A named bot outranks generic election ("jarvis ask friday" ->
-  // friday answers), and every other named bot chimes in briefly
-  // after the primary — cap 3 named bots total, and only while the
-  // per-channel budget has room for them. Direct address only;
-  // sessions/DMs stay one-bot.
+  // friday answers). Other named bots add a brief answer ONLY for a
+  // real question/topic — never for a greeting/name-call/smalltalk,
+  // where the one addressed bot answers alone. Cap 3 named bots
+  // total, budget-checked. Direct address only; sessions/DMs one-bot.
   if (!isDM && namedEntry
     && ['wake', 'wake-label', 'mention', 'reply-to'].includes(verdict.reason)) {
     if (verdict.reason === 'wake' || verdict.reason === 'wake-label') {
       entry = namedEntry;
     }
-    const extras = namedEntries
-      .filter((e) => e.id !== entry?.id && !sleeping.has(e.id)).slice(0, 2);
+    const extras = hasRealTopic(msg.content, botNames) ? namedEntries
+      .filter((e) => e.id !== entry?.id && !sleeping.has(e.id)).slice(0, 2)
+      : [];
     while (extras.length
       && !budget.allow(msg.channelId, now, extras.length + 1)) {
       extras.pop();
@@ -1962,6 +2115,8 @@ export async function onMessage(client, rec, msg) {
     if (/^\*\*[^*]+:\*\*/.test(msg.content ?? '')) return; // labelled fallback lines
     const c = cfg(msg.channelId);
     if (!banterAllowed(c, { humanActive: humanActive(msg.channelId) })) return;
+    if (isLightTouchText(msg.content)
+      || greetingRecentlyAnswered(msg.channelId)) return;
     // Record the bot line once (every army handler sees it).
     if (claim(reactCount, `botmsg:${msg.id}`, 1)) {
       contextStore.record(msg.channelId, {
@@ -2217,6 +2372,7 @@ async function treatPlan({ source, client, rec, msg, plan }) {
   // Open chain story: a human line sometimes gets a bot continuation.
   const openStory = gamesRunning.get(msg.channelId);
   if (openStory?.game === 'story' && plan.action === 'ignore'
+    && !plan.lightTouch
     && plan.reason !== 'command' && plan.reason !== 'channel-not-allowed'
     && Math.random() < 0.6
     && awake.length
@@ -2288,7 +2444,7 @@ async function treatPlan({ source, client, rec, msg, plan }) {
   const sendDirect = async (text) => {
     if (!actingChannel) return null;
     return actingChannel.send({
-      content: text,
+      content: stripSendDelimiter(text),
       reply: { messageReference: msg.id, failIfNotExists: false }
     }).catch(() => null);
   };
@@ -2396,10 +2552,11 @@ async function treatPlan({ source, client, rec, msg, plan }) {
           }) : null,
           debate: plan.debate ?? null
         });
-        await sendAsBot(extra.client, extra.rec, channel, text, 'name-call', {
-          guildId: msg.guildId, userId: msg.author.id, meta,
-          sentiment: plan.sentiment
-        });
+        await sendAsBot(extra.client, extra.rec, channel,
+          shortenLightReply(text, 110), 'name-call', {
+            guildId: msg.guildId, userId: msg.author.id, meta,
+            sentiment: plan.sentiment
+          });
         if (sysOn('advanced')) {
           recordFamiliarity(state, {
             botId: extra.id, guildId: msg.guildId, userId: msg.author.id,
@@ -2422,6 +2579,7 @@ async function treatPlan({ source, client, rec, msg, plan }) {
 // budget-checked. One handler claims each message.
 async function maybeAnnounce(client, rec, msg, plan) {
   if (!msg.guildId || !plan.announcements?.length) return false;
+  if (plan.lightTouch) return false;
   if (!gateAllows(msg.guildId, msg.channelId)) return false;
   const key = `${msg.guildId}:${msg.author.id}`;
   const now = Date.now();
@@ -2446,7 +2604,7 @@ async function runRetention(client, rec, msg, plan) {
   if (!msg.guildId) {
     const text = 'profile is per server. say it in chat';
     const sent = await msg.channel.send({
-      content: text,
+      content: stripSendDelimiter(text),
       reply: { messageReference: msg.id, failIfNotExists: false }
     }).catch(() => null);
     noteBotMessage(sent?.id, rec.id, 'profile', {
@@ -2512,6 +2670,8 @@ async function runRetention(client, rec, msg, plan) {
 // converse.js), and every line references the actual thread.
 async function maybeConverse(client, rec, msg, plan) {
   if (!msg.guildId || !sysOn('converse')) return false;
+  if (plan.lightTouch || isLightTouchText(msg.content, plan.botNames ?? [])
+    || greetingRecentlyAnswered(msg.channelId)) return false;
   const c = cfg(msg.channelId);
   if (c.interact === false || !gateAllows(msg.guildId, msg.channelId)) {
     return false;
@@ -2787,6 +2947,11 @@ async function maybeConverse(client, rec, msg, plan) {
 // reacting to it. Hard caps: chance scaled by vibe/back-off/battery,
 // one per minute per channel, bot-share gate, never chains.
 async function maybeChimeIn(client, rec, msg, replyText) {
+  // The addressed bot already answered; a greeting/name-call/
+  // smalltalk gets no second bot, and neither does the minute
+  // after a greeting was answered.
+  if (isLightTouchText(msg.content) || isLightTouchText(replyText)
+    || greetingRecentlyAnswered(msg.channelId)) return;
   const c = cfg(msg.channelId);
   if (c.interact === false || !gateAllows(msg.guildId, msg.channelId)) return;
   const now = Date.now();
@@ -2917,19 +3082,31 @@ export async function line(client, rec, msg, text,
       stance: plan?.debate?.stance ?? null
     });
     let reply = thought;
-    // Returning-regular absence line or an old lore/channel
-    // callback, sparingly, as its own first message.
     const support = ['venting', 'sad', 'serious'].includes(sentiment.mood);
-    if (!isDM && !support && plan?.absenceLine && Math.random() < 0.7) {
-      reply = `${plan.absenceLine} ||| ${reply}`;
-    } else if (!isDM && !support && Math.random() < 0.06) {
-      const callback = loreCallbackLine(state, {
-        channelId: msg.channelId, userId: msg.author.id
-      }) ?? (sysOn('advanced')
-        ? channelCallback(state, msg.channelId) : null);
-      if (callback) reply = `${callback} ||| ${reply}`;
+    const lightTouch = !support && (plan?.lightTouch
+      ?? isLightTouchText(text, plan?.botNames ?? []));
+    if (lightTouch) {
+      // Greeting/name-call/smalltalk: one short human reply, no
+      // absence/callback prepend, no split, no continuation.
+      reply = shortenLightReply(reply);
+    } else {
+      // Returning-regular absence line or an old lore/channel
+      // callback, sparingly, as its own first message — never on a
+      // short reply, never past the total-length cap (helper).
+      if (!isDM && !support && plan?.absenceLine && Math.random() < 0.7) {
+        reply = prependCallbackLine(plan.absenceLine, reply);
+      } else if (!isDM && !support && Math.random() < 0.06) {
+        const callback = loreCallbackLine(state, {
+          channelId: msg.channelId, userId: msg.author.id
+        }) ?? (sysOn('advanced')
+          ? channelCallback(state, msg.channelId) : null);
+        if (callback) reply = prependCallbackLine(callback, reply);
+      }
+      if (!isDM && !support) reply = shortenForBattery(reply, fx);
     }
-    if (!isDM && !support) reply = shortenForBattery(reply, fx);
+    // Normalize the internal delimiter so delivery plans cannot
+    // drop segments past their part cap; extras merge to spaces.
+    reply = splitSendParts(reply, realism ? 3 : 2).join(' ||| ');
 
     // Realism delivery: typing splits/delays by personality + mood
     // speed + chat speed; react-then-reply; rare typo+correction
@@ -2972,11 +3149,26 @@ export async function line(client, rec, msg, text,
         }
       }, reactDelayMs).unref?.();
     }
-    const typo = realism && !support
+    // Final send boundary: no part may carry the delimiter, and
+    // split parts respect the per-channel budget (excess merges
+    // into the last affordable message instead of sending raw).
+    parts = splitSendParts(parts.flatMap((part) => splitSendParts(part))
+      .join(' ||| '), 3);
+    if (lightTouch) parts = parts.slice(0, 1);
+    if (!isDM && parts.length > 1) {
+      const room = Math.max(1,
+        config.botBudgetPerMin - budget.used(msg.channelId));
+      if (parts.length > room) {
+        parts = [...parts.slice(0, room - 1),
+          parts.slice(room - 1).join(' ')];
+      }
+    }
+    if (!parts.length) return null;
+    const typo = realism && !support && !lightTouch
       ? typoPlan(parts[0], { ...rProfile, typoRate: rProfile.typoRate * 0.6 },
         { mood: mood.mood, sentiment })
       : null;
-    const edit = realism && parts.length === 1 && !support
+    const edit = realism && parts.length === 1 && !support && !lightTouch
       ? editPlan(parts[0], { rate: 0.02, mood: mood.mood, sentiment })
       : null;
 
@@ -2986,7 +3178,7 @@ export async function line(client, rec, msg, text,
       await sleep(delays[i]
         ?? humanDelay(part, isDM ? null : msg.channelId));
       if (!isDM && !gateAllows(msg.guildId, msg.channelId)) return null;
-      const body = first && typo ? typo.typoText : part;
+      const body = stripSendDelimiter(first && typo ? typo.typoText : part);
       const sent = await channel.send(replyTo && first
         ? { content: body, reply: { messageReference: msg.id, failIfNotExists: false } }
         : { content: body });
@@ -3000,8 +3192,8 @@ export async function line(client, rec, msg, text,
       if (first && typo) {
         await paceSleep(isDM ? null : msg.channelId,
           typo.correctionDelayMs);
-        const correction = await channel.send(typo.correction)
-          .catch(() => null);
+        const correction = await channel.send(
+          stripSendDelimiter(typo.correction)).catch(() => null);
         noteBotMessage(correction?.id, rec.id, 'typo-correction', {
           channelId: msg.channelId, speaker: rec.label,
           text: typo.correction, guildId: msg.guildId ?? null,
@@ -3016,12 +3208,16 @@ export async function line(client, rec, msg, text,
       const sentRef = lastSent;
       setTimeout(async () => {
         if (!isDM && !gateAllows(msg.guildId, msg.channelId)) return;
-        const done = await sentRef.edit(edit.editedText).catch(() => null);
+        const done = await sentRef.edit(
+          stripSendDelimiter(edit.editedText)).catch(() => null);
         if (done && !isDM) budget.record(msg.channelId);
       }, edit.delayMs).unref?.();
     }
     lastSpokeAt.set(rec.id, Date.now());
-    const spokenReply = parts.join(' ');
+    if (lightTouch && !isDM && !msg.author.bot && lastSent) {
+      noteGreetingAnswered(msg.channelId, rec.id);
+    }
+    const spokenReply = stripSendDelimiter(parts.join(' '));
     if (!isDM && !msg.author.bot) {
       threads.note(msg.channelId, msg.author.id, {
         botId: rec.id, topic, mood: sentiment.mood, text
@@ -3068,6 +3264,7 @@ export async function runConvo(channel, recA, recB, turns,
     wakeSleeping = false, vibe = null, speedScale = 1,
     allowDisallowed = false, vc = false, speakVc = false } = {}) {
   if (running.has(channel.id)) return 0;
+  if (topic && isLightTouchText(topic)) topic = null;
   const guildId = channel.guildId ?? null;
   if (guildId && !allowDisallowed
     && !gateAllows(guildId, channel.id)) return 0;
@@ -3100,12 +3297,21 @@ export async function runConvo(channel, recA, recB, turns,
         guildId, meta, explicitVc, fastLane: true, speak: false
       });
     } else {
-      sent = await channel.send(`**${rec.label}:** ${text}`);
-      noteBotMessage(sent?.id, rec.id, 'convo', {
-        channelId: channel.id, speaker: rec.label, text, guildId, meta
-      });
-      budget.record(channel.id);
-      drain(rec, text);
+      let parts = splitSendParts(text, 3);
+      const room = Math.max(1,
+        config.botBudgetPerMin - budget.used(channel.id));
+      if (parts.length > room) {
+        parts = [...parts.slice(0, room - 1), parts.slice(room - 1).join(' ')];
+      }
+      for (const part of parts) {
+        sent = await channel.send(`**${rec.label}:** ${part}`);
+        noteBotMessage(sent?.id, rec.id, 'convo', {
+          channelId: channel.id, speaker: rec.label, text: part,
+          guildId, meta
+        });
+        budget.record(channel.id);
+        drain(rec, part);
+      }
       lastSpokeAt.set(rec.id, Date.now());
     }
     if (sent && cl && guildId) {
@@ -3165,6 +3371,9 @@ export async function runConvo(channel, recA, recB, turns,
       } catch { text = null; }
       if (!text?.trim()) text = fallback[i]?.text ?? 'real';
       text = shortenForBattery(text, batteryFx(cur));
+      // Banter stays short/human: at most two short parts.
+      text = splitSendParts(text, 2)
+        .map((part) => shortenLightReply(part, 140)).join(' ||| ');
       if (stopRequested.has(channel.id)) break;
       const cl = clients.get(cur.id);
       const own = cl ? await channelFor(cl, channel.id, channel) : channel;
@@ -3172,7 +3381,7 @@ export async function runConvo(channel, recA, recB, turns,
       await sleep(humanDelay(text, channel.id) / speedScale);
       if (stopRequested.has(channel.id)) break;
       await sendAs(cur, text, meta);
-      last = text;
+      last = stripSendDelimiter(text);
       who = cur.label;
       await paceSleep(channel.id, (600 + Math.random() * 900) / speedScale);
     }
@@ -3217,12 +3426,26 @@ export async function sendAsBot(client, rec, channel, text, kind = 'reply',
     }
     let body = String(text ?? '');
     if (!body.trim()) return null;
+    if (opts.maxChars) body = shortenLightReply(body, opts.maxChars);
     // Approved slang, sparse, only on conversational kinds.
     if (!opts.noSlang && sysOn('slangLearning')
       && ['entry', 'debate', 'chime', 'convo', 'proactive', 'game', 'follow-up']
         .includes(kind)
       && !['venting', 'sad', 'serious'].includes(opts.sentiment?.mood)) {
       body = maybeSlangInsert(body, state, Math.random, 0.04);
+    }
+    // Delimiter guarantee: split into separate messages when the
+    // budget has room for them; otherwise merge to plain spaces.
+    // The raw marker never reaches Discord on any path through here.
+    let parts = splitSendParts(body, 3);
+    if (!parts.length) return null;
+    if (!exempt && parts.length > 1) {
+      const room = Math.max(1,
+        config.botBudgetPerMin - budget.used(channel.id));
+      if (parts.length > room) {
+        parts = [...parts.slice(0, room - 1),
+          parts.slice(room - 1).join(' ')];
+      }
     }
     const own = await channelFor(client, channel.id,
       channel.client === client ? channel : null);
@@ -3232,26 +3455,31 @@ export async function sendAsBot(client, rec, channel, text, kind = 'reply',
     }
     await own.sendTyping?.().catch(() => {});
     const moodSpeed = moodEffects(moodEntryFor(rec)).speedScale;
-    await sleep(humanDelay(body, channel.id) / moodSpeed);
-    if (guildId && !exempt && !gateAllows(guildId, channel.id)) {
-      return null;
+    await sleep(humanDelay(parts[0], channel.id) / moodSpeed);
+    let firstSent = null;
+    for (const [i, part] of parts.entries()) {
+      if (i > 0) await paceSleep(channel.id, 500 + Math.random() * 700);
+      if (guildId && !exempt && !gateAllows(guildId, channel.id)) {
+        return firstSent;
+      }
+      const sent = await own.send(part);
+      if (!firstSent) firstSent = sent;
+      budget.record(channel.id);
+      noteBotMessage(sent?.id, rec.id, kind, {
+        channelId: channel.id, speaker: rec.label, text: part,
+        guildId, userId: opts.userId ?? null,
+        meta: opts.meta ?? null,
+        category: opts.category, style: opts.style,
+        archetype: opts.archetype
+      });
+      lastSpokeAt.set(rec.id, Date.now());
+      drain(rec, part);
     }
-    const sent = await own.send(body);
-    budget.record(channel.id);
-    noteBotMessage(sent?.id, rec.id, kind, {
-      channelId: channel.id, speaker: rec.label, text: body,
-      guildId, userId: opts.userId ?? null,
-      meta: opts.meta ?? null,
-      category: opts.category, style: opts.style,
-      archetype: opts.archetype
-    });
-    lastSpokeAt.set(rec.id, Date.now());
-    drain(rec, body);
     if (opts.speak !== false && guildId
       && !['profile', 'announcement', 'welcome', 'repeat', 'forget']
         .includes(kind)) {
       maybeSpeak(client, rec, {
-        guildId, channelId: channel.id, text: body,
+        guildId, channelId: channel.id, text: parts.join(' '),
         sentiment: opts.sentiment ?? null,
         explicitVc: Boolean(opts.explicitVc),
         targetId: opts.targetId ?? opts.userId ?? null,
@@ -3259,7 +3487,7 @@ export async function sendAsBot(client, rec, channel, text, kind = 'reply',
         fastLane: Boolean(opts.fastLane)
       });
     }
-    return sent;
+    return firstSent;
   } catch (e) { log.warn('sendAsBot', e.message); return null; }
 }
 
@@ -3270,6 +3498,7 @@ export async function sendAsBot(client, rec, channel, text, kind = 'reply',
 // budget + cooldowns + claim live here. Only the first handler to
 // claim the message runs the decision, so the rate roll is once.
 async function maybeRepeat(client, rec, msg, plan) {
+  if (plan.lightTouch || greetingRecentlyAnswered(msg.channelId)) return false;
   const c = cfg(msg.channelId);
   if (c.repeatEnabled === false || c.interact === false) return false;
   if (!gateAllows(msg.guildId, msg.channelId)) return false;
@@ -3750,7 +3979,8 @@ async function maybeProactive(client, rec, msg, plan) {
   if (thread.seriousness?.serious && !plan.greet) return false;
 
   // Delayed room-question answer: arm once, answer only if no human did.
-  if (plan.content?.questionToRoom && !pendingRoomQuestions.has(msg.id)) {
+  if (!plan.lightTouch && plan.content?.questionToRoom
+    && !pendingRoomQuestions.has(msg.id)) {
     pendingRoomQuestions.add(msg.id);
     const askedAt = now;
     const channelId = msg.channelId;
@@ -3791,6 +4021,8 @@ async function maybeProactive(client, rec, msg, plan) {
     return true;
   }
 
+  if (greetingRecentlyAnswered(msg.channelId, now)) return false;
+  if (plan.lightTouch && !plan.greet) return false;
   if (!budget.allow(msg.channelId, now)) return false;
   if (!claim(reactCount, `proactive:${msg.id}`, 1)) return false;
 
@@ -3832,8 +4064,13 @@ async function maybeProactive(client, rec, msg, plan) {
   }
   text = styleLine(text, profileOf(entry.rec),
     { catchphrase: false, emoji: false });
-  await sendAsBot(entry.client, entry.rec, msg.channel, text, 'proactive',
+  if (plan.greet) text = shortenLightReply(text);
+  const sentGreet = await sendAsBot(entry.client, entry.rec, msg.channel,
+    text, 'proactive',
     { guildId: msg.guildId, userId: msg.author.id, sentiment: plan.sentiment });
+  if (sentGreet && plan.greet && plan.lightTouch) {
+    noteGreetingAnswered(msg.channelId, entry.id);
+  }
   if (sysOn('advanced')) {
     recordFamiliarity(state, {
       botId: entry.id, guildId: msg.guildId, userId: msg.author.id,
@@ -3867,6 +4104,7 @@ export async function revivalTick(mother) {
     if (guildId && !gateAllows(guildId, channelId)) continue;
     const lastHuman = contextStore.lastHumanAt(channelId);
     if (!lastHuman) continue;
+    if (greetingRecentlyAnswered(channelId, now)) continue;
     const record = revivals.get(channelId);
     const count = record?.day === today ? record.count : 0;
     const channel = mother.channels.cache.get(channelId);
@@ -3979,6 +4217,7 @@ export async function noteVoiceEvent({
   guildId, userId = null, userName, joined, channel
 }) {
   if (!joined || !guildId || !channel) return false;
+  if (greetingRecentlyAnswered(channel.id)) return false;
   if (!gateAllows(guildId, channel.id)) return false;
   const now = Date.now();
   if (now < (vcEventNextAt.get(guildId) ?? 0)) return false;
@@ -4043,4 +4282,5 @@ export function resetChannelMemory() {
   activityInterventions.clear(); entryNextAt.clear();
   followUpNextAt.clear(); announceNextAt.clear(); profileNextAt.clear();
   speakNextAt.clear(); speakChannelNextAt.clear(); speakQueues.clear();
+  greetingAnsweredAt.clear();
 }

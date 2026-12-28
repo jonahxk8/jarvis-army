@@ -6,7 +6,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   analyzeMessage, CATEGORIES, classifyMessage, combinatorialSpace,
-  expandAbbreviations, generateLine, lineBankStats, replyLine, seededRng
+  expandAbbreviations, extractTopic, generateLine, LINE_BANKS, LINE_TOPIC_CORES,
+  lineBankStats, replyLine, seededRng, slangTokenCount
 } from '../src/lines.js';
 import { detectNiche, nicheBanter, nichesFor } from '../src/trends.js';
 import { packLineSpace } from '../src/pack.js';
@@ -33,8 +34,12 @@ test('5000 generated replies: near-zero duplicates', () => {
       topic: i % 5 === 0 ? 'ranked' : null, name: 'friday'
     }));
   }
-  // Raw draws: birthday collisions in a ~1.17M space, still >97% unique.
-  assert.ok(seen.size > 4850, `only ${seen.size}/5000 unique raw`);
+  // Raw draws intentionally collide more now: opener/tail seasoning
+  // is sparse (opener ~10-25%, tail ~5-20%) and short cores are
+  // weighted hard, so most raw lines are the bare core. The honest
+  // reachable space (above) and the no-repeat window (below) are
+  // the uniqueness guarantees that matter in chat.
+  assert.ok(seen.size > 3200, `only ${seen.size}/5000 unique raw`);
   // As actually used (per-bot no-repeat window): near-zero duplicates.
   const windowed = new Set();
   const rng2 = seededRng('sample-windowed');
@@ -181,4 +186,44 @@ test('trends/niches: recognition + topic-aware replies', () => {
       .includes('the big update')) trendHits++;
   }
   assert.ok(trendHits >= 3, `owner trend banter ${trendHits}/30`);
+});
+
+test('greetings/function words are never topics', () => {
+  for (const input of ['Hey zo', 'hi jo', 'yo jarvis', 'wsg', 'thanks zo', 'sorry']) {
+    assert.equal(analyzeMessage(input).topic, null, input);
+    assert.equal(extractTopic(input), null, input);
+  }
+  assert.equal(classifyMessage('Hey zo'), 'greeting');
+  assert.equal(classifyMessage('hi jo'), 'greeting');
+  assert.equal(analyzeMessage('zo').topic, null);
+  assert.equal(analyzeMessage('hey i love ranked').category, 'likeReact');
+  // Greeting replies stay short.
+  for (let i = 0; i < 100; i++) {
+    const reply = replyLine(jarvis, 'hey zo', { rng: seededRng(`g${i}`) });
+    assert.ok(reply.split(/\s+/).length <= 7, reply);
+  }
+});
+
+test('voice density: short, sparse slang, no dead slang or templates', () => {
+  const dead = /\b(rizz|slay|bruh|sheesh|bussin|cheugy|demure|periodt|gyatt|skibidi|yeet|pookie)\b|its giving|no cap|vibe check|holds up|arc returns|\bdiscourse\b/i;
+  for (const cores of Object.values(LINE_BANKS)) {
+    for (const core of cores) assert.ok(!dead.test(core), core);
+  }
+  for (const core of LINE_TOPIC_CORES) assert.ok(!dead.test(core), core);
+  const rng = seededRng('density');
+  let short = 0; let slangy = 0;
+  for (let i = 0; i < 2000; i++) {
+    const line = generateLine(jarvis, { category: CATEGORIES[i % CATEGORIES.length], rng });
+    if (line.split(/\s+/).length <= 6) short++;
+    if (slangTokenCount(line) >= 2) slangy++;
+  }
+  assert.ok(short / 2000 > 0.8, `<=6 words ${short}/2000`);
+  assert.ok(slangy / 2000 < 0.03, `2+ slang tokens ${slangy}/2000`);
+  // Question-backs are rare and never follow a greeting.
+  let backs = 0;
+  for (let i = 0; i < 200; i++) {
+    if (replyLine(jarvis, 'hey zo', { rng: seededRng(`qb${i}`) }).includes('?')
+      && !/u good|what|yeah\?/i.test(replyLine(jarvis, 'hey zo', { rng: seededRng(`qb${i}`) }))) backs++;
+  }
+  assert.equal(backs, 0);
 });

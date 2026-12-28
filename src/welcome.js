@@ -60,10 +60,12 @@ export const WELCOME_SIDE_LINES = Object.freeze([
 
 export const WELCOME_REACTIONS = Object.freeze(['👋', '🔥', '🫡', '💀', '😭', '👀']);
 
-const fill = (line, { name, server, names }) => line
+const clean = (text) => String(text ?? '')
+  .replace(/\|{3,}/g, ' ').replace(/[ \t]{2,}/g, ' ').trim();
+const fill = (line, { name, server, names }) => clean(line
   .replaceAll('{name}', name ?? 'new person')
-  .replaceAll('{server}', server ?? 'the server')
-  .replaceAll('{names}', names ?? name ?? 'new people');
+  .replaceAll('{server}', clean(server) || 'the server')
+  .replaceAll('{names}', names ?? name ?? 'new people'));
 
 // One welcome message for a batch of joiners. 1 = personal,
 // 2-3 = named group, 4+ = named few + "+n more".
@@ -77,7 +79,7 @@ export function welcomeMessage(joiners = [], {
   if (list.length === 1) {
     const bank = welcomeBack ? WELCOME_BACK_LINES : WELCOME_LINES;
     let text = fill(pick(rng, bank), { name: mention(list[0]), server });
-    if (trend && rng() < 0.25) text += ` also thoughts on ${trend}`;
+    if (trend && rng() < 0.25) text = clean(`${text} also thoughts on ${clean(trend)}`);
     return { text, kind: welcomeBack ? 'welcome-back' : 'welcome', named: 1 };
   }
   const named = list.slice(0, 5).map(mention);

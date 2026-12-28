@@ -9,11 +9,16 @@ import { opinionFor, opinionLabel, relationship } from './social.js';
 
 const pick = (rng, arr) => arr[Math.floor(rng() * arr.length) % arr.length];
 const labelOf = (bot) => String(bot?.label ?? bot);
+// User topics/options and generated lines never carry the internal
+// `|||` split marker into a sent message.
+const clean = (text) => String(text ?? '')
+  .replace(/\|{3,}/g, ' ').replace(/[ \t]{2,}/g, ' ').trim();
+const cleanLines = (lines) => lines.map((l) => ({ ...l, text: clean(l.text) }));
 
 // Parse a game trigger from wake text (the part after "jarvis").
 // Returns {game, topic?, options?} or null.
 export function parseGameTrigger(text) {
-  const t = String(text ?? '').trim().replace(/[?!.]+$/, '');
+  const t = clean(text).replace(/[?!.]+$/, '');
   const lower = t.toLowerCase();
   if (/^(would you rather|wyr)\b/.test(lower)) {
     return { game: 'wyr', topic: t.replace(/^would you rather\s*/i, '').trim() || null };
@@ -81,7 +86,7 @@ export function wouldYouRather(cast, { rng = Math.random, topic = null } = {}) {
     label: labelOf(cast[cast.length - 1]),
     text: 'your turn chat'
   });
-  return { options: pair, lines };
+  return { options: pair.map(clean), lines: cleanLines(lines) };
 }
 
 // Debate: 2-3 bots argue sides of a topic using their persistent
@@ -122,7 +127,7 @@ export function debateLines(cast, topic, { rng = Math.random, botSocial = {}, tu
         : core
     });
   }
-  return { lines, sides };
+  return { lines: cleanLines(lines), sides };
 }
 
 // Roast battle: bots roast each other. Meanness scales with vibe
@@ -145,7 +150,7 @@ export function roastBattle(cast, { rng = Math.random, turns = 6, vibe = 'normal
     label: labelOf(cast[cast.length - 1]),
     text: 'chat who won'
   });
-  return lines;
+  return cleanLines(lines);
 }
 
 // Chain story: each bot adds a line; users can add theirs between
@@ -176,7 +181,7 @@ export function storyOpener(cast, { rng = Math.random, topic = null } = {}) {
   const base = topic
     ? `ok so it started with ${topic}`
     : pick(rng, STORY_OPENERS).replace('{name}', labelOf(cast[1] ?? bot));
-  return { label: labelOf(bot), text: `${base}. next` };
+  return { label: labelOf(bot), text: clean(`${base}. next`) };
 }
 
 export function nextStoryLine(bot, { rng = Math.random, cast = [], prevText = '' } = {}) {
@@ -185,7 +190,7 @@ export function nextStoryLine(bot, { rng = Math.random, cast = [], prevText = ''
   const beat = pick(rng, STORY_BEATS).replace('{name}', name);
   const flavour = rng() < 0.4
     ? ` ${generateLine(bot, { category: 'reactShock', rng })}` : '';
-  return `${beat}${flavour}. next`;
+  return clean(`${beat}${flavour}. next`);
 }
 
 // Rate a thing: bots score it from their persistent opinion.
@@ -198,7 +203,7 @@ export function rateThing(cast, thing, { rng = Math.random, botSocial = {} } = {
       category: score >= 0.2 ? 'hype' : score <= -0.2 ? 'disagree' : 'opinion',
       rng, topic: subject, topicChance: 0.5
     });
-    return { label: labelOf(bot), text: `${subject}: ${rating}/10. ${reason}`, rating };
+    return { label: labelOf(bot), text: clean(`${subject}: ${rating}/10. ${reason}`), rating };
   });
 }
 
@@ -217,7 +222,10 @@ export function pollLines(cast, options, { rng = Math.random } = {}) {
       choice
     };
   });
-  return { opener, votes };
+  return {
+    opener: { ...opener, text: clean(opener.text) },
+    votes: cleanLines(votes)
+  };
 }
 
 // Deterministic game seed helper for tests/replays.

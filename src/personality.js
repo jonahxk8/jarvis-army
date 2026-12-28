@@ -48,7 +48,7 @@ export const ARCHETYPES = Object.freeze([
     slang: 0.85, profanity: 0.35, mean: 0.35, energy: 0.95, emoji: 0.08, opinion: 0.7,
     typing: 'caps-when-hyped', length: 'short', humor: 'chaotic',
     role: 'hype', address: 'chat', niches: ['streaming', 'gaming'],
-    catchphrases: ['WAIT', 'nah thats actually crazy', 'clip it'],
+    catchphrases: ['WAIT', 'nah thats crazy', 'clip it'],
     topics: ['clips', 'the vc', 'who is awake', 'whatever just happened']
   },
   {
@@ -64,8 +64,8 @@ export const ARCHETYPES = Object.freeze([
     slang: 0.65, profanity: 0.45, mean: 0.85, energy: 0.65, emoji: 0.04, opinion: 0.9,
     typing: 'lowercase-no-periods', length: 'short', humor: 'sarcastic',
     role: 'instigator', address: 'bestie', niches: ['fashion', 'streaming'],
-    catchphrases: ['be so fr', 'thats embarrassing for you', 'oh. ok'],
-    topics: ['fits', 'who said what', 'screenshots', 'the group chat lore']
+    catchphrases: ['be serious', 'thats embarrassing for you', 'oh. ok'],
+    topics: ['fits', 'who said what', 'screenshots', 'the group chat']
   },
   {
     id: 'gym-bro', label: 'gym bro', blurb: 'everything is a workout metaphor, protein first',
@@ -80,7 +80,7 @@ export const ARCHETYPES = Object.freeze([
     slang: 0.5, profanity: 0.15, mean: 0.25, energy: 0.6, emoji: 0.03, opinion: 0.85,
     typing: 'rambler', length: 'long', humor: 'observational',
     role: 'reactor', address: '', niches: ['anime', 'gaming'],
-    catchphrases: ['that arc tho', 'the manga did it better', 'power scaling says otherwise'],
+    catchphrases: ['the manga did it better', 'power scaling says otherwise', 'that episode tho'],
     topics: ['new episodes', 'best arc ever', 'sub vs dub', 'openings']
   },
   {
@@ -96,7 +96,7 @@ export const ARCHETYPES = Object.freeze([
     slang: 0.7, profanity: 0.55, mean: 0.8, energy: 0.85, emoji: 0.04, opinion: 0.8,
     typing: 'lowercase-no-periods', length: 'short', humor: 'roast',
     role: 'instigator', address: 'twin', niches: ['gaming', 'sports'],
-    catchphrases: ['say it with your chest', 'chat he said what', 'defend that take'],
+    catchphrases: ['say it with your chest', 'chat he said what', 'explain that take'],
     topics: ['hot takes', 'who is washed', 'ranked', 'receipts']
   },
   {
@@ -317,7 +317,7 @@ export function personalityFor(bot) {
     catchphrases: stored.catchphrases ?? [...archetype.catchphrases],
     topics: stored.topics ?? [...archetype.topics],
     // legacy profileFor fields other modules may still read
-    tailChance: round3(0.1 + traits.slang * 0.55),
+    tailChance: round3(0.05 + traits.slang * 0.15),
     roast: traits.mean,
     hype: traits.energy,
     stored
@@ -463,7 +463,7 @@ export function personalityPrompt(profileOrBot) {
     p.niches?.length ? `You actually care about: ${p.niches.join(', ')}. Bring it up when it fits, dont force it.` : null,
     p.topics?.length ? `Topics you bring up yourself: ${p.topics.join(', ')}.` : null,
     p.catchphrases?.length ? `Catchphrases you drop rarely (most messages have none): ${p.catchphrases.map((c) => `"${c}"`).join(', ')}.` : null,
-    'Anti-corny rules, hard: nothing dorky, nothing a brand account or school assembly would say. No motivational posters, no "sending strength", no assistant voice, no perfect-grammar paragraphs, no slang salad (slang is sparse, most messages have none), no emoji spam, no XD/uwu/rawr, no forced meme-speak, no brainrot or outdated slang used sincerely, no over-explained jokes, no cringe roleplay. Dry, short, understated, specific, a little mean when it fits, like someone in a group chat who does not care. If someone is sad, be real and short ("damn. you good?"), not a greeting card.'
+    'Anti-corny rules, hard: nothing dorky, nothing a brand account or school assembly would say. No motivational posters, no "sending strength", no assistant voice, no perfect-grammar paragraphs, no slang salad (at most one slang token, most messages have none), no emoji spam, no XD/uwu/rawr, no forced meme-speak, no brainrot or outdated slang used sincerely (never rizz, mid, slay, bet, no cap, based, bruh, vibe check, sheesh, bussin, demure, its giving, periodt, gyatt, skibidi), no over-explained jokes, no cringe roleplay. Default 1-6 words, lowercase, no end period. A greeting is just a greeting, never a topic. Reaction scale is backwards: small funny thing can collapse (one skull emoji at most), actual disaster gets flat and brief. Sincerity is plain and short. Trying hard is embarrassing. Dry, understated, specific, a little mean when it fits, like someone in a group chat who does not care. If someone is sad, be real and short ("damn. you good?"), not a greeting card.'
   ];
   return lines.filter(Boolean).join('\n');
 }
@@ -475,7 +475,7 @@ export const PROFANITY_RE =
 export const containsProfanity = (line) => PROFANITY_RE.test(String(line ?? ''));
 
 const SUPPORT_CATS = new Set(['reactSad', 'venting', 'encouragement', 'apologyReply']);
-const HYPE_CATS = new Set(['hype', 'bragging', 'reactShock', 'reactLaugh', 'capsReact', 'greeting']);
+const HYPE_CATS = new Set(['hype', 'bragging', 'reactShock', 'reactLaugh', 'capsReact']);
 // Words that are lowercase even at the start of a sentence; any other
 // Capitalized word is treated as a name and keeps its capital.
 const SENTENCE_STARTERS = new Set(('the a an and but or so well honestly actually wait nah yo aye ok okay '
@@ -510,7 +510,7 @@ function lowercasePlain(text, { firstChunk }) {
 }
 
 const EMOJI_RE = /[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}\u{FE0F}]/gu;
-const RAMBLE_TAILS = ['idk', 'or whatever', 'you know what i mean', 'anyway', 'just saying', 'but yeah'];
+const RAMBLE_TAILS = ['idk', 'or whatever', 'anyway', 'but yeah'];
 const FILLER_END = new Set(['fr', 'ngl', 'bro', 'chat', 'twin', 'gang', 'deadass', 'lowkey', 'honestly', 'though', 'rn', 'lol', 'and', 'but', 'or', 'the', 'a', 'an', 'to', 'of', 'for', 'with', 'at', 'all', 'so', 'just', 'really']);
 
 // Apply a bot's typing style to a finished line. Never mangles
@@ -574,11 +574,14 @@ export function styleLine(line, profileOrBot, { rng = Math.random, category = nu
   }
 
   // Caps bursts: hyped categories / exclaimed lines, scaled by energy.
-  const capsChance = HYPE_CATS.has(category) || out.includes('!')
-    ? 0.35 + p.energy * 0.55 : p.energy * 0.3;
+  const noCaps = support || ['greeting', 'howAreYou', 'smalltalk',
+    'welcomeBack', 'newPerson', 'questionBack'].includes(category);
+  const capsChance = noCaps ? 0
+    : HYPE_CATS.has(category) || out.includes('!')
+      ? 0.15 + p.energy * 0.35 : p.energy > 0.8 ? 0.18 : p.energy * 0.05;
   if (p.typing === 'caps-when-hyped' && !support && rng() < capsChance) {
     let shouted = 0;
-    const shoutLimit = 1 + Math.floor(rng() * 3);
+    const shoutLimit = 1 + Math.floor(rng() * 2);
     out = mapPlain(out, (t) => t.replace(/[A-Za-z][A-Za-z']*/g, (word) => {
       if (shouted >= shoutLimit || /^[A-Z][a-z]+$/.test(word)) return word; // names keep case
       if (word.length < 3) return word;
@@ -596,7 +599,7 @@ export function styleLine(line, profileOrBot, { rng = Math.random, category = nu
 
   // Rambler filler, occasionally, never on support lines/questions.
   if ((p.typing === 'rambler' || p.length === 'long') && !support
-    && !out.endsWith('?') && out.length < 80 && rng() < 0.3
+    && !out.endsWith('?') && out.length < 80 && rng() < 0.12
     && !/\b(fr|ngl|smh|lol|bruh|though|rn|idk|deadass)$/.test(out)) {
     const tail = RAMBLE_TAILS[Math.floor(rng() * RAMBLE_TAILS.length) % RAMBLE_TAILS.length];
     if (!out.toLowerCase().endsWith(tail)) out += `, ${tail}`;
@@ -605,7 +608,7 @@ export function styleLine(line, profileOrBot, { rng = Math.random, category = nu
   // Catchphrase: rare, standalone tail, never support/sad, never
   // stacked onto an already-long line.
   if (catchphrase && !support && p.catchphrases?.length
-    && out.length < 70 && !out.endsWith('?') && rng() < 0.05) {
+    && out.length < 70 && !out.endsWith('?') && rng() < 0.03) {
     const phrase = p.catchphrases[Math.floor(rng() * p.catchphrases.length) % p.catchphrases.length];
     if (phrase && !out.toLowerCase().includes(phrase.toLowerCase())) {
       out = p.typing === 'proper-ish' ? `${out.replace(/\.+$/, '')}. ${phrase}.` : `${out}. ${phrase}`;
@@ -619,7 +622,7 @@ export function styleLine(line, profileOrBot, { rng = Math.random, category = nu
     out = out.replace(EMOJI_RE, '').replace(/\s+/g, ' ').trim();
   } else if (emoji && !support && HYPE_CATS.has(category)
     && !EMOJI_RE.test(out) && rng() < p.emoji) {
-    out += category === 'reactLaugh' ? ' 💀' : category === 'hype' || category === 'bragging' ? ' 🔥' : ' 😭';
+    out += category === 'reactLaugh' || category === 'hype' ? ' 💀' : ' 😭';
   }
   EMOJI_RE.lastIndex = 0;
   return out.replace(/\s+/g, ' ').trim() || 'real';

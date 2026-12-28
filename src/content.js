@@ -19,6 +19,8 @@ const cleanName = (name) => String(name ?? 'chat').replace(/[<@#>\n]/g, '').trim
 // Phrases that instantly date a bot. Lines in this module (and the
 // sample the tests sweep) must never contain these.
 export const CORNY_BANNED = Object.freeze([
+  'rizz', 'vibe check', 'no cap', 'its giving', 'periodt', 'bussin',
+  'sheesh', 'slay', 'cheugy', 'demure', 'bruh', 'pookie', 'hits different',
   'fellow kids', 'how do you do', 'epic win', 'epic fail', 'poggers',
   'dab on', 'yeet', 'on fleek', 'bae', 'totes', 'amazeballs',
   'keep calm and', 'yolo', 'swag', 'do a barrel roll', 'over 9000',
@@ -45,7 +47,8 @@ export const CORNY_PATTERNS = Object.freeze([
   /\b(great job|good job|well done|congrats|congratulations|you did it|you got this|believe in yourself|never give up|dream big|stay positive|good luck everyone)\b/i,
   /\b(get ready|are you ready|join us|dont miss|don't miss|mark your calendars|save the date|lets go+|let's go+|woohoo|hooray|yay)\b/i,
   /\b(skibidi|gyatt|rizz|sigma|mewing|fanum|aura|main character|touch grass|no cap|on god|deadass|sheesh|bussin|slay|periodt|its giving|very demure|brainrot)\b/i,
-  /\b(fellow kids|how do you do|poggers|yeet|dab on|on fleek|amazeballs|yolo|swag)\b/i
+  /\b(fellow kids|how do you do|poggers|yeet|dab on|on fleek|amazeballs|yolo|swag)\b/i,
+  /\b(bruh|vibe check|cheugy|pookie|hits different)\b|\b(its|is) mid\b|\bmid (at best|verse|take)\b/i
 ]);
 
 export const isCorny = (line) => {
@@ -125,7 +128,7 @@ const EXTRA_TAKES = {
   ],
   music: [
     ['calling-out', 'shuffle is not a personality, make a playlist like an adult'],
-    ['defending', 'the aux belongs to whoever has not crashed the vibe yet'],
+    ['defending', 'the aux belongs to whoever has not ruined it yet'],
     ['calling-out', 'if the hook needs a feature to work, the song does not work']
   ],
   sports: [
@@ -169,7 +172,7 @@ const EXTRA_TAKES = {
     ['calling-out', '8am classes are a social experiment and we are the rats']
   ],
   food: [
-    ['defending', 'breakfast food at midnight hits different and science agrees'],
+    ['defending', 'breakfast food at midnight is just better'],
     ['calling-out', 'if u need sauce to save it, the dish already lost'],
     ['defending', 'leftovers day two is a different, better meal']
   ]
@@ -237,7 +240,7 @@ const SEASONAL_LINES = {
     'new year, same chat, lower expectations',
     'resolutions check, who already folded',
     'resolutions again. who already quit',
-    'countdown energy, who is staying up'
+    'who is staying up for the countdown'
   ],
   valentines: [
     'valentines in this server is just watching other people win',
@@ -263,12 +266,12 @@ const SEASONAL_LINES = {
   ],
   christmas: [
     'christmas in chat, who is on the nice list, be honest',
-    'gift tier list, socks are getting ratioed',
+    'gift tier list, socks are last place',
     'holiday vc when, bring snacks and bad takes',
     'secret santa would end friendships in here'
   ],
   'back-to-school': [
-    'back to school arc, sleep schedules are cooked',
+    'back to school, sleep schedules are cooked',
     'first day fit check, no pressure',
     'syllabus week is a lie, it gets real fast',
     'who already has homework. rough'
@@ -279,18 +282,18 @@ const SEASONAL_LINES = {
     'allergy season is beating half this server'
   ],
   summer: [
-    'summer arc, sleep schedule does not exist',
+    'summer, sleep schedule does not exist',
     'its too hot to be arguing in chat, and yet',
     'summer plans or are we all just in vc',
     'ice cream tier list, summer rules'
   ],
   fall: [
-    'fall arc, hoodies back in rotation',
-    'it gets dark at 5pm and chat gets unhinged',
+    'fall, hoodies back in rotation',
+    'it gets dark at 5pm now',
     'pumpkin everything season, thoughts'
   ],
   winter: [
-    'winter arc, blanket and vc, thats the whole plan',
+    'winter, blanket and vc, thats the whole plan',
     'its cold enough that chat is my fireplace',
     'hot drink tier list, go'
   ]
@@ -321,11 +324,11 @@ const GENERIC_PROMPTS = [
 ];
 
 const TREND_PROMPTS = [
-  (t) => `chat, ${t}, thoughts, and make them good`,
-  (t) => `we gotta talk about ${t}, who started this`,
-  (t) => `rate ${t} out of ten, go`,
-  (t) => `${t} is everywhere rn, is it actually good or just loud`,
-  (t) => `who put yall on ${t}, own up`
+  (t) => `${t}?? thoughts`,
+  (t) => `ok ${t}, who started this`,
+  (t) => `rate ${t} out of ten`,
+  (t) => `${t} is everywhere rn, actually good or just loud`,
+  (t) => `who put yall on ${t}`
 ];
 
 // discussionPrompt({trends, niche, season, date, rng}) -> string
@@ -391,13 +394,13 @@ export function vcFarewell(name, personality = null, rng = Math.random) {
 }
 
 const VC_SILENCE = [
-  'its quiet in here, someone say something unhinged',
-  'chat we are just breathing at each other, whats the move',
+  'its quiet in here, someone say something',
+  'we are just breathing at each other, whats up',
   'silence check, who is actually awake',
-  'ok new rule, someone drops a hot take or i pick a topic',
+  'someone drop a take or i pick a topic',
   'i can hear everyone thinking, say it out loud',
-  'vc is giving library, fix it',
-  'someone start a story, i need lore',
+  'vc is quiet, fix it',
+  'someone start a story',
   'who had the weirdest day, go first'
 ];
 export const vcSilencePrompt = (rng = Math.random) => pick(rng, VC_SILENCE);
@@ -445,11 +448,11 @@ export function voiceGameLines(kind, cast = [], rng = Math.random) {
       ];
     }
     case 'roast': {
-      if (!names.length) return ['roast round, someone volunteer as tribute'];
+      if (!names.length) return ['roast round, someone volunteer'];
       return [
         'roast round. keep it funny, not personal.',
         ...names.slice(0, 4).map((n) => pick(rng, ROAST_LINES)(n)),
-        'next victim. volunteer'
+        'next. volunteer'
       ];
     }
     case 'wyr':
@@ -677,7 +680,7 @@ export function pickIntervention({
     }
     case 'topic':
       text = topic
-        ? `${cleanDetail(topic, 60)}. thoughts, real ones`
+        ? `${cleanDetail(topic, 60)}?? thoughts`
         : discussionPrompt({ trends, niche, date, rng });
       break;
     case 'hot-take': {

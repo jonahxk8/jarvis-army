@@ -79,6 +79,8 @@ const STOPWORDS = new Set((
   'what why how who whom which where there here all any some one two get ' +
   'got going go gonna wanna think know say said says thing things stuff ' +
   'bro dude man guys chat literally actually basically honestly tbh imo ' +
+  'hey hello hiya sup wsp wsg morning afternoon evening everyone ' +
+  'everybody anybody someone lol lmao haha thanks thank bye goodbye ' +
   'dont cant wont isnt arent wasnt didnt doesnt havent im youre hes shes ' +
   'thats whats lets u ur r uhh umm hmm well right now today'
 ).split(/\s+/));
@@ -139,7 +141,7 @@ export function detectStance(text) {
 }
 
 const snippet = (text, maxWords = 7) => {
-  const words = String(text ?? '').trim().toLowerCase()
+  const words = String(text ?? '').replace(/\|{3,}/g, ' ').trim().toLowerCase()
     .replace(/["“”]/g, '').replace(/\s+/g, ' ').split(' ').filter(Boolean);
   const cut = words.slice(0, maxWords).join(' ').replace(/[.!?,;:]+$/, '');
   return cut || null;
@@ -294,6 +296,8 @@ export function analyzeThread(messages, { now = Date.now() } = {}) {
       ? { authorId: lastHuman.authorId, name: lastHuman.name, text: lastHuman.text, at: lastHuman.at }
       : null,
     energy: Math.round(energy * 100) / 100,
+    greetingExchange: Boolean(lastHuman
+      && isGreetingOrSmalltalk(lastHuman.text)),
     messages: msgs
   };
 }
@@ -311,6 +315,83 @@ export function threadShare(messages, { recent = 20 } = {}) {
   };
 }
 export const threadShareOk = (messages, opts) => threadShare(messages, opts).ok;
+
+// Greetings / name-calls / one-word / smalltalk: an unaddressed bot
+// never joins these, and never joins right after another bot
+// answered one. Humans do not all answer a greeting.
+const LIGHT_TOKENS = new Set((
+  'hi hey hello yo sup hiya heyy hii yoo gm gn morning afternoon ' +
+  'evening night good whats what up wsp wsg how are you u doing ' +
+  'hru wyd there everyone everybody anybody anyone someone chat ' +
+  'guys all lol lmao lmfao haha hahaha dead fr real ok okay k kk ' +
+  'yeah yea yep yup nah nope no yes thanks thank ty thx np bye ' +
+  'goodbye see ya later same true facts mood valid crazy wild damn ' +
+  'bruh bro dude man pls please sorry mb my bad wait hold on ' +
+  'actually btw tho though just like honestly tbh idk idc ikr ong ' +
+  'smh wow oh oof rip gg wp nice cool awesome great fine alright bet ' +
+  'this that it its is are was were be been the a an and or but if ' +
+  'then so as at by for with about into to from in on of i me my ' +
+  'we our they them their he she him her his can could do does ' +
+  'did have has had will would should when where why who which '
+).split(/\s+/));
+const GREETING_TOKENS = new Set([
+  'hi', 'hey', 'hello', 'yo', 'sup', 'hiya', 'heyy', 'hii', 'yoo',
+  'gm', 'gn', 'morning', 'afternoon', 'evening', 'wsp', 'wsg'
+]);
+
+export function isGreetingOrSmalltalk(text) {
+  const toks = tokens(text);
+  if (!toks.length) return true;
+  if (toks.length === 1) return true;
+  if (toks.length <= 6 && toks.every((t) => LIGHT_TOKENS.has(t))) return true;
+  // Name + greeting ("hey zo", "hi jo"): greeting plus at most one
+  // non-light word (the name) in a short message.
+  if (GREETING_TOKENS.has(toks[0]) && toks.length <= 3
+    && toks.slice(1).filter((t) => !LIGHT_TOKENS.has(t)).length <= 1) {
+    return true;
+  }
+  return false;
+}
+
+// A real topic/debate to join: an active debate, a validated topic,
+// an unanswered question with content keywords, or a latest human
+// message carrying >=2 content keywords. Function words and
+// greeting fragments are not a topic.
+export function hasRealTopic(thread) {
+  if (!thread) return false;
+  if (thread.debate?.active) return true;
+  const topic = String(thread.topic ?? '').replace(/\|{3,}/g, ' ').trim();
+  if (topic && extractKeywords(topic, 3).length >= 1
+    && !isGreetingOrSmalltalk(topic)) return true;
+  if (asArray(thread.unansweredQuestions)
+    .some((q) => extractKeywords(q?.text ?? q, 3).length >= 1
+      && !isGreetingOrSmalltalk(q?.text ?? q))) return true;
+  const last = thread.lastHuman?.text
+    ?? asArray(thread.messages).filter((m) => !m.bot).at(-1)?.text ?? '';
+  return extractKeywords(last, 4).length >= 2
+    && !isGreetingOrSmalltalk(last);
+}
+
+function greetingExchange(thread, now) {
+  const msgs = asArray(thread?.messages);
+  const lastHuman = [...msgs].reverse().find((m) => !m.bot)
+    ?? (thread?.lastHuman ? { text: thread.lastHuman.text, at: thread.lastHuman.at } : null);
+  if (lastHuman && isGreetingOrSmalltalk(lastHuman.text)) return 'greeting-exchange';
+  // A bot just answered a greeting: back off for a bit instead of
+  // piling a second unaddressed bot onto the exchange.
+  for (let i = msgs.length - 1; i >= 0; i--) {
+    const m = msgs[i];
+    if (!m.bot) continue;
+    if (now - (m.at ?? now) > 90_000) break;
+    const before = [...msgs.slice(0, i)].reverse().find((x) => !x.bot);
+    if (isGreetingOrSmalltalk(m.text)
+      || (before && isGreetingOrSmalltalk(before.text))) {
+      return 'greeting-just-answered';
+    }
+    break;
+  }
+  return null;
+}
 
 // --- 2. entry decision --------------------------------------------------
 
@@ -411,6 +492,9 @@ export function entryDecision(thread, bot, ctx = {}) {
     if (flow > FAST_FLOW_PER_MIN && (thread.humanCount ?? 0) >= FAST_FLOW_MIN_HUMANS) {
       return no('humans-flowing');
     }
+    const greeting = greetingExchange(thread, now);
+    if (greeting) return no(greeting);
+    if (!hasRealTopic(thread)) return no('no-real-topic');
   }
 
   const style = serious && named ? 'mediator' : styleFor(personality, thread, ctx);
@@ -468,7 +552,7 @@ const ENTRY_LINES = Object.freeze({
   ],
   'call-out': [
     '{name} saying "{point}" with full confidence is something',
-    'defend that {topic} take then {name}. quickly',
+    '{name} explain the {topic} take. quickly',
     '"{point}" — {name} really typed that and hit send',
     '{name} has been wrong about {topic} for six messages now, respect the commitment'
   ],
@@ -507,9 +591,13 @@ function lastHumanPoint(thread) {
 // should stay silent rather than send a generic line.
 export function entryLine({ style, topic, thread, bot, rng = Math.random } = {}) {
   const point = lastHumanPoint(thread);
-  const topicText = String(topic ?? thread?.topic ?? '').trim().toLowerCase() ||
+  if (point && isGreetingOrSmalltalk(point.text)
+    && !thread?.debate?.active) return null;
+  const topicText = String(topic ?? thread?.topic ?? '')
+    .replace(/\|{3,}/g, ' ').trim().toLowerCase() ||
     extractKeywords(point?.text ?? '', 2).join(' ') || null;
   if (!topicText && !point) return null;
+  if (topicText && isGreetingOrSmalltalk(topicText)) return null;
   const serious = thread?.seriousness?.serious;
   const bank = serious ? SUPPORT_LINES
     : ENTRY_LINES[style] ?? ENTRY_LINES['related-take'];
@@ -517,7 +605,8 @@ export function entryLine({ style, topic, thread, bot, rng = Math.random } = {})
   const line = pick(rng, bank)
     .replaceAll('{topic}', topicText ?? 'this')
     .replaceAll('{name}', name)
-    .replaceAll('{point}', point?.point ?? topicText ?? 'that');
+    .replaceAll('{point}', point?.point ?? topicText ?? 'that')
+    .replace(/\|{3,}/g, ' ');
   return isCorny(line) ? null : line;
 }
 
@@ -633,6 +722,9 @@ export function recordPoint(state, {
   const pid = String(participantId ?? '');
   const clean = String(text ?? '').trim().slice(0, 180);
   if (!pid || !clean) return { recorded: false, reason: 'empty', duplicate: false };
+  if (isGreetingOrSmalltalk(clean)) {
+    return { recorded: false, reason: 'greeting', duplicate: false };
+  }
   const keywords = extractKeywords(clean, 8);
   if (!keywords.length) return { recorded: false, reason: 'no-substance', duplicate: false };
 
@@ -718,7 +810,8 @@ export function rebuttalLine({ debate, bot, opponentPoint, rng = Math.random } =
     if (used.length > 40) used.splice(0, used.length - 40);
   }
   const line = template.replaceAll('{point}', point)
-    .replaceAll('{kw}', kw).replaceAll('{name}', name);
+    .replaceAll('{kw}', kw).replaceAll('{name}', name)
+    .replace(/\|{3,}/g, ' ');
   return isCorny(line) ? null : line;
 }
 
@@ -739,12 +832,13 @@ export function concedeLine({
   const sweeping = /\b(always|never|everyone|nobody|everybody|all of)\b/i.test(opp.text);
   if (rng() >= (sweeping ? chance * 0.25 : chance)) return null;
   const kw = extractKeywords(opp.text, 3).join(' ') || snippet(opp.text, 4);
-  const line = pick(rng, CONCESSIONS).replaceAll('{kw}', kw);
+  const line = pick(rng, CONCESSIONS).replaceAll('{kw}', kw)
+    .replace(/\|{3,}/g, ' ');
   return isCorny(line) ? null : line;
 }
 
 const CHALLENGES = Object.freeze([
-  '"{point}" — defend that. actually defend it',
+  '"{point}" — explain that. actually explain it',
   'bold take. wrong, but bold. explain the {kw} part',
   '{name} u cannot just say "{point}" and walk away',
   'that {kw} take needs receipts or it is just noise'
@@ -759,7 +853,8 @@ export function challengeLine(bot, humanTake, { rng = Math.random } = {}) {
   const kw = extractKeywords(text, 3).join(' ') || point;
   const name = cleanName(typeof humanTake === 'object' ? humanTake.name : null) ?? 'u';
   const line = pick(rng, CHALLENGES).replaceAll('{point}', point)
-    .replaceAll('{kw}', kw).replaceAll('{name}', name);
+    .replaceAll('{kw}', kw).replaceAll('{name}', name)
+    .replace(/\|{3,}/g, ' ');
   return isCorny(line) ? null : line;
 }
 
@@ -780,6 +875,7 @@ export function escalateDecision(debateOrState, opts = {}) {
   const { thread, now = Date.now() } = opts;
   const no = (reason) => ({ escalate: false, reason, side: null });
   if (!debate) return no('no-debate');
+  if (thread && greetingExchange(thread, now)) return no('greeting-exchange');
   if ((debate.heat ?? 0) < 0.65) return no('not-hot-enough');
   if ((debate.turns ?? 0) < 3) return no('too-early');
   if (Object.keys(debate.botSides ?? {}).length >= 3) return no('enough-bots');
@@ -830,7 +926,7 @@ export function dropItDecision(debateOrState, opts = {}) {
     state.stats.dropped++;
   }
   const line = pick(rng, EXIT_LINES)
-    .replaceAll('{topic}', debate.topic ?? 'this');
+    .replaceAll('{topic}', String(debate.topic ?? 'this').replace(/\|{3,}/g, ' '));
   return { drop: true, reason, line: isCorny(line) ? null : line };
 }
 
@@ -899,7 +995,7 @@ export function trackUnanswered(state, {
   ensureConverseState(state);
   const id = String(channelId ?? '');
   const text = String(question?.text ?? question ?? '').trim();
-  if (!id || !text) return null;
+  if (!id || !text || isGreetingOrSmalltalk(text)) return null;
   const list = state.followUps[id] ??= [];
   const key = extractKeywords(text, 6).join(' ');
   if (list.some((f) => f.key === key && !f.remindedAt)) return null;
@@ -951,7 +1047,7 @@ export function followUpDue(state, channelId, now = Date.now(), {
   state.stats.followUpsSent++;
   const topic = due.topic || snippet(due.text, 4) || 'that';
   const line = pick(rng, FOLLOW_UP_LINES)
-    .replaceAll('{topic}', topic)
+    .replaceAll('{topic}', String(topic).replace(/\|{3,}/g, ' '))
     .replaceAll('{name}', cleanName(due.name) ?? 'someone');
   return { followUp: due, line: isCorny(line) ? null : line };
 }

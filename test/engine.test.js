@@ -210,9 +210,9 @@ test('rankCandidates puts relevant over generic, with breakdown', () => {
   const candidates = [
     { text: 'real', style: 'reaction', category: 'statement', source: 'retrieval', parts: ['real'] },
     {
-      text: 'pineapple pizza is mid at best, defend that take?',
+      text: 'pineapple pizza is not it, you sure?',
       style: 'take', category: 'opinion', source: 'template',
-      parts: ['pineapple pizza is mid at best, defend that take?']
+      parts: ['pineapple pizza is not it, you sure?']
     }
   ];
   const ranked = rankCandidates(candidates, {
@@ -229,9 +229,9 @@ test('rankCandidates puts relevant over generic, with breakdown', () => {
 test('rankCandidates penalizes repeats and is deterministic with rng', () => {
   const candidates = [
     {
-      text: 'pineapple pizza is mid at best', style: 'take',
+      text: 'pineapple pizza is not it', style: 'take',
       category: 'opinion', source: 'template',
-      parts: ['pineapple pizza is mid at best']
+      parts: ['pineapple pizza is not it']
     },
     {
       text: 'who put you on pineapple pizza?', style: 'question',
@@ -241,7 +241,7 @@ test('rankCandidates penalizes repeats and is deterministic with rng', () => {
   ];
   const ctx = {
     bot: bot('chill'), text: 'what do you think about pineapple pizza',
-    recentLines: ['pineapple pizza is mid at best']
+    recentLines: ['pineapple pizza is not it']
   };
   const ranked = rankCandidates(candidates, ctx);
   assert.match(ranked[0].text, /who put you on/);

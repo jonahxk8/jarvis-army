@@ -1054,6 +1054,17 @@ const firstAttachment = (msg) =>
 export async function route(msg) {
   const parsed = parseCommand(msg.content, config.prefix);
   if (!parsed) return;
+  // Delimiter guarantee: `|||` is an internal split marker and
+  // must never reach Discord, even when a reply echoes user text
+  // (status pin, rename, trend, say). Wrap reply once, centrally.
+  if (typeof msg.reply === 'function' && !msg.__delimiterSafe) {
+    const originalReply = msg.reply.bind(msg);
+    msg.reply = (payload) => originalReply(
+      typeof payload === 'string'
+        ? payload.replace(/\s*\|\|\|\s*/g, ' ').trim() || 'ok'
+        : payload);
+    msg.__delimiterSafe = true;
+  }
   const { name: cmd, arg, rest } = parsed;
   const bots = [...live.values()];
   ensureV3State(state);

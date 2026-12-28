@@ -10,6 +10,31 @@ import { scaleDelay } from './speed.js';
 
 const clamp01 = (n) => Math.min(1, Math.max(0, n));
 
+// The ||| split delimiter is internal transport only: always split
+// it into parts, never let it reach a sent message. Extra segments
+// fold into the last part instead of being dropped or leaked.
+export const splitDelimiterParts = (text, cap = Infinity) => {
+  const segments = String(text ?? '').split('|||')
+    .map((part) => part.trim()).filter(Boolean);
+  if (segments.length <= cap) return segments;
+  return [...segments.slice(0, cap - 1),
+    segments.slice(cap - 1).join(' ')];
+};
+export const stripDelimiter = (text) =>
+  splitDelimiterParts(text).join(' ');
+
+// Social/function words are never a channel topic ("hey" is not
+// what the room is talking about).
+const FUNCTION_TOPICS = new Set(('hey hi hello yo sup wsg wassup '
+  + 'thanks thank thx bye goodbye morning afternoon evening night '
+  + 'wyd hru whats up good ok okay yeah nah lol').split(' '));
+const realTopic = (topic) => {
+  if (!topic) return null;
+  const words = String(topic).toLowerCase().split(/\s+/).filter(Boolean);
+  return words.length && words.every((w) => FUNCTION_TOPICS.has(w))
+    ? null : topic;
+};
+
 // --- Sentiment / mood read -------------------------------------------
 // Coarse on purpose: it only steers tone. Venting and serious must
 // never get roasted; hype gets matched; jokes get laughed with.
@@ -80,7 +105,7 @@ export function createContextStore({ maxChannels = 100, maxMessages = 30 } = {})
     topics(channelId, now = Date.now()) {
       const scores = new Map();
       for (const m of channels.get(channelId) ?? []) {
-        const topic = extractTopic(m.text);
+        const topic = realTopic(extractTopic(m.text));
         if (!topic) continue;
         const ageMin = Math.max(0, (now - m.at) / 60_000);
         const weight = 1 / (1 + ageMin / 8);
@@ -97,7 +122,7 @@ export function createContextStore({ maxChannels = 100, maxMessages = 30 } = {})
     // Compact summary for LLM prompts / callbacks.
     summary(channelId, limit = 8) {
       return this.recent(channelId, limit)
-        .map((m) => `${m.speaker}: ${m.text}`)
+        .map((m) => `${m.speaker}: ${stripDelimiter(m.text)}`)
         .join('\n');
     },
     lastHumanAt(channelId) {
@@ -124,7 +149,7 @@ export function resolveReference(text, context = []) {
   if (!/\b(him|her|them|that|it|those|that guy|that girl|that thing)\b/.test(t)) return null;
   for (let i = context.length - 1; i >= 0; i--) {
     if (context[i].bot) continue; // resolve to what people said, not bot filler
-    const topic = extractTopic(context[i].text);
+    const topic = realTopic(extractTopic(context[i].text));
     if (topic) return { topic };
   }
   const other = [...context].reverse().find((m) => !m.bot);
@@ -171,13 +196,15 @@ export const typingDelay = (text, rng = Math.random) =>
   Math.round(Math.min(4200, 350 + String(text ?? '').length * 24) * (0.7 + rng() * 0.7));
 
 export function deliveryPlan(text, { rng = Math.random, sentiment = null, vibe = 'normal', speed = 1 } = {}) {
-  let body = String(text ?? '').trim();
-  let parts = null;
-  // LLM may emit the ||| delimiter for a deliberate two-parter.
-  if (body.includes('|||')) {
-    parts = body.split('|||').map((p) => p.trim()).filter(Boolean).slice(0, 2);
-    if (parts.length < 2) parts = null;
+  const raw = String(text ?? '').trim();
+  // The ||| delimiter (LLM/brain two-parter marker) is always split
+  // into parts — including trailing/leading/only-delimiter and
+  // 3+-segment cases, which previously leaked it into a message.
+  let parts = raw.includes('|||') ? splitDelimiterParts(raw, 2) : null;
+  if (parts && !parts.length) {
+    return { parts: [], delays: [], reaction: null };
   }
+  const body = stripDelimiter(raw);
   if (!parts) {
     const splitChance = vibe === 'chaotic' ? 0.4 : vibe === 'chill' ? 0.12 : 0.25;
     if (body.length >= 55 && rng() < splitChance) {
@@ -191,7 +218,7 @@ export function deliveryPlan(text, { rng = Math.random, sentiment = null, vibe =
       }
     }
   }
-  if (!parts) parts = [body];
+  if (!parts) parts = body ? [body] : [];
   const mood = sentiment?.mood ?? 'chill';
   const pool = REACTIONS[mood] ?? REACTIONS.chill;
   const reactionChance = vibe === 'chaotic' ? 0.3 : vibe === 'chill' ? 0.08 : 0.16;
