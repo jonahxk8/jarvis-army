@@ -27,7 +27,7 @@ Others present: ${others.length ? others.join(', ') : 'none'}.`;
     method: 'POST',
     headers: { authorization: `Bearer ${config.llm.key}`, 'content-type': 'application/json' },
     body: JSON.stringify({
-      model: config.llm.model, temperature: 0.9, max_tokens: 120,
+      model: config.llm.model, temperature: 0.9, max_tokens: 1024,
       messages: [{ role: 'system', content: sys }, ...history(rec.id), { role: 'user', content: `${speaker}: ${text}` }]
     })
   });
