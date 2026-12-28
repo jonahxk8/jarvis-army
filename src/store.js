@@ -4,7 +4,6 @@ import path from 'node:path';
 import { config, log } from './core.js';
 
 const DIR = path.resolve(config.dataDir);
-const TOKENS = path.join(DIR, 'tokens.json');
 fs.mkdirSync(DIR, { recursive: true });
 
 const key = config.tokensKey ? crypto.createHash('sha256').update(config.tokensKey).digest() : null;
