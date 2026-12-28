@@ -5,7 +5,10 @@ import { config, log, setStats, startHealth } from './core.js';
 import { store } from './store.js';
 import { attachEars, kill, killAll, live, spawn, spawnAll } from './army.js';
 import { connections, join } from './voice.js';
-import { followers, onVoiceState, restoreFollowers, route, trackMessage } from './commands.js';
+import {
+  followers, handlePanelInteraction, onVoiceState, panelCtx,
+  panelPayload, registerPanel, restoreFollowers, route, trackMessage
+} from './commands.js';
 import { handleMemberJoin, noteVoiceEvent, reactAll, runConvo, startSession } from './chat.js';
 import { cfg, guildCfg, saveState } from './state.js';
 import { refresh, start as startAutopilot, stop as stopAutopilot } from './autopilot.js';
@@ -78,7 +81,14 @@ mother.once(Events.ClientReady, async () => {
             { name: 'chaotic', value: 'chaotic' })))
       .addSubcommand((s) => s.setName('off').setDescription('All modes + interaction off here')));
 
-  await mother.application.commands.set([cmd.toJSON()]);
+  const configCmd = new SlashCommandBuilder()
+    .setName('config')
+    .setDescription('Army config panel: chat, voice, presence, automation, groups, presets')
+    .addStringOption((o) => o.setName('page').setDescription('Open a category')
+      .addChoices(
+        ...['chat', 'voice', 'presence', 'welcome', 'pack', 'automation',
+          'groups', 'presets', 'pool'].map((name) => ({ name, value: name }))));
+  await mother.application.commands.set([cmd.toJSON(), configCmd.toJSON()]);
   store.importBootstrap(config.bootstrap);
   await spawnAll();
   const following = restoreFollowers();
@@ -88,6 +98,25 @@ mother.once(Events.ClientReady, async () => {
 });
 
 mother.on(Events.InteractionCreate, async (i) => {
+  // Config panel buttons/selects (owner check inside).
+  if ((i.isButton() || i.isStringSelectMenu() || i.isChannelSelectMenu())
+    && String(i.customId).startsWith('cfg:')) {
+    return handlePanelInteraction(i).catch((e) => log.warn('panel', e.message));
+  }
+  if (i.isChatInputCommand() && i.commandName === 'config') {
+    if (i.user.id !== config.ownerId) {
+      return i.reply({ content: 'owner only.', ephemeral: true });
+    }
+    const page = i.options.getString('page') ?? 'main';
+    const ctx = panelCtx({ channelId: i.channelId, guildId: i.guildId, page });
+    await i.reply({ ...panelPayload(ctx, page), ephemeral: true });
+    const sent = await i.fetchReply().catch(() => null);
+    if (sent) {
+      registerPanel(sent.id, i.user.id,
+        { channelId: i.channelId, guildId: i.guildId }, page);
+    }
+    return undefined;
+  }
   if (!i.isChatInputCommand() || i.commandName !== 'token') return;
   if (i.user.id !== config.ownerId) return i.reply({ content: 'owner only.', ephemeral: true });
   // Always ephemeral: add/bulk handle raw bot tokens, and pool details

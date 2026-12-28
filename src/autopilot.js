@@ -1,12 +1,15 @@
-import { autoJoinGuilds, banterAllowed, cfg, liveChannels } from './state.js';
+import { autoJoinGuilds, banterAllowed, cfg, liveChannels, state } from './state.js';
 import { store } from './store.js';
 import { live } from './army.js';
 import { connections, join, leave } from './voice.js';
 import { contextStore, humanActive, isBusy, lastHumanTopic, revivalTick, runConvo } from './chat.js';
 import { vibeScale } from './human.js';
-import { log } from './core.js';
+import { config, log } from './core.js';
 import { parseEnvInt } from './util.js';
 import { awakeRecords } from './alive.js';
+import {
+  automationAllows, listGroups, normalizeAutomation
+} from './config.js';
 
 const nextBanterAt = new Map(); // channelId -> timestamp
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -31,6 +34,7 @@ export function start(client, isFollowing) {
     beats++;
     if (beats % 3 === 0) tick().catch((e) => log.warn('autojoin', e.message));
     if (beats % 6 === 0) revivalTick(mother).catch((e) => log.warn('revival', e.message));
+    if (beats % 6 === 0) groupAutomationTick().catch((e) => log.warn('groups', e.message));
     banterTick().catch((e) => log.warn('banter', e.message));
   }, 5000);
   refresh();
@@ -102,6 +106,8 @@ export const banterStats = () => ({ channels: nextBanterAt.size, minMs: MIN_MS, 
 async function banterTick() {
   if (!mother) return;
   const now = Date.now();
+  const automation = normalizeAutomation(state.automation);
+  if (!automationAllows(state, { now, timeZone: config.sleepTz })) return;
   for (const channelId of liveChannels()) {
     const due = nextBanterAt.get(channelId);
     if (due === undefined) {
@@ -132,7 +138,8 @@ async function banterTick() {
       nextBanterAt.set(channelId, now + 30_000);
       continue;
     }
-    nextBanterAt.set(channelId, now + jitter() / vibeScale(c.vibe).banter);
+    nextBanterAt.set(channelId, now + jitter()
+      / (vibeScale(c.vibe).banter * (c.banterScale ?? 1) * automation.banterScale));
     const cast = pool.sort(() => Math.random() - 0.5)
       .slice(0, Math.min(pool.length, 2 + (Math.random() < 0.4 ? 1 : 0)))
       .map(({ rec }) => rec);
@@ -144,4 +151,77 @@ async function banterTick() {
   // Forget channels that no longer exist in state.
   const known = new Set(liveChannels());
   for (const id of nextBanterAt.keys()) if (!known.has(id)) nextBanterAt.delete(id);
+}
+
+// Group automation (config system): squads can banter in their
+// home channel on their own, and pull into a VC when enough
+// humans are there. Gated by active hours like other proactive
+// stuff; sleeping members sit out (unless sleep-exempt).
+const nextGroupBanterAt = new Map(); // group name -> timestamp
+
+async function groupAutomationTick() {
+  if (!mother) return;
+  const now = Date.now();
+  if (!automationAllows(state, { now, timeZone: config.sleepTz })) return;
+  const awake = new Set(awakeRecords(
+    [...live.keys()].map((id) => store.byId(id)).filter(Boolean))
+    .map((r) => r.id));
+  for (const group of listGroups(state)) {
+    const members = group.memberIds
+      .map((id) => store.byId(id))
+      .filter((r) => r?.enabled && live.has(r.id) && awake.has(r.id));
+
+    if (group.automation.autoBanter && group.settings.homeChannelId
+      && members.length >= 2) {
+      const due = nextGroupBanterAt.get(group.name) ?? 0;
+      const channel = mother.channels.cache.get(group.settings.homeChannelId);
+      if (now >= due && channel?.guildId && channel.isTextBased?.()
+        && !isBusy(channel.id)
+        && banterAllowed(cfg(channel.id), { humanActive: humanActive(channel.id, now) })) {
+        const cast = members
+          .filter((r) => live.get(r.id).guilds.cache.has(channel.guildId))
+          .sort(() => Math.random() - 0.5).slice(0, 3);
+        if (cast.length >= 2) {
+          const scale = normalizeAutomation(state.automation).banterScale;
+          nextGroupBanterAt.set(group.name, now + jitter() / Math.max(0.25, scale));
+          await runConvo(channel, cast[0], cast[1],
+            2 + Math.floor(Math.random() * 4), {
+              clients: live, cast,
+              topic: group.settings.niche
+                ?? contextStore.currentTopic(channel.id)
+                ?? lastHumanTopic(channel.id),
+              vibe: group.settings.vibe ?? undefined,
+              speedScale: group.settings.speed === 'instant'
+                ? 4 : (group.settings.speed ?? 1)
+            });
+        }
+      }
+    }
+
+    if (group.automation.autoJoinVc && group.settings.vcChannelId
+      && members.length) {
+      const channel = mother.channels.cache.get(group.settings.vcChannelId);
+      if (!channel?.guildId || !channel.members) continue;
+      const humans = [...channel.members.values()]
+        .filter((m) => !m.user.bot).length;
+      const minHumans = group.settings.minHumans ?? 1;
+      if (humans >= minHumans) {
+        for (const rec of members) {
+          const client = live.get(rec.id);
+          if (!client.guilds.cache.has(channel.guildId)) continue;
+          if (connections.has(client.user.id)) continue;
+          await join(client, channel.id).catch(() => {});
+          await sleep(900);
+        }
+      } else if (humans === 0) {
+        // Nobody there: group bots leave instead of haunting an
+        // empty VC (only ones sitting in that exact channel).
+        for (const rec of members) {
+          const client = live.get(rec.id);
+          if (connections.get(client.user.id)?.joinConfig.channelId
+            === channel.id) leave(client);
+        }
+      }
+    }
+  }
 }

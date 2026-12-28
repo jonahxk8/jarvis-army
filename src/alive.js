@@ -10,6 +10,7 @@ import { config, log } from './core.js';
 import { store } from './store.js';
 import { saveState, state } from './state.js';
 import { nichesFor } from './trends.js';
+import { sleepExemptIds } from './config.js';
 import {
   assignSleepWindows, createPresenceManager, evaluateSleep,
   formatPresence, formatSleep, localHour, makeSleepOverride,
@@ -26,7 +27,8 @@ let ticking = false;
 export const settings = () => ({
   presenceEnabled: state.presenceEnabled !== false,
   sleepEnabled: state.sleepEnabled !== false,
-  tz: config.sleepTz
+  tz: config.sleepTz,
+  sleepExemptIds: sleepExemptIds(state)
 });
 
 const manager = createPresenceManager({
@@ -138,7 +140,17 @@ export const markActivityFor = (recs, kind, ttlMs) => {
 export function sleepStates(records, now = Date.now()) {
   const list = (records ?? []).filter(Boolean);
   ensureSleepWindows(list.length ? list : store.enabled());
-  return evaluateSleep(list, { now, ...settings(), enabled: settings().sleepEnabled });
+  const states = evaluateSleep(list, { now, ...settings(), enabled: settings().sleepEnabled });
+  // Groups with sleepExempt on never sleep (config system).
+  const exempt = sleepExemptIds(state);
+  if (exempt.size) {
+    for (const [id, entry] of states) {
+      if (exempt.has(String(id)) && entry.asleep) {
+        states.set(id, { ...entry, asleep: false, reason: 'group-exempt' });
+      }
+    }
+  }
+  return states;
 }
 
 export const isAsleep = (botId, records = null, now = Date.now()) => {

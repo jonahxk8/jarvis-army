@@ -5,9 +5,23 @@ import { aiStackStatus, memoryStats, reset } from './brain.js';
 import {
   convoCount, endAllSessions, endSession, gamesCount, interactionStats,
   moodTracker, noteHumanActivity, previewWelcome, reactAll,
-  resetChannelMemory, packCount, runConvo, sessionCount, startPack,
-  startSession, stopAllConvos, stopConvo, stopGames
+  resetChannelMemory, packCount, runConvo, sendAsBot, sessionCount,
+  startPack, startSession, stopAllConvos, stopConvo, stopGames
 } from './chat.js';
+import {
+  ActionRowBuilder, ButtonBuilder, ButtonStyle, ChannelSelectMenuBuilder,
+  ChannelType, EmbedBuilder, StringSelectMenuBuilder
+} from 'discord.js';
+import {
+  applyPreset, createGroup, deleteCustomPreset, deleteGroup,
+  describeGroup, getGroup, groupMembership, listGroups, presetNames,
+  saveCustomPreset, setGroupSetting
+} from './config.js';
+import {
+  buildPanelView, handlePanelAction, panelSession, registerPanel,
+  toPayload
+} from './panel.js';
+import { voiceFor } from './lines.js';
 import { normalizeVibe } from './human.js';
 import { cfg, clearAllModes, guildCfg, modeCounts, saveState, setInteractAll, state, welcomeCounts } from './state.js';
 import { refresh } from './autopilot.js';
@@ -73,6 +87,7 @@ function helpText() {
     '**privacy** — say `jarvis forget me` and the army wipes what it remembers about you',
     `**pack** — ${p}pack @user [rounds] (army roasts a volunteer; anyone can say \`jarvis pack me\`, target can say stop anytime)`,
     `**trends** — ${p}trend add <text> · ${p}trend list · ${p}trend remove <n> (bots weave these into banter/replies)`,
+    `**config** — ${p}config (panel: chat/voice/presence/welcome/automation/groups/presets) · ${p}preset <name> [global|group <g>] · ${p}preset save/load/list/delete · ${p}group create/add/remove/list/set/summon/convo/pack/say`,
     `**pool** — ${p}status · ${p}doctor · ${p}names · ${p}rename <old|@bot> <new name...> (sets its server nickname; ${p}rename <old> reset undoes) · ${p}pitch <label> <0.7-1.4> · ${p}reset · ${p}quiet (panic: everything stops, bots stay online)`,
     "anyone can talk to the bots: say `jarvis` anywhere for one elected bot, or say a bot's own name anywhere (`yo friday you seeing this`, `that was crazy friday`) and THAT bot answers — name several and each answers briefly (max 3). @mention, reply-to, and DMs work too.",
     'pool management (add/remove tokens) is `/token` — owner only, replies are private.'
@@ -165,6 +180,7 @@ export async function route(msg) {
           ? [`⚠️ ${aliveStats().membersLimited} bot(s) lack the GuildMembers intent — welcome join events rely on mother; enable Server Members Intent in the Developer Portal for every app`]
           : []),
         (() => { const g = msg.guildId ? guildCfg(msg.guildId) : null; const j = normalizeJtc(g?.jtc); const me = msg.guild?.members?.me; const perms = me?.permissions; const missing = j && perms ? ['ManageChannels', 'MoveMembers'].filter((x) => !perms.has(x)) : []; return `jtc — ${j ? `lobby <#${j.channelId}> group ${j.min}-${j.max}` : 'not set (!jtc #voice)'} · ${jtcTemps.size} temp vc(s) live${missing.length ? ` · ⚠️ mother missing ${missing.join(' + ')} — group joins lobby instead of creating a temp vc` : ''}`; })(),
+        `config — groups ${listGroups(state).length}${listGroups(state).length ? ` (${listGroups(state).map((g) => g.name).join(', ')})` : ''} · presets ${presetNames(state).join(', ')} · auto mode ${state.automation?.autoMode ? 'on' : 'off'} · active hours ${state.automation?.activeHours ? `${state.automation.activeHours.start}:00-${state.automation.activeHours.end}:00` : 'always'}`,
         `uptime ${fmtUptime(process.uptime())} · prefix ${config.prefix} · max bots ${config.maxBots}`
       ].join('\n'));
     }
@@ -807,6 +823,180 @@ export async function route(msg) {
       resetChannelMemory();
       return msg.reply('memory wiped.');
 
+
+    case 'config': {
+      const page = (rest[0] || 'main').toLowerCase();
+      const ctx = panelCtx({
+        channelId: msg.channelId, guildId: msg.guildId, page
+      });
+      const sent = await msg.reply(panelPayload(ctx, page));
+      registerPanel(sent.id, msg.author.id,
+        { channelId: msg.channelId, guildId: msg.guildId }, page);
+      return undefined;
+    }
+
+    case 'preset': {
+      const p = config.prefix;
+      const usage = `usage: ${p}preset <name> [global|group <group>] · ${p}preset list · ${p}preset save <name> · ${p}preset load <name> [global|group <group>] · ${p}preset delete <name>`;
+      const sub = (rest[0] || '').toLowerCase();
+      const ctx = { channelId: msg.channelId, guildId: msg.guildId };
+      if (!sub || sub === 'list') {
+        return msg.reply(
+          `presets: ${presetNames(state).join(', ')}\n${usage}\n` +
+          'channel scope = this channel; global = every channel + guild defaults + automation; group = squad vibe/speed/auto-banter.');
+      }
+      if (sub === 'save') {
+        const saved = saveCustomPreset(state, rest[1], ctx);
+        if (saved.ok) saveState();
+        return msg.reply(saved.ok
+          ? `saved current settings as preset ${saved.name}.`
+          : saved.error);
+      }
+      if (sub === 'delete' || sub === 'remove') {
+        const gone = deleteCustomPreset(state, rest[1]);
+        if (gone.ok) saveState();
+        return msg.reply(gone.ok ? `preset ${gone.name} deleted.` : gone.error);
+      }
+      const name = sub === 'load' ? rest[1] : rest[0];
+      const tail = (sub === 'load' ? rest.slice(2) : rest.slice(1))
+        .map((w) => w.toLowerCase());
+      if (!name) return msg.reply(usage);
+      let scope = 'channel';
+      if (tail[0] === 'global') scope = 'global';
+      else if (tail[0] === 'group') {
+        scope = 'group';
+        ctx.groupName = tail[1];
+        if (!ctx.groupName) return msg.reply(usage);
+      } else if (tail.length) return msg.reply(usage);
+      const result = applyPreset(state, name, scope, ctx);
+      if (!result.ok) return msg.reply(result.error);
+      saveState();
+      refresh();
+      setPresenceEnabled(state.presenceEnabled !== false);
+      setSleepEnabled(state.sleepEnabled !== false);
+      return msg.reply(
+        `preset ${result.name} applied ${scope === 'global'
+          ? 'guild-wide (all channels + defaults + automation)'
+          : scope === 'group' ? `to group ${result.group}` : 'here'}.`);
+    }
+
+    case 'group': {
+      const p = config.prefix;
+      const usage = `usage: ${p}group create <name> <bot...> · add/remove <name> <bot> · delete <name> · list · <name> · set <name> <key> <value> · summon <name> · convo <name> [topic] · pack <name> @user [rounds] · say <name> [words]`;
+      const sub = (rest[0] || '').toLowerCase();
+      if (!sub || sub === 'list') {
+        const groups = listGroups(state);
+        return msg.reply(groups.length
+          ? groups.map((g) => describeGroup(g, store.all())).join('\n')
+          : `no groups yet — ${p}group create <name> <bot1> <bot2>...`);
+      }
+      if (sub === 'create') {
+        const result = createGroup(state, rest[1], rest.slice(2),
+          store.all(), { guildId: msg.guildId });
+        if (!result.ok) return msg.reply(result.error);
+        saveState();
+        return msg.reply(
+          `group ${describeGroup(result.group, store.all())} created.` +
+          (result.unknown.length
+            ? ` unknown bots skipped: ${result.unknown.join(', ')}` : ''));
+      }
+      if (sub === 'delete' || sub === 'remove-group') {
+        const gone = deleteGroup(state, rest[1]);
+        if (gone.ok) saveState();
+        return msg.reply(gone.ok ? `group ${gone.name} deleted.` : gone.error);
+      }
+      if (sub === 'add' || sub === 'remove') {
+        const result = groupMembership(state, rest[1], rest[2],
+          store.all(), sub === 'add');
+        if (!result.ok) return msg.reply(result.error);
+        saveState();
+        return msg.reply(
+          `${result.rec.label} ${sub === 'add' ? 'added to' : 'removed from'} ${result.group.name}.`);
+      }
+      if (sub === 'set') {
+        const result = setGroupSetting(state, rest[1], rest[2],
+          rest.slice(3).join(' '));
+        if (!result.ok) return msg.reply(result.error);
+        saveState();
+        if (result.key === 'sleepExempt') {
+          setSleepEnabled(state.sleepEnabled !== false);
+        }
+        return msg.reply(`${result.group.name} ${result.key} = ${result.value}.`);
+      }
+      if (sub === 'summon') {
+        const group = getGroup(state, rest[1]);
+        if (!group) return msg.reply(`no group ${rest[1] ?? ''} — ${p}group list`);
+        const vc = msg.member?.voice?.channel;
+        if (!vc) return msg.reply('get in a voice channel first.');
+        const brought = await joinBots(vc.id, groupRecords(group));
+        return msg.reply(`group ${group.name}: ${brought} bot(s) pulled up to ${vc.name}.`);
+      }
+      if (sub === 'convo') {
+        const group = getGroup(state, rest[1]);
+        if (!group) return msg.reply(`no group ${rest[1] ?? ''} — ${p}group list`);
+        const topic = truncate(rest.slice(2).join(' '), 200) || null;
+        const n = await runGroupConvo(msg.channel, group, topic);
+        return n ? undefined
+          : msg.reply('group convo could not start (need 2+ online members, no convo already running here).');
+      }
+      if (sub === 'pack') {
+        const group = getGroup(state, rest[1]);
+        if (!group) return msg.reply(`no group ${rest[1] ?? ''} — ${p}group list`);
+        const targetUser = msg.mentions.users.first();
+        if (!targetUser || targetUser.bot) {
+          return msg.reply(`usage: ${p}group pack <name> @user [rounds]`);
+        }
+        const rounds = Number.parseInt(
+          rest.find((w) => /^\d+$/.test(w)), 10) || 10;
+        const memberIds = new Set(group.memberIds);
+        const pool = [...live.entries()]
+          .filter(([id]) => memberIds.has(id))
+          .map(([id, client]) => {
+            const rec = store.byId(id) ?? client.jarvis;
+            return { id, label: rec?.label, client, rec };
+          })
+          .filter((e) => e.rec);
+        const person = state.people?.[`${msg.guildId}:${targetUser.id}`];
+        const result = await startPack(pool, msg.channel, {
+          id: targetUser.id,
+          name: msg.mentions.members?.first()?.displayName
+            ?? targetUser.username,
+          likes: (person?.likes ?? []).map((l) => l.value)
+        }, rounds, { wakeSleeping: true });
+        if (result === 'busy') return msg.reply('a pack is already running here');
+        if (result === 'cooldown') return msg.reply('that target is on pack cooldown, give it a minute');
+        if (result === 'empty') return msg.reply('no group bots online to pack with');
+        return undefined;
+      }
+      if (sub === 'say') {
+        const group = getGroup(state, rest[1]);
+        if (!group) return msg.reply(`no group ${rest[1] ?? ''} — ${p}group list`);
+        const words = truncate(rest.slice(2).join(' '), MAX_SAY_CHARS);
+        const cast = groupRecords(group).filter((r) => live.has(r.id));
+        if (!cast.length) return msg.reply('no group bots online.');
+        for (const rec of cast.slice(0, 8)) {
+          wakeBot(rec);
+          const text = words || voiceFor(rec).line('smalltalk', {
+            topic: group.settings.niche ?? undefined,
+            topicChance: group.settings.niche ? 0.5 : 0
+          });
+          await sendAsBot(live.get(rec.id), rec, msg.channel, text, 'group');
+        }
+        return undefined;
+      }
+      const group = getGroup(state, sub);
+      if (group) {
+        const s = group.settings;
+        return msg.reply([
+          describeGroup(group, store.all()),
+          `settings — vibe ${s.vibe ?? 'inherit'} · speed ${s.speed != null ? speedLabel(s.speed) : 'inherit'} · niche ${s.niche ?? '—'} · sleep exempt ${s.sleepExempt ? 'on' : 'off'} · home ${s.homeChannelId ? `<#${s.homeChannelId}>` : '—'} · vc ${s.vcChannelId ? `<#${s.vcChannelId}>` : '—'} · min humans ${s.minHumans ?? 1}`,
+          `automation — ${Object.entries(group.automation).map(([k, v]) => `${k} ${v ? 'on' : 'off'}`).join(' · ')}`,
+          `change with ${p}group set ${group.name} <key> <value> or ${p}config`
+        ].join('\n'));
+      }
+      return msg.reply(usage);
+    }
+
     default:
   }
 }
@@ -943,3 +1133,152 @@ export async function onVoiceState(oldS, newS) {
     await sleep(900);
   }
 }
+
+// --- Config panel runtime ------------------------------------------
+// Bleed-style category panel (panel.js view models -> discord.js
+// components). /config is ephemeral; !config posts in channel.
+// Either way only the owner can click, sessions expire in 10m.
+
+const PANEL_BUILDERS = {
+  EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle,
+  StringSelectMenuBuilder, ChannelSelectMenuBuilder, ChannelType
+};
+
+export function panelCtx({ channelId = null, guildId = null, page = 'main' } = {}) {
+  const alive = aliveStats();
+  return {
+    state,
+    channelId,
+    guildId,
+    page,
+    records: store.all(),
+    liveIds: new Set(live.keys()),
+    extras: {
+      listeners: store.all().filter((b) => b.listener).length,
+      inVoice: connections.size,
+      packs: packCount(),
+      games: gamesCount(),
+      convos: convoCount(),
+      brain: brainMode(),
+      awake: alive.awake,
+      aliveSummary: `presence ${alive.presenceEnabled ? 'on' : 'off'} · sleep ${alive.sleepEnabled ? 'on' : 'off'} (${alive.tz}) · ${alive.awake} awake, ${alive.asleep} asleep`
+    }
+  };
+}
+
+export const panelPayload = (ctx, page = 'main') =>
+  toPayload(buildPanelView(ctx, page), PANEL_BUILDERS);
+
+// Bring specific bots into a voice channel, staggered (group
+// summon / panel). Owner-explicit, so sleepers wake.
+export async function joinBots(channelId, recs, { wake = true } = {}) {
+  let brought = 0;
+  for (const rec of recs) {
+    const client = live.get(rec.id);
+    if (!client) continue;
+    if (wake) wakeBot(rec);
+    const ok = await join(client, channelId).then(() => true).catch(() => false);
+    if (ok) {
+      brought++;
+      if (rec.listener) attachEars(client, rec);
+    }
+    await sleep(700);
+  }
+  return brought;
+}
+
+export function groupRecords(group) {
+  return (group?.memberIds ?? [])
+    .map((id) => store.byId(id)).filter(Boolean);
+}
+
+async function runGroupConvo(channel, group, topic = null) {
+  const cast = groupRecords(group).filter((r) => live.has(r.id));
+  if (cast.length < 2) return 0;
+  return runConvo(channel, cast[0], cast[1],
+    4 + Math.floor(Math.random() * 4), {
+      clients: live, cast: cast.slice(0, 3),
+      topic: topic ?? group.settings.niche ?? null,
+      wakeSleeping: true,
+      vibe: group.settings.vibe ?? undefined,
+      speedScale: group.settings.speed === 'instant'
+        ? 4 : (group.settings.speed ?? 1)
+    });
+}
+
+// Runtime side effects panel actions ask for. ctx carries the
+// interaction/message context (channel, member voice, author).
+export async function runPanelEffects(effects, ctx) {
+  for (const effect of effects ?? []) {
+    try {
+      if (effect === 'refresh') refresh();
+      else if (effect === 'presence') setPresenceEnabled(state.presenceEnabled !== false);
+      else if (effect === 'sleep') setSleepEnabled(state.sleepEnabled !== false);
+      else if (effect === 'shufflePresence') await shufflePresence();
+      else if (effect === 'wakeAll') wakeBots(store.all());
+      else if (effect === 'welcomeTest' && ctx.channel) {
+        await previewWelcome(ctx.channel, {
+          name: ctx.member?.displayName ?? ctx.user?.username ?? 'owner',
+          mention: `<@${ctx.user.id}>`,
+          guildName: ctx.guild?.name
+        });
+      } else if (effect === 'stopConvo') stopConvo(ctx.channelId);
+      else if (effect === 'stopGames') stopGames();
+      else if (effect === 'listenAll' || effect === 'listenOff') {
+        const on = effect === 'listenAll';
+        for (const r of store.all()) {
+          store.update(r.id, { listener: on });
+          const c = live.get(r.id);
+          if (!c) continue;
+          if (!on) detachEars(c);
+          else if (connections.has(c.user.id)) attachEars(c, r);
+        }
+      } else if (effect.startsWith('group:')) {
+        const [, kind, name] = effect.split(':');
+        const group = getGroup(state, name);
+        if (!group) continue;
+        if (kind === 'summon') {
+          const vc = ctx.member?.voice?.channel;
+          if (vc) await joinBots(vc.id, groupRecords(group));
+        } else if (kind === 'convo' && ctx.channel) {
+          await runGroupConvo(ctx.channel, group);
+        }
+      }
+    } catch (e) {
+      // Panel effects are best-effort; the setting already saved.
+      console.warn('[panel]', effect, e.message);
+    }
+  }
+}
+
+// Component interactions from the panel (index.js wires this).
+export async function handlePanelInteraction(i) {
+  const found = panelSession(i.message.id, i.user.id);
+  if (!found.ok) {
+    return i.reply({ content: found.error, ephemeral: true }).catch(() => {});
+  }
+  const { session } = found;
+  const ctx = {
+    ...panelCtx({
+      channelId: session.ctx.channelId ?? i.channelId,
+      guildId: session.ctx.guildId ?? i.guildId,
+      page: session.page
+    }),
+    channel: i.channel,
+    guild: i.guild,
+    member: i.member,
+    user: i.user
+  };
+  const { view, notice, effects, page } = handlePanelAction(
+    ctx, i.customId, i.values ?? []);
+  session.page = page;
+  session.ctx = { channelId: ctx.channelId, guildId: ctx.guildId };
+  saveState();
+  await i.update(toPayload(view, PANEL_BUILDERS)).catch(() => {});
+  if (notice) {
+    await i.followUp({ content: notice, ephemeral: true }).catch(() => {});
+  }
+  await runPanelEffects(effects, ctx);
+}
+
+export { registerPanel };

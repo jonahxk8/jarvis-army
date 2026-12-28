@@ -37,6 +37,9 @@ import {
   rejoinDecision, welcomeMessage, welcomeReaction, welcomeSideLine
 } from './welcome.js';
 import { repeatDecision } from './repeat.js';
+import {
+  automationAllows, filterDutyPool, normalizeAutomation
+} from './config.js';
 
 const sessions = new Map();
 const reactCount = new Map();
@@ -905,7 +908,7 @@ export async function line(client, rec, msg, text,
 // on any failure. Either way it never goes silent mid-convo.
 export async function runConvo(channel, recA, recB, turns,
   { speakVoice = false, clients = new Map(), topic = null, cast = null,
-    wakeSleeping = false } = {}) {
+    wakeSleeping = false, vibe = null, speedScale = 1 } = {}) {
   if (running.has(channel.id)) return 0;
   let members = (cast?.length ? cast : [recA, recB]).filter(Boolean);
   if (wakeSleeping) wakeBots(members);
@@ -931,17 +934,17 @@ export async function runConvo(channel, recA, recB, turns,
   };
   try {
     if (!config.llm) {
-      const exchange = banterExchange(members, { turns, topic, ownerTrends: state.trends ?? [], vibe: cfg(channel.id)?.vibe ?? 'normal' });
+      const exchange = banterExchange(members, { turns, topic, ownerTrends: state.trends ?? [], vibe: vibe ?? cfg(channel.id)?.vibe ?? 'normal' });
       for (const entry of exchange) {
         if (stopRequested.has(channel.id)) break;
         const rec = members.find((m) => m.label === entry.label) ?? members[0];
         const cl = clients.get(rec.id);
         const own = cl ? await channelFor(cl, channel.id, channel) : channel;
         await own.sendTyping?.().catch(() => {});
-        await sleep(humanDelay(entry.text, channel.id));
+        await sleep(humanDelay(entry.text, channel.id) / speedScale);
         if (stopRequested.has(channel.id)) break;
         await sendAs(rec, entry.text);
-        await paceSleep(channel.id, 600 + Math.random() * 900);
+        await paceSleep(channel.id, (600 + Math.random() * 900) / speedScale);
       }
     } else {
       let last = topic ? `the topic is: ${topic}` : 'the room has gone quiet';
@@ -1002,8 +1005,10 @@ async function maybeRepeat(client, rec, msg, plan) {
   if (c.repeatEnabled === false || c.interact === false) return false;
   if (!claim(reactCount, `repeat:${msg.id}`, 1)) return false;
   const now = Date.now();
-  const pool = awakePool(poolFor(client, rec))
-    .filter((e) => e.client?.guilds?.cache?.has(msg.guildId));
+  const pool = filterDutyPool(state, 'repeatDuty',
+    awakePool(poolFor(client, rec))
+      .filter((e) => e.client?.guilds?.cache?.has(msg.guildId)),
+    msg.guildId);
   const budgetRoom = Math.max(0, config.botBudgetPerMin - budget.used(msg.channelId, now));
   const decision = repeatDecision({
     content: msg.content,
@@ -1100,8 +1105,10 @@ async function flushWelcome(guildId) {
   }
   const welcomeCfg = normalizeWelcomeConfig(guildCfg(guildId).welcome);
   if (!welcomeCfg.enabled) return false;
-  const pool = awakePool(responderPool?.() ?? [])
-    .filter((e) => e.client?.guilds?.cache?.has(guildId));
+  const pool = filterDutyPool(state, 'welcomeDuty',
+    awakePool(responderPool?.() ?? [])
+      .filter((e) => e.client?.guilds?.cache?.has(guildId)),
+    guildId);
   if (!pool.length) return false;
 
   const channelId = welcomeCfg.channelId ?? batch[0].systemChannelId;
@@ -1334,12 +1341,15 @@ async function maybeProactive(client, rec, msg, plan) {
 // capped per day, never on a fixed schedule.
 export async function revivalTick(mother) {
   if (!mother) return 0;
+  const automation = normalizeAutomation(state.automation);
+  if (!automation.revival) return 0;
+  if (!automationAllows(state, { timeZone: config.sleepTz })) return 0;
   const now = Date.now();
   const today = new Date(now).toDateString();
   let revived = 0;
   for (const channelId of [...contextStoreChannels()]) {
     const c = cfg(channelId);
-    if (c.interact === false || c.autoChat === false) continue;
+    if (c.interact === false || c.autoChat === false || c.revival === false) continue;
     const lastHuman = contextStore.lastHumanAt(channelId);
     if (!lastHuman) continue;
     const record = revivals.get(channelId);
@@ -1352,7 +1362,7 @@ export async function revivalTick(mother) {
       revivalsToday: count,
       capPerDay: config.deadChatCapPerDay,
       hadActivityToday: new Date(lastHuman).toDateString() === today,
-      chance: 0.7 * vibeScale(c.vibe).revive
+      chance: Math.min(1, 0.7 * vibeScale(c.vibe).revive * (c.banterScale ?? 1))
     });
     if (!decision.revive) continue;
     if (!budget.allow(channelId, now)) continue;

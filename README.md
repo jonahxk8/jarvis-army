@@ -169,6 +169,49 @@ default TTS is free.
   don't repeat.
 
 
+## Config panel, presets & groups (v2.7.0)
+
+Everything is manageable from one bleed-style panel — no command
+memorization. `/config` (private/ephemeral) or `!config` opens it;
+categories: **Chat, Voice, Presence, Welcome, Pack & Games,
+Automation, Groups, Presets, Pool**. Toggles and selects apply
+immediately and persist. Owner-only clicks; panels expire after
+10 minutes. All the old commands keep working.
+
+**Presets** are one-tap setting bundles: `chill`, `normal`,
+`chaotic`, `dead-chat`, `vc-party`, `ghost` (quiet but awake),
+`sleepy`, `raid`, and `auto` (the automation bundle — army runs
+itself). Apply per channel, guild-wide, or to a group:
+
+- `!preset chaotic` — this channel
+- `!preset auto global` — every channel + guild defaults + automation
+- `!preset chaotic group squad` — that squad's vibe/speed/auto-banter
+- `!preset save <name>` snapshots current settings; `!preset load <name>`,
+  `!preset list`, `!preset delete <name>` manage yours
+
+**Groups (squads)** are named bot sets with their own settings and
+automation. Membership is by bot id, so renames never break a
+group; a bot can be in several groups.
+
+- `!group create <name> <bot1> <bot2>...` · `!group add/remove <name> <bot>`
+  · `!group delete <name>` · `!group list` · `!group <name>`
+- `!group set <name> vibe|speed|niche|sleepExempt|home|vc|minHumans <value>`
+- Automation toggles: `autoBanter` (banters in its home channel),
+  `autoJoinVc` (pulls into its VC when enough humans are there,
+  leaves when empty), `welcomeDuty` / `repeatDuty` (only this
+  squad greets/echoes)
+- Actions: `!group summon <name>` (group joins your VC),
+  `!group convo <name> [topic]`, `!group pack <name> @user`,
+  `!group say <name> [words]`
+
+**Automation** (panel category): auto mode master switch, active
+hours (proactive stuff only — people can always talk to bots),
+dead-chat revival, banter frequency.
+
+Settings resolution order: **channel > group (when that group is
+acting) > guild defaults > global/built-in default**.
+
+
 ## How it works
 
 | File | Job |
@@ -193,7 +236,9 @@ default TTS is free.
 | `src/freestack.js` | Free-tier AI stack: rotation, daily budgets, 429 fallback — pure, tested |
 | `src/interact.js` | Pure interaction decisions: wake parsing, responder election — unit tested |
 | `src/voice.js` | Voice join, TTS queue, listening + speech-to-text |
-| `src/commands.js` | Owner prefix commands (`!help` in Discord) |
+| `src/config.js` | Config system: settings, presets, groups, automation — pure, tested |
+| `src/panel.js` | Bleed-style config panel view models + action handling — pure, tested |
+| `src/commands.js` | Owner prefix commands (`!help` in Discord) + panel runtime |
 | `src/autopilot.js` | Autojoin (bots wander into voice) and autochat banter |
 | `src/state.js` | Per-channel modes and per-guild autojoin settings |
 | `src/core.js` | Config, logging with token redaction, `/health` endpoint |
@@ -373,12 +418,19 @@ since adding bots means pasting raw tokens.
 | `/token autojoin [channel] [min] [max]` | Bots wander into a voice channel on their own; omit channel to turn off |
 | `/token mode interact/reply/react/autochat/off` | Per-channel behaviour; each mode toggles independently, `off` clears all + interaction |
 | `/token mode vibe chill/normal/chaotic` | Channel energy level |
+| `/config [page]` | Config panel (ephemeral): chat/voice/presence/welcome/automation/groups/presets/pool |
 
 ### Prefix — `!` by default
 
 | Command | What it does |
 | --- | --- |
 | `!help` | This list, in Discord |
+| `!config [page]` | Config panel: every setting as toggles/selects, owner-only clicks, 10m expiry |
+| `!preset <name> [global\|group <g>]` | Apply a preset (chill/normal/chaotic/dead-chat/vc-party/ghost/sleepy/raid/auto + yours) |
+| `!preset save/load/list/delete <name>` | Manage custom presets |
+| `!group create/add/remove/delete/list/<name>` | Squads: named bot groups (membership by id, rename-safe) |
+| `!group set <name> <key> <value>` | Group vibe/speed/niche/sleepExempt/home/vc/minHumans + autoBanter/autoJoinVc/welcomeDuty/repeatDuty |
+| `!group summon/convo/pack/say <name> ...` | Group actions: join your VC, banter, roast, speak |
 | `!jvc` | Bring the whole army into your voice channel |
 | `!jvc <n>` | Bring a group of n bots into your voice channel (staggered) |
 | `!jtc <#voice> [min] [max]` | Join-to-create lobby: joining it spawns a temp vc, moves you there, and a group of min–max awake bots (default 3–5) trickles in; temp deletes when empty. Needs Manage Channels + Move Members on mother, else the group just joins the lobby. `!jtc off`, `!jtc` shows config |

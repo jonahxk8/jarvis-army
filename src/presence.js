@@ -761,7 +761,8 @@ export function createPresenceManager({ rng = Math.random, onTransition = null }
 
   async function tick(entries = [], settings = {}, now = Date.now(), { force = false } = {}) {
     const {
-      presenceEnabled = true, sleepEnabled = true, tz = DEFAULT_SLEEP_TZ
+      presenceEnabled = true, sleepEnabled = true, tz = DEFAULT_SLEEP_TZ,
+      sleepExemptIds = null
     } = settings;
     const list = entries.filter((e) => e?.rec && e?.client?.user);
     const sleepStates = evaluateSleep(list.map((e) => e.rec),
@@ -773,7 +774,9 @@ export function createPresenceManager({ rng = Math.random, onTransition = null }
     for (const entry of list) {
       const id = botKey(entry.rec);
       const sleep = sleepStates.get(id);
-      const asleep = Boolean(sleep?.asleep);
+      // Group sleep-exempt bots never show asleep either.
+      const asleep = Boolean(sleep?.asleep)
+        && !(sleepExemptIds?.has?.(String(id)));
       const prev = current.get(id);
       const flipped = prev && prev.asleep !== asleep;
       if (flipped) {

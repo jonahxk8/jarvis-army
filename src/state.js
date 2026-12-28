@@ -1,5 +1,6 @@
 import { loadJson, saveJson } from './store.js';
 import { normalizeSpeed } from './speed.js';
+import { ensureConfigState, normalizeAutomation } from './config.js';
 
 export const state = loadJson('state.json', { channels: {}, guilds: {} });
 state.channels ??= {};
@@ -22,6 +23,8 @@ state.chatSpeed = normalizeSpeed(state.chatSpeed);
 // bot record in tokens.json.
 state.presenceEnabled ??= true;
 state.sleepEnabled ??= true;
+// Config system (v2.7.0): groups, custom presets, automation.
+ensureConfigState(state);
 
 let timer = null;
 export function saveState() {
@@ -39,6 +42,8 @@ const DEFAULTS = {
   speed: null, // chat-speed override (!speed ...); null = use global
   repeatEnabled: true, // repeat mode (!repeat on|off), default on
   repeatRate: 0.08, // chance per eligible human message
+  banterScale: 1, // per-channel banter frequency multiplier (config panel)
+  revival: true, // dead-chat revival in this channel
   emojis: ['🐰', '😂', '💀', '🔥', '👀', '🤖', '😭', '🫡']
 };
 
@@ -54,6 +59,9 @@ export function cfg(channelId) {
   c.repeatEnabled ??= true;
   c.repeatRate = Number.isFinite(c.repeatRate)
     ? Math.min(1, Math.max(0, c.repeatRate)) : 0.08;
+  c.banterScale = Number.isFinite(c.banterScale)
+    ? Math.min(4, Math.max(0.25, c.banterScale)) : 1;
+  c.revival ??= true;
   return c;
 }
 
@@ -68,6 +76,9 @@ export function guildCfg(guildId) {
   g.welcome.channelId ??= null;
   // Join-to-create voice lobby (!jtc #channel [min] [max]).
   g.jtc ??= null;
+  // Guild channel-defaults (config resolution: channel > group >
+  // guild defaults > global). Written by global presets/panel.
+  g.defaults = (g.defaults && typeof g.defaults === 'object') ? g.defaults : {};
   return g;
 }
 
@@ -140,6 +151,23 @@ export function migrateState(target) {
       g.welcome.channelId ??= null;
     }
     target.stateVersion = 4;
+    changed = true;
+  }
+  // v5 (v2.7.0): config system — groups, custom presets,
+  // automation bundle, per-channel banterScale/revival, guild
+  // channel-defaults. Existing settings untouched.
+  if (!(target.stateVersion >= 5)) {
+    ensureConfigState(target);
+    target.automation = normalizeAutomation(target.automation);
+    for (const c of Object.values(target.channels ?? {})) {
+      c.banterScale = Number.isFinite(c.banterScale)
+        ? Math.min(4, Math.max(0.25, c.banterScale)) : 1;
+      c.revival ??= true;
+    }
+    for (const g of Object.values(target.guilds ?? {})) {
+      g.defaults = (g.defaults && typeof g.defaults === 'object') ? g.defaults : {};
+    }
+    target.stateVersion = 5;
     changed = true;
   }
   return changed;
