@@ -1,13 +1,15 @@
 import { store } from './store.js';
 import { attachEars, detachEars, joinAll, live } from './army.js';
 import { connections, join, leave, listenerCount, speak } from './voice.js';
-import { memoryStats, reset } from './brain.js';
+import { aiStackStatus, memoryStats, reset } from './brain.js';
 import {
-  convoCount, endAllSessions, endSession, interactionStats,
-  noteHumanActivity, reactAll, resetChannelMemory,
-  runConvo, sessionCount, startSession, stopAllConvos, stopConvo
+  convoCount, endAllSessions, endSession, gamesCount, interactionStats,
+  moodTracker, noteHumanActivity, reactAll, resetChannelMemory,
+  packCount, runConvo, sessionCount, startPack, startSession,
+  stopAllConvos, stopConvo, stopGames
 } from './chat.js';
-import { cfg, clearAllModes, modeCounts, saveState, setInteractAll } from './state.js';
+import { normalizeVibe } from './human.js';
+import { cfg, clearAllModes, modeCounts, saveState, setInteractAll, state } from './state.js';
 import { refresh } from './autopilot.js';
 import { brainMode, config, ttsProvider } from './core.js';
 import { cleanLabel, clamp, parseCommand, traitFor, truncate } from './util.js';
@@ -46,7 +48,11 @@ function helpText() {
   return [
     `**voice** — ${p}jvc · ${p}summon <label> · ${p}leave · ${p}vcfollow [off] · ${p}vcmute/${p}vcunmute · ${p}listen <label|all|off> · ${p}say <label> <words> · ${p}mock [words]`,
     `**chat** — ${p}chat [@user] [label] · ${p}endchat · ${p}convo [turns] [topic] · ${p}stopconvo · ${p}react [emoji]`,
-    `**modes** (this channel) — ${p}interact [off|all on|all off] · ${p}ai [off] · ${p}reactmode [off] · ${p}autochat [off] · ${p}rate <0.02-1>`,
+    `**modes** (this channel) — ${p}interact [off|all on|all off] · ${p}ai [off] · ${p}reactmode [off] · ${p}autochat [on|off|auto] · ${p}vibe chill|normal|chaotic · ${p}rate <0.02-1>`,
+    '**anyone can start games** — say `jarvis would you rather` · `jarvis debate <topic>` · `jarvis roast battle` · `jarvis story` · `jarvis rate <thing>` · `jarvis poll <a> or <b>`',
+    '**privacy** — say `jarvis forget me` and the army wipes what it remembers about you',
+    `**pack** — ${p}pack @user [rounds] (army roasts a volunteer; anyone can say \`jarvis pack me\`, target can say stop anytime)`,
+    `**trends** — ${p}trend add <text> · ${p}trend list · ${p}trend remove <n> (bots weave these into banter/replies)`,
     `**pool** — ${p}status · ${p}doctor · ${p}rename <old> <new> · ${p}pitch <label> <0.7-1.4> · ${p}reset · ${p}quiet (panic: everything stops, bots stay online)`,
     "anyone can talk to the bots: say `jarvis ...`, use a bot's name, @mention one, reply to one, or DM one.",
     'pool management (add/remove tokens) is `/token` — owner only, replies are private.'
@@ -72,13 +78,19 @@ export async function route(msg) {
         `modes — interact on ${modes.interact} ch, off ${modes.interactOff} ch · reply ${modes.reply} ch · react ${modes.react} ch · banter on ${modes.autoChat} ch, auto ${modes.banterAuto} ch, off ${modes.banterOff} ch · autojoin ${modes.autoJoin} guild(s)`,
         `brain ${brainMode()} · stt ${config.stt ? config.stt.model : 'off (no STT configured)'} · tts ${ttsProvider()} · tokens ${config.tokensKey ? 'encrypted (TOKENS_KEY set)' : 'PLAINTEXT (no TOKENS_KEY)'}`,
         `limited bots ${store.all().filter((b) => b.limited && live.has(b.id)).length} (no Message Content intent — mentions/DMs only) · human-active channels ${interactionStats().activeChannels}`,
+        `people remembered ${interactionStats().people} · games running ${gamesCount()} · packs running ${packCount()} · live trends ${(state.trends ?? []).length} · context channels ${interactionStats().contextChannels} · threads ${interactionStats().threads}`,
+        `vibe — chill ${modes.vibeChill} ch · normal ${modes.vibeNormal} ch · chaotic ${modes.vibeChaotic} ch · bot moods ${moodTracker.summary(store.all().filter((b) => live.has(b.id)))}`,
+        ...(aiStackStatus().length
+          ? [`free AI today — ${aiStackStatus().map((a) => `${a.provider}/${a.model} ${a.used}/${a.budget || '∞'}${a.exhausted ? ' (spent)' : ''}`).join(' · ')}`]
+          : []),
+        `budget ${config.botBudgetPerMin} bot msgs/min/channel · dead-chat revival after ${Math.round(config.deadChatQuietMs / 60000)}m quiet, cap ${config.deadChatCapPerDay}/day`,
         `uptime ${fmtUptime(process.uptime())} · prefix ${config.prefix} · max bots ${config.maxBots}`
       ].join('\n'));
     }
 
     case 'quiet': {
       const sessions = endAllSessions();
-      const convos = stopAllConvos();
+      const convos = stopAllConvos() + stopGames();
       const following = followers.size;
       followers.clear();
       for (const r of store.all()) if (r.follow) store.update(r.id, { follow: false });
@@ -229,6 +241,70 @@ export async function route(msg) {
       return msg.reply(word === 'auto'
         ? 'autochat auto — bots banter here when people have been around recently.'
         : `autochat ${word}${word === 'on' ? ' — bots banter here on their own' : ' — no bot banter here'}.`);
+    }
+
+    case 'vibe': {
+      const word = (arg || '').toLowerCase().trim();
+      if (!['chill', 'normal', 'chaotic'].includes(word)) {
+        return msg.reply(`usage: ${config.prefix}vibe chill|normal|chaotic — scales banter, chime-ins, ambient, roast heat (budget still caps spam)`);
+      }
+      const c = cfg(msg.channelId);
+      c.vibe = normalizeVibe(word);
+      saveState(); refresh();
+      return msg.reply(`vibe ${c.vibe} here.`);
+    }
+
+    case 'pack': {
+      const targetUser = msg.mentions.users.first();
+      if (!targetUser) {
+        return msg.reply(`usage: ${config.prefix}pack @user [rounds] — anyone can also say jarvis pack me`);
+      }
+      if (targetUser.bot) return msg.reply('pack is for volunteers, not bots');
+      const rounds = Number.parseInt(rest.find((w) => /^\d+$/.test(w)), 10) || 10;
+      const pool = [...live.entries()]
+        .map(([id, client]) => {
+          const rec = store.byId(id) ?? client.jarvis;
+          return { id, label: rec?.label, client, rec };
+        })
+        .filter((e) => e.rec);
+      const person = state.people?.[`${msg.guildId}:${targetUser.id}`];
+      const result = await startPack(pool, msg.channel, {
+        id: targetUser.id,
+        name: msg.mentions.members?.first()?.displayName ?? targetUser.username,
+        likes: (person?.likes ?? []).map((l) => l.value)
+      }, rounds);
+      if (result === 'busy') return msg.reply('a pack is already running here');
+      if (result === 'cooldown') return msg.reply('that target is on pack cooldown, let their aura recover');
+      if (result === 'empty') return msg.reply('no bots online to pack with');
+      return undefined;
+    }
+
+    case 'trend': {
+      const sub = (rest[0] || '').toLowerCase().trim();
+      state.trends = Array.isArray(state.trends) ? state.trends : [];
+      if (sub === 'list' || !sub) {
+        return msg.reply(state.trends.length
+          ? state.trends.map((t, i) => `${i + 1}. ${t}`).join('\n')
+          : `no live trends yet — ${config.prefix}trend add <text>`);
+      }
+      if (sub === 'add') {
+        const text = rest.slice(1).join(' ').trim().slice(0, 80);
+        if (!text) return msg.reply(`usage: ${config.prefix}trend add <text>`);
+        if (state.trends.length >= 50) return msg.reply('trend list full (50) — remove one first');
+        if (!state.trends.includes(text)) state.trends.push(text);
+        saveState();
+        return msg.reply(`trend added: ${text} — bots will work it in`);
+      }
+      if (sub === 'remove') {
+        const n = Number.parseInt(rest[1], 10);
+        if (!n || n < 1 || n > state.trends.length) {
+          return msg.reply(`usage: ${config.prefix}trend remove <1-${state.trends.length}>`);
+        }
+        const [gone] = state.trends.splice(n - 1, 1);
+        saveState();
+        return msg.reply(`trend removed: ${gone}`);
+      }
+      return msg.reply(`usage: ${config.prefix}trend add <text> · list · remove <n>`);
     }
 
     case 'rate': {

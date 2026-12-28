@@ -8,13 +8,106 @@ rather than clones. They reply to users, banter with each other on
 their own, join voice, listen, talk back, react, and follow you
 between channels. You control all of it; nobody else can.
 
-**No LLM key needed.** The built-in slang brain (`src/lines.js`) is a
-combinatorial bank — 32 categories, 646 cores, openers and tails —
-giving every bot 1000+ unique lines in its own voice, with contextual
-replies (greetings, questions, roasts, hype, food, gaming, sad/mad,
-and more) and bot-to-bot banter exchanges. An LLM is optional polish:
-if configured it answers first, and on any failure the slang brain
-covers instantly, so the bots never go silent.
+**Runs 100% free. No AI keys needed — AI is OFF by default.**
+The built-in slang brain (`src/lines.js`) is THE brain: a
+combinatorial bank — 54 categories, 1,255 cores, 34 openers, 30 tails —
+**1.16 million+ reachable unique replies** (honest count in
+`combinatorialSpace()`, proven by test), plus an accuracy layer that
+reads intent, sentiment, negation ("i dont like X" ≠ "i like X"),
+question type, topic, slang abbreviations (wyd/hbu/ngl/omw…), and
+niche/trend vocabulary before answering. Even if AI keys happen to be
+set, **zero AI calls happen** unless you explicitly opt in with
+`AI_MODE=free` and configure a free-tier provider (see below). Voice
+ears (STT) follow the same rule; TTS is free Google by default.
+
+## The six-phase chat overhaul (v2.0.0)
+
+1. **Human conversation engine** — per-channel rolling context (last
+   30 messages, decaying topic tracking), per-user thread continuity,
+   sentiment reads (venting gets support, never roasts; hype gets
+   matched), human delivery: sometimes two short messages, typing
+   delays, fitting reactions.
+2. **Social awareness** — shallow people memory (name, likes/dislikes
+   they mention, topics, inside jokes; never sensitive info),
+   welcome-backs and new-person greetings (rate-limited), channel
+   vibe tracking. Anyone can say `jarvis forget me` to wipe theirs.
+3. **Bot society** — per-bot moods that drift, persistent opinions
+   they stay consistent on, seeded rivalries/alliances, and games
+   anyone can start: `jarvis would you rather`, `jarvis debate
+   <topic>`, `jarvis roast battle`, `jarvis story`, `jarvis rate
+   <thing>`, `jarvis poll <a> or <b>`.
+4. **Proactive interaction** — dead-chat revival (quiet ~25 min after
+   an active day, capped per day), reactions to links/images/caps/
+   long messages, delayed answers to questions asked to the room
+   (only if no human answers first), occasional VC-awareness lines.
+5. **Advanced language** — deeper intents (advice, venting, bragging,
+   fact questions, stories, apologies, flirt deflection), topic and
+   reference resolution, callbacks to things people are known for.
+   The optional free-AI prompt gets context, people snippets, mood,
+   opinions, and vibe — and still falls back to slang on failure.
+6. **Controls & safety** — `!vibe chill|normal|chaotic` per channel,
+   adaptive anti-spam (fast human chat = bots back off; wake-word
+   spam = growing cooldown; hard per-channel bot message budget),
+   expanded `!doctor`.
+
+### Optional free AI (`AI_MODE=free`) — a stack, not one provider
+
+Only if you want it. Free tiers got cut hard (checked Dec 2026), so
+one provider runs dry fast. `AI_MODE=free` runs a **stack**: paste
+any of these keys and the bots rotate across every configured free
+model under per-model daily budgets (persisted in
+`DATA_DIR/ai-budget.json`, reset daily UTC), skip exhausted models,
+try the next on 429, and fall back to the local slang brain
+seamlessly when everything is spent. `!doctor` shows today's usage.
+
+**Recommended stack:** Groq (chat rotation + Whisper ears, one key)
++ Gemini Flash-Lite (volume).
+
+```bash
+AI_MODE=free
+GROQ_API_KEY=...      # gpt-oss-120b, qwen3.8-27b, gpt-oss-20b (~100 req/day each) + Whisper STT (~100/day)
+GEMINI_API_KEY=...    # gemini-2.5-flash-lite (~500/day), gemma-3-27b-it (~14,400/day), gemini-2.5-flash (~20/day)
+# OPENROUTER_API_KEY=...  # :free models (~50/day)
+# LLM_BASE_URL=... LLM_API_KEY=... LLM_MODEL=...  # any OpenAI-compatible free tier still works
+```
+
+| Provider | Env | Default free models | Approx free limit* |
+| --- | --- | --- | --- |
+| Groq | `GROQ_API_KEY` | `gpt-oss-120b`, `qwen3.8-27b`, `gpt-oss-20b` + Whisper ears | 100 req/day per model |
+| Google Gemini | `GEMINI_API_KEY` | `gemini-2.5-flash-lite`, `gemma-3-27b-it`, `gemini-2.5-flash` | 500 / 14,400 / 20 req/day |
+| OpenRouter | `OPENROUTER_API_KEY` | `meta-llama/llama-3.3-70b-instruct:free` | 50 req/day |
+| Custom | `LLM_BASE_URL`/`LLM_API_KEY`/`LLM_MODEL` | yours (comma-separate models to rotate) | 100/day default budget |
+
+*Check current free limits/models before relying on these — they
+change. Override models with `GROQ_MODELS=a,b`, `GEMINI_MODELS=`,
+`OPENROUTER_MODELS=` and budgets with `GROQ_DAILY_BUDGET=` etc.
+No paid anything, no card, never required. `AI_MODE=off` (default)
+= no AI calls at all, even with keys set. ElevenLabs/OpenAI TTS keys
+are paid/optional and only used if you deliberately set them;
+default TTS is free.
+
+### Trends, niches & pack mode
+
+- **Trends/niches** (`src/trends.js`): built-in current slang (aura,
+  cooked, glazing, rizz, locked in, crash out…; brainrot terms only
+  as jokes about brainrot) plus 12 niche packs — gaming, anime,
+  music/rap, sports, gym, cars, fashion/sneakers, tech, streaming,
+  money, school, food — each with recognition keywords, takes,
+  questions, banter and debate angles. Each bot has 1–2 favorite
+  niches it defends. Keep it live with `!trend add <text>` /
+  `!trend list` / `!trend remove <n>` (persisted; bots weave them
+  into banter/replies). To update the built-in bank, edit
+  `src/trends.js`. Trend density scales with `!vibe`.
+- **Pack mode** (`src/pack.js`): the whole army teams up and roasts
+  one volunteer — opener, snipers, hype man, callbacks, aura meter,
+  closer verdict ("all love tho"). Owner: `!pack @user [rounds]`.
+  Anyone: `jarvis pack me` / `jarvis roast me` (self only, ever).
+  The target can fight back — good comebacks score and get respect,
+  excuses get clapped back. Guardrails: playful only, hard round
+  cap (16), per-target cooldown (10m), one pack per channel, budget
+  respected, and the target saying **stop / uncle / chill** ends it
+  instantly; genuinely upset signals drop the bit and check in.
+  `!stopconvo`/`!quiet` kill it too.
 
 ## How it works
 
@@ -26,7 +119,14 @@ covers instantly, so the bots never go silent.
 | `src/brain.js` | Chat brain: optional LLM (any OpenAI-compatible API) with slang fallback, per-bot/per-channel memory |
 | `src/lines.js` | Local slang brain: 1000+ lines per bot, contextual replies, banter exchanges — pure, unit tested |
 | `src/intents.js` | Intent sets + disallowed-intents detection for the limited-mode fallback |
-| `src/chat.js` | Text interaction (wake/mention/reply-to/DM/ambient), sessions, convos, reactions |
+| `src/chat.js` | Text interaction, sessions, convos, games, proactive layer, delivery |
+| `src/human.js` | Sentiment, rolling context/topics, threads, delivery plans, vibe, budget — pure, tested |
+| `src/social.js` | People memory (privacy-bounded), greetings, bot moods/opinions/rivalries — pure, tested |
+| `src/games.js` | Would-you-rather, debate, roast battle, story, rate, poll — pure, tested |
+| `src/lines-extra.js` | Extra line-bank cores merged into `lines.js` |
+| `src/trends.js` | Slang + 12 niche packs, per-bot favorites, owner trends — pure, tested |
+| `src/pack.js` | Pack-mode roast state machine: roles, aura, comebacks, guardrails — pure, tested |
+| `src/freestack.js` | Free-tier AI stack: rotation, daily budgets, 429 fallback — pure, tested |
 | `src/interact.js` | Pure interaction decisions: wake parsing, responder election — unit tested |
 | `src/voice.js` | Voice join, TTS queue, listening + speech-to-text |
 | `src/commands.js` | Owner prefix commands (`!help` in Discord) |
@@ -65,9 +165,12 @@ npm start
 | --- | --- | --- |
 | `MOTHER_TOKEN` | yes | Token of the bot that takes your commands |
 | `OWNER_ID` | yes | Your Discord user ID — the only user who can run commands |
-| `LLM_BASE_URL` / `LLM_API_KEY` / `LLM_MODEL` | no | Optional OpenAI-compatible chat API (all three or none). Unset = local slang brain; broken/down = slang fallback |
+| `AI_MODE` | no | `off` (default) = **no AI calls at all**, local slang brain only. `free` = opt in to a free-tier provider below |
+| `GROQ_API_KEY` / `GEMINI_API_KEY` / `OPENROUTER_API_KEY` | no | Free-tier stack keys; paste and go (only with `AI_MODE=free`). See stack table above |
+| `LLM_BASE_URL` / `LLM_API_KEY` / `LLM_MODEL` | no | Custom OpenAI-compatible free tier; only ever used when `AI_MODE=free`. Broken/down = slang fallback |
+| `GROQ_MODELS` / `GEMINI_MODELS` / `OPENROUTER_MODELS`, `*_DAILY_BUDGET` | no | Override free model lists / per-model daily budgets |
 | `TOKENS_KEY` | strongly recommended | Encrypts stored bot tokens at rest; any long random string |
-| `STT_BASE_URL` / `STT_API_KEY` / `STT_MODEL` | no | Speech-to-text; defaults to the LLM provider. Unset = ears off, chat/TTS unaffected |
+| `STT_BASE_URL` / `STT_API_KEY` / `STT_MODEL` | no | Speech-to-text; only runs when `AI_MODE=free`. Otherwise ears off, chat/TTS unaffected |
 | `ELEVENLABS_API_KEY` | no | Use ElevenLabs TTS instead of free Google TTS |
 | `OPENAI_API_KEY` | no | Use OpenAI TTS (if no ElevenLabs key) |
 | `BOOTSTRAP_TOKENS` | no | Seed the pool on boot: `label:token,label2:token2` |
@@ -77,7 +180,11 @@ npm start
 | `MAX_BOTS` | no | Pool cap, default `40` |
 | `JOIN_STAGGER_MS` | no | Delay between bot logins/joins, default `1200` |
 | `BOOT_GRACE_MS` | no | Wait before spawning the pool on boot, default `3000` |
-| `AUTOCHAT_MIN_MS` / `AUTOCHAT_MAX_MS` | no | Banter interval window, default 60s–180s |
+| `AUTOCHAT_MIN_MS` / `AUTOCHAT_MAX_MS` | no | Banter interval window, default 60s–180s (scaled by `!vibe`) |
+| `BOT_BUDGET_PER_MIN` | no | Hard cap on bot messages per channel per minute, default `8` |
+| `DEADCHAT_QUIET_MS` / `DEADCHAT_CAP_PER_DAY` | no | Dead-chat revival: quiet time before reviving (default 25m), max revivals/day/channel (default `4`) |
+| `ROOM_QUESTION_WAIT_MS` | no | How long bots wait before answering a question to the room, default 30s |
+| `GAME_COOLDOWN_MS` | no | Per-channel game cooldown, default 60s |
 | `LOG_LEVEL` | no | `error` / `warn` / `info` / `debug` |
 
 ## Railway deploy
@@ -129,12 +236,21 @@ a quiet). Bots also occasionally answer each other's normal messages
 feed that chain, so it can't loop.
 
 Guardrails: command-looking messages (`!help`, `/roll`, other bots'
-prefixes) are never treated as chat; a short per-user cooldown stops
-wake-word spam; bot messages don't trigger interaction. Owner
-controls: `!interact off` silences wake/mention/reply-to in a channel
-(`!interact all off` everywhere, including new channels; DMs and
-pinned sessions still work), `!ai off` stops ambient, `!quiet` stops
-everything.
+prefixes) are never treated as chat; adaptive per-user cooldowns stop
+wake-word spam; a hard per-channel bot message budget caps everything;
+bot messages don't trigger interaction. Owner controls: `!interact
+off` silences wake/mention/reply-to in a channel (`!interact all off`
+everywhere, including new channels; DMs and pinned sessions still
+work), `!ai off` stops ambient, `!vibe chill` calms a channel down,
+`!quiet` stops everything.
+
+**Privacy:** people memory is shallow and casual — display name, when
+you were around, likes/dislikes/topics you mention in chat, phrases
+chat laughed at. Passwords, addresses, contact info, health stuff and
+similar are refused at the door and never stored. Say
+`jarvis forget me` (or `!forgetme`) any time to wipe your record —
+that's the one non-owner command, and it works even with interaction
+off.
 
 ### Bots aren't replying?
 
@@ -177,6 +293,7 @@ since adding bots means pasting raw tokens.
 | `/token react emoji [count] [message_id]` | Army reacts (default: latest message) |
 | `/token autojoin [channel] [min] [max]` | Bots wander into a voice channel on their own; omit channel to turn off |
 | `/token mode interact/reply/react/autochat/off` | Per-channel behaviour; each mode toggles independently, `off` clears all + interaction |
+| `/token mode vibe chill/normal/chaotic` | Channel energy level |
 
 ### Prefix — `!` by default
 
@@ -202,7 +319,8 @@ since adding bots means pasting raw tokens.
 | `!rename <old> <new>` | Rename a bot (labels are always unique) |
 | `!pitch <label> <0.7-1.4>` | Set a bot's voice pitch |
 | `!reset` | Wipe conversation memory and sessions |
-| `!quiet` | Panic switch: sessions, convos, followers, interaction, modes, autojoin all off, everyone leaves voice — bots stay online |
+| `!vibe chill\|normal\|chaotic` | Channel energy: scales banter, chime-ins, ambient, roast heat (budget still caps) |
+| `!quiet` | Panic switch: sessions, convos, games, followers, interaction, modes, autojoin all off, everyone leaves voice — bots stay online |
 
 ## Security notes
 

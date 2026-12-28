@@ -2,7 +2,8 @@ import { autoJoinGuilds, banterAllowed, cfg, liveChannels } from './state.js';
 import { store } from './store.js';
 import { live } from './army.js';
 import { connections, join, leave } from './voice.js';
-import { humanActive, isBusy, lastHumanTopic, runConvo } from './chat.js';
+import { contextStore, humanActive, isBusy, lastHumanTopic, revivalTick, runConvo } from './chat.js';
+import { vibeScale } from './human.js';
 import { log } from './core.js';
 import { parseEnvInt } from './util.js';
 
@@ -28,6 +29,7 @@ export function start(client, isFollowing) {
   reconcile = setInterval(() => {
     beats++;
     if (beats % 3 === 0) tick().catch((e) => log.warn('autojoin', e.message));
+    if (beats % 6 === 0) revivalTick(mother).catch((e) => log.warn('revival', e.message));
     banterTick().catch((e) => log.warn('banter', e.message));
   }, 5000);
   refresh();
@@ -120,13 +122,13 @@ async function banterTick() {
       nextBanterAt.set(channelId, now + 30_000);
       continue;
     }
-    nextBanterAt.set(channelId, now + jitter());
+    nextBanterAt.set(channelId, now + jitter() / vibeScale(c.vibe).banter);
     const cast = pool.sort(() => Math.random() - 0.5)
       .slice(0, Math.min(pool.length, 2 + (Math.random() < 0.4 ? 1 : 0)))
       .map(({ rec }) => rec);
     const turns = 2 + Math.floor(Math.random() * 4); // 2-5 lines
     await runConvo(channel, cast[0], cast[1], turns, {
-      clients: live, cast, topic: lastHumanTopic(channelId)
+      clients: live, cast, topic: contextStore.currentTopic(channelId) ?? lastHumanTopic(channelId)
     });
   }
   // Forget channels that no longer exist in state.

@@ -11,28 +11,12 @@
 // Slang rules: normal, current, lowercase-casual, short. No butler
 // act, no "fellow kids" stuff, emoji only occasionally.
 
-export function hashSeed(value) {
-  const s = String(value ?? '');
-  let h = 2166136261; // FNV-1a
-  for (let i = 0; i < s.length; i++) {
-    h ^= s.charCodeAt(i);
-    h = Math.imul(h, 16777619);
-  }
-  return h >>> 0;
-}
+import { EXTRA_BANKS } from './lines-extra.js';
+import { detectNiche, nicheBanter, nicheLine, trendChance } from './trends.js';
+import { hashSeed, seededRng } from './util.js';
 
-// Deterministic RNG (mulberry32) so a bot's voice is stable and tests
-// can replay exact sequences.
-export function seededRng(seed) {
-  let a = (typeof seed === 'number' ? seed : hashSeed(seed)) >>> 0;
-  return () => {
-    a = (a + 0x6d2b79f5) >>> 0;
-    let t = a;
-    t = Math.imul(t ^ (t >>> 15), t | 1);
-    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-}
+export { hashSeed, seededRng };
+
 
 // Each bot gets a flavour from its label/id: how it addresses people,
 // how often it drops slang tails, whether it roasts or hypes more.
@@ -56,15 +40,19 @@ export function profileFor(bot) {
 }
 
 const OPENERS = [
-  '', '', '', 'yo', 'aye', 'ngl', 'lowkey', 'deadass', 'bro', 'nah',
+  '', 'yo', 'aye', 'ngl', 'lowkey', 'deadass', 'bro', 'nah',
   'wait', 'real talk', 'honestly', 'fr though', 'ok but', 'listen',
-  'highkey', 'no way', 'damn', 'sheesh', 'hmm', 'aight', 'bet'
+  'highkey', 'no way', 'damn', 'sheesh', 'hmm', 'aight', 'bet',
+  'chat', 'twin', 'gang', 'unc', 'hold on', 'pause', 'say less',
+  'on god', 'no cap', 'trust me', 'look', 'so boom', 'anyways'
 ];
 
 const TAILS = [
-  '', '', '', 'fr', 'ngl', 'deadass', 'type shit', 'real', 'facts',
+  '', 'fr', 'ngl', 'deadass', 'type shit', 'real', 'facts',
   'on god', 'lowkey', 'highkey', 'no lie', 'trust', 'say less',
-  'bro', 'chat', 'twin', 'gang', 'period', 'respectfully'
+  'bro', 'chat', 'twin', 'gang', 'period', 'respectfully',
+  'no cap', 'bet', 'locked in', 'aura', 'unc', 'tweaking',
+  'crash out', 'ratio', 'touch grass', 'glazing', 'cooked'
 ];
 
 // Category cores. Short, talkable, combinable with openers/tails.
@@ -377,8 +365,127 @@ const BANKS = {
     'you said what everyone thinking', 'thats the truth nobody admits',
     'ok i see you', 'thats actually deep', 'we love to hear it',
     'thats the post, thats it', 'mood, honestly', 'you get it'
+  ]  ,
+  advice: [
+    'ok real answer: do the thing you keep avoiding', 'sleep on it, then send it',
+    'pick the option future you wont hate', 'start small, like stupid small',
+    'text them back, overthinking is the real enemy', 'save the money, trust me on this one',
+    'say it straight, people respect that', 'take the break, you earned it',
+    'ask directly, guessing wastes everyones time', 'do it scared, thats the whole trick',
+    'write it down, then decide with a clear head', 'the boring option is usually the right one',
+    'talk to them before it becomes a whole thing', 'one step today beats a perfect plan tomorrow',
+    'if it costs your peace, its too expensive', 'trust your first instinct, it knew'
+  ],
+  venting: [
+    'im listening, let it out', 'nah thats actually messed up, keep going',
+    'vent away, no judgment here', 'that would break me too, honestly',
+    'you dont gotta be strong in this chat', 'say it all, we got time',
+    'thats a lot to carry, real talk', 'im mad for you, continue',
+    'let it out then we figure it out', 'youre not overreacting, thats foul',
+    'deep breaths, then tell me the rest', 'we ride for you, always',
+    'that sounds exhausting, genuinely', 'no advice, just here with you'
+  ],
+  bragging: [
+    'OKAY big flex, we see you', 'thats actually huge, run it back',
+    'main character arc confirmed', 'we knew you had it in you',
+    'thats aura, thats legacy', 'say it louder for the haters',
+    'generational run, no notes', 'you did that, period',
+    'chat, applaud this person', 'thats the comeback story',
+    'elite behavior, certified', 'we are so proud rn',
+    'thats how legends move', 'keep going, this is your era'
+  ],
+  factQuestion: [
+    'good question, id check that before i cap', 'off top of my head? not sure, dont quote me',
+    'thats a google question and i respect it', 'i got a guess but i wont sell it as fact',
+    'chat probably knows, chat knows everything', 'let me think... yeah id verify that one',
+    'thats above my pay grade but interesting', 'honestly id look that up, dont trust a bot',
+    'my brain says maybe, my gut says check', 'thats lore i dont have yet',
+    'ask me about the group chat, that i know', 'uncertain, and i wont invent a number'
+  ],
+  storyReact: [
+    'wait wait, start from the top', 'nah this is getting good, continue',
+    'chat, story time, lock in', 'and then what happened??',
+    'this is better than tv, keep going', 'i need every detail, dont skip',
+    'the plot thickens, go on', 'you cant drop that and stop',
+    'im seated, popcorn ready, continue', 'that escalated exactly how i feared',
+    'so basically chaos, continue', 'this lore is elite, more'
+  ],
+  flirtDeflect: [
+    'im flattered but im literally software', 'buy me dinner first, oh wait',
+    'chat is watching, behave', 'im taken by the group chat, sorry',
+    'thats sweet, im still a bot though', 'we can be besties, thats the offer',
+    'my heart is a server rack, but thanks', 'smooth, but im out of your league and species',
+    'ill take the compliment and run', 'date the vibe, not the bot'
+  ],
+  apologyReply: [
+    'you good, we move', 'apology accepted, dont stress it',
+    'its nothing, seriously', 'we family, its forgotten',
+    'all good bro, happens', 'respect for saying it, we straight',
+    'no hard feelings at all', 'youre forgiven, now act right',
+    'its cool, chat forgives you', 'say less, we good'
+  ],
+  welcomeBack: [
+    'look who finally showed up', 'yo stranger, where you been',
+    'the legend returns', 'chat, theyre alive',
+    'back from the dead, respect', 'we were about to send a search party',
+    'aye, missed you or whatever', 'the prodigal chatter returns',
+    'you been gone a minute, spill the lore', 'welcome back, catch up quick'
+  ],
+  newPerson: [
+    'yo new face, welcome in', 'aye welcome, dont be shy',
+    'new person alert, introduce yourself', 'welcome to the chaos',
+    'yo, you picked a good chat, probably', 'fresh blood, welcome gang',
+    'hey, we dont bite, the bots might', 'welcome in, say something unhinged'
+  ],
+  deadChat: [
+    'chat died and nobody told me', 'somebody say something, anything',
+    'the silence is actually loud rn', 'drop a hot take, i dare you',
+    'who ate today, be honest', 'whats everyone actually doing rn',
+    'unpopular opinion time, go', 'the vc is right there just saying',
+    'rate your day out of ten, chat', 'who got lore, we need lore',
+    'im about to start talking to the other bots again', 'wake up chat, its giving library'
+  ],
+  linkReact: [
+    'oh we sharing links now, let me see', 'that better be worth the click',
+    'chat, review this, is it elite or cooked', 'dropping links like its nothing',
+    'i cant watch but the vibe says elite', 'thats getting saved, trust',
+    'the algorithm sent you that for a reason', 'ok that actually looks tough',
+    'link dropped, opinions loading', 'thats a classic, respect'
+  ],
+  imageReact: [
+    'oh thats clean', 'chat look at this', 'thats actually tough',
+    'saving that, no shame', 'the quality on that is crazy',
+    'thats going in the hall of fame', 'ok photographer era',
+    'that pic has aura', 'wait thats actually fire', 'elite capture, no notes'
+  ],
+  capsReact: [
+    'WHY ARE WE YELLING', 'ok volume down, energy up, i hear you',
+    'caps lock is doing overtime', 'i can hear you from here bro',
+    'matching energy: LETS GO', 'breathe, then say it normal',
+    'the passion is noted, loudly', 'chat is awake now, thanks'
+  ],
+  longReact: [
+    'thats a whole essay, respect', 'i read that in your voice, wild',
+    'tl;dr but i felt the passion', 'you typed all that with your chest',
+    'chat, somebody summarize, i got the vibe though', 'thats a lot of lore in one message',
+    'the dedication to that paragraph is elite', 'ok author, we see you'
+  ],
+  vcReact: [
+    'vc getting active, i see yall', 'somebody join vc, its lonely in there',
+    'the vc lore tonight is gonna be crazy', 'yall in vc without me is foul',
+    'mic check, who talking in there', 'vc energy is unmatched rn'
+  ],
+  callback: [
+    'bro always talking about {topic}', 'not {topic} again, you obsessed',
+    'here we go, {topic} arc returns', 'you and {topic}, a love story',
+    '{topic} mentioned, chat lock in', 'thats your whole personality at this point'
   ]
 };
+
+// Merge the extra bank (src/lines-extra.js) into every category.
+for (const [cat, cores] of Object.entries(EXTRA_BANKS)) {
+  BANKS[cat] = [...(BANKS[cat] ?? []), ...cores];
+}
 
 // Lines that name the thing they were talking about, so replies feel
 // responsive instead of random.
@@ -392,7 +499,12 @@ const TOPIC_CORES = [
   'we need a {topic} tier list asap', '{topic} fans are a different breed',
   'honestly {topic} clears', '{topic} slander will not be tolerated',
   'the {topic} lore goes deep', '{topic} at this hour is wild',
-  'say what you want, {topic} is iconic'
+  'say what you want, {topic} is iconic', '{topic} talk at this hour, bold',
+  'not gonna lie {topic} clears most things', '{topic} fans eating good rn',
+  'we need the {topic} documentary', '{topic} is a whole era',
+  'the {topic} agenda is real', 'chat has opinions on {topic}, go',
+  '{topic} discourse is my favorite sport', 'rate {topic} out of ten, honest',
+  '{topic} got aura, admit it', 'who put yall on {topic}'
 ];
 
 export const BANTER_TOPICS = [
@@ -438,15 +550,15 @@ export function generateLine(bot, {
     else core = pick(rng, BANKS[cat]);
 
     const parts = [];
-    const opener = rng() < 0.45 ? pick(rng, OPENERS) : '';
+    const opener = rng() < 0.85 ? pick(rng, OPENERS) : '';
     const coreStart = core.toLowerCase().split(/\s+/)[0];
     if (opener && coreStart !== opener.split(' ')[0]
       && !['yo', 'aye', 'ok', 'nah', 'wait', 'listen', 'bet', 'damn', 'hmm'].includes(coreStart)) {
       parts.push(opener);
     }
     parts.push(fill(core, { topic, name }));
-    if (!core.trim().endsWith('?') && rng() < profile.tailChance) {
-      const tail = rng() < 0.25 && profile.address ? profile.address : pick(rng, TAILS);
+    if (!core.trim().endsWith('?') && rng() < Math.max(profile.tailChance, 0.7)) {
+      const tail = rng() < 0.12 && profile.address ? profile.address : pick(rng, TAILS);
       if (tail && !parts.join(' ').toLowerCase().endsWith(tail)) parts.push(tail);
     }
     let line = parts.join(' ').replace(/\s+/g, ' ').trim();
@@ -519,11 +631,65 @@ export function extractTopic(text) {
 
 const has = (t, re) => re.test(t);
 
+
+// --- Slang/abbreviation normalization --------------------------------
+// "wyd", "hbu", "ngl thats crazy", "sooo tired", "💀" -> text the
+// classifier actually understands. This is the "study how people
+// really talk in Discord" layer.
+const ABBREV = {
+  wyd: 'what are you doing', hbu: 'what about you', wbu: 'what about you',
+  hru: 'how are you', lmk: 'let me know', omw: 'on my way',
+  brb: 'be right back', gtg: 'got to go', idk: 'i dont know',
+  idc: 'i dont care', ngl: 'not gonna lie', tbh: 'to be honest',
+  imo: 'in my opinion', rn: 'right now', pls: 'please', plz: 'please',
+  thx: 'thanks', u: 'you', ur: 'your', gonna: 'going to',
+  wanna: 'want to', gotta: 'got to', kinda: 'kind of', bc: 'because',
+  cuz: 'because', ppl: 'people', smth: 'something', ikr: 'i know right',
+  ofc: 'of course', btw: 'by the way', wym: 'what do you mean',
+  istg: 'i swear to god', smh: 'shaking my head', fml: 'f my life',
+  frfr: 'for real for real', ong: 'on god', istgfr: 'i swear',
+  soo: 'so', yess: 'yes', heyy: 'hey', noo: 'no', yoo: 'yo',
+  broo: 'bro', damnn: 'damn', woww: 'wow', okk: 'ok', goo: 'go', letsgo: 'lets go'
+};
+
+export function expandAbbreviations(text) {
+  let t = String(text ?? '').toLowerCase().replace(/[’]/g, "'")
+    .replace(/💀|😭/g, ' lol ')
+    .replace(/🔥/g, ' fire ')
+    .replace(/❤️|❤/g, ' love ')
+    .replace(/([a-z])\1{2,}/g, '$1$1'); // sooo -> soo, yesss -> yess
+  t = t.replace(/\b[a-z']+\b/g, (w) => ABBREV[w.replace(/'/g, '')] ?? w);
+  return t.replace(/\s+/g, ' ').trim();
+}
+
 // Classify an incoming message into a reply category. Order matters:
 // specific feelings/topics before generic question shapes.
 export function classifyMessage(text) {
-  const t = ` ${String(text ?? '').toLowerCase().replace(/[’]/g, "'")} `;
-  const bare = t.trim().replace(/[!?.\s]+$/, '');
+  const normalized = expandAbbreviations(text);
+  const t = ` ${normalized} `;
+  const bare = normalized.replace(/[!?.\s]+$/, '');
+
+  // One-word / tiny messages people actually send.
+  const oneWord = {
+    fr: 'agree', real: 'agree', facts: 'agree', bet: 'agree',
+    yeah: 'agree', yep: 'agree', yes: 'agree', nah: 'disagree',
+    nope: 'disagree', damn: 'reactShock', wow: 'reactShock',
+    help: 'request', huh: 'confusion', what: 'confusion',
+    lol: 'reactLaugh', lmao: 'reactLaugh', ok: 'statement',
+    okay: 'statement', cool: 'statement', nice: 'hype', fire: 'hype'
+  };
+  if (oneWord[bare]) return oneWord[bare];
+
+  if (has(t, /\b(what are you doing|what you doing|what you on|whats the move|what is the move)\b/)) return 'smalltalk';
+  if (has(t, /\b(be right back|got to go|gtg|brb)\b/)) return 'signoff';
+  if (has(t, /\bon my way\b/)) return 'hype';
+  if (has(t, /\b(what do you mean|i dont get it|i don't get it|im confused|i'm confused|confusing)\b/)) return 'confusion';
+  if (has(t, /\b(wish me luck|i give up|i cant do this|i can't do this|im nervous|i'm nervous|big day tomorrow|interview tomorrow|nervous about)\b/)) return 'encouragement';
+  if (has(t, /\b(can you|could you|will you|please help|help me|do me a favor|send me|tell me a joke|give me)\b/)) return 'request';
+  // Negation first: "i dont like X" is NOT "i like X".
+  if (has(t, /\b(i )?(dont|don't|do not|never|not really) (like|love|enjoy)\b|\bi (hate|dislike|despise|cant stand|can't stand)\b/)) return 'dislikeReact';
+  if (has(t, /\bi (really )?(love|like|enjoy|adore)\b(?! you jarvis| you$)/)) return 'likeReact';
+  if (has(t, /\bwhy did the \w+\b.*\?/)) return 'reactLaugh'; // joke setup
 
   if (/^(bye|goodbye|see ya|later|im out|i'm out|gtg|good ?night|gn)\b/.test(bare)) return 'signoff';
   if (has(t, /\b(thanks|thank you|thx|ty|appreciate (it|you|that))\b/)) return 'thanksReply';
@@ -535,6 +701,13 @@ export function classifyMessage(text) {
   if (has(t, /\b(im|i'm|i am|feeling) (so )?(sad|down|depressed|crying|lonely|miserable)\b|\bbad day\b|\bi miss\b|\bwant to cry\b/)) return 'reactSad';
   if (has(t, /\b(im|i'm|i am|feeling) (so )?(mad|angry|pissed|annoyed|furious|heated)\b|\bthat (pissed|annoys|annoyed) me\b|\bi hate (this|that|it)\b/)) return 'reactAngry';
   if (has(t, /\b(wait what|no way|omg|oh my god|thats insane|that's insane|wtf|you'?re lying|for real\?)\b/)) return 'reactShock';
+  if (has(t, /\b(sorry|my bad|i apologize|forgive me)\b/) && bare.split(/\s+/).length <= 8) return 'apologyReply';
+  if (has(t, /\b(date me|marry me|kiss me|you'?re cute|be my (boyfriend|girlfriend|bf|gf)|i like you jarvis|love you jarvis)\b/)) return 'flirtDeflect';
+  if (has(t, /\b(need to vent|venting|rant incoming|im so done|i'?m so done|everything sucks|worst day ever|im so tired of|i cant take this|i can't take this|so stressed|stressing me out)\b/)) return 'venting';
+  if (has(t, /\b(need advice|what should i do|help me decide|advice please|should i .+ or )\b/)) return 'advice';
+  if (has(t, /\b(guess what|i finally|i just (won|passed|aced|got the job|got promoted|got a promotion)|we won the|i did it|i won|got promoted|new personal record|hit a pr)\b/)) return 'bragging';
+  if (has(t, /\b(so basically|long story|you wont believe|you won'?t believe|story time|guess what happened|yesterday i|last night i|so i was)\b/)) return 'storyReact';
+  if (has(t, /\b(who invented|when did|how many|how much is|capital of|what year|who wrote|how tall is|how old is)\b/)) return 'factQuestion';
   if (has(t, /\b(what do you think|your (take|opinion|thoughts)|thoughts on|would you rather|should i|best|worst|favorite|favourite|rate (it|this|that)|do you like|you like)\b/)) return 'opinion';
   if (has(t, /\b(bored|boring|nothing to do|so dull)\b/)) return 'bored';
   if (has(t, /\b(hungry|starving|pizza|burger|wings|snack|snacks|food|eat|eating|dinner|lunch|breakfast|tacos|sushi|ramen|fries|chicken|meal)\b/)) return 'food';
@@ -555,20 +728,89 @@ export function classifyMessage(text) {
   return 'statement';
 }
 
+
+// Full read of a message: intent + topic + negation + question type
+// + niche. This drives accurate replies and the accuracy test table.
+export function analyzeMessage(text) {
+  const normalized = expandAbbreviations(text);
+  const category = classifyMessage(text);
+  const negated = /\b(dont|don't|do not|never|not|no longer|cant|can't|wont|won't)\b/.test(normalized);
+  let questionType = null;
+  if (category === 'yesNo') questionType = 'yesNo';
+  else if (category === 'opinion') questionType = 'opinion';
+  else if (category === 'factQuestion') questionType = 'fact';
+  else if (category === 'why') questionType = 'why';
+  else if (category === 'how') questionType = 'how';
+  else if (category === 'question' || normalized.endsWith('?')) questionType = 'open';
+  // Topic: preference phrase first ("i dont like pineapple pizza"),
+  // then the generic extractor.
+  let topic = null;
+  const pref = normalized.match(/\b(?:like|love|hate|dislike|enjoy|adore|stand)\s+([a-z0-9' -]{3,40})/)?.[1];
+  if (pref && ['likeReact', 'dislikeReact'].includes(category)) {
+    topic = pref.replace(/\b(so much|at all|anymore|fr|for real|right now).*$/, '').trim() || null;
+  }
+  if (!topic) topic = extractTopic(normalized);
+  const letters = String(text ?? '').replace(/[^a-zA-Z]/g, '');
+  const caps = letters.length >= 4
+    && letters === letters.toUpperCase();
+  return {
+    category, topic, negated, questionType, caps, normalized,
+    niche: detectNiche(normalized)?.name ?? null
+  };
+}
+
+const LIKE_TOPIC = [
+  '{topic}?? elite taste, respect', 'oh {topic} is actually goated',
+  'valid, {topic} clears', '{topic} enjoyer, we locked in',
+  'say less, {topic} is top tier', 'finally someone who gets {topic}'
+];
+const DISLIKE_TOPIC = [
+  'nah {topic} is actually cooked, valid', '{topic} slander is deserved honestly',
+  'yeah {topic} aint it at all', 'respect, {topic} is mid at best',
+  'we united against {topic} in this chat', '{topic} hate is justified, carry on'
+];
+
 // A contextual slang reply to a human (or bot) message.
 export function replyLine(bot, text, {
-  rng = Math.random, recent = null, speaker = null, fromBot = false
+  rng = Math.random, recent = null, speaker = null, fromBot = false,
+  vibe = 'normal', ownerTrends = []
 } = {}) {
-  let category = classifyMessage(text);
+  const read = analyzeMessage(text);
+  let category = read.category;
   if (category === 'yesNo') category = rng() < 0.62 ? 'yes' : 'no';
   if (fromBot && ['statement', 'agree', 'disagree', 'question'].includes(category)) {
     category = rng() < 0.55 ? 'banterReply' : category;
   }
+  // Niche/trend awareness: when they mention a niche (ranked, anime,
+  // sneakers...) answer from that pack often — density scales with
+  // vibe, never every message. Owner-added trends get referenced too.
+  const nicheCats = ['statement', 'gaming', 'food', 'money',
+    'schoolWork', 'bored', 'takes'];
+  if (!fromBot && read.niche && nicheCats.includes(category)
+    && rng() < 0.45 + trendChance(vibe)) {
+    const line = nicheLine(bot, read.niche, { rng });
+    if (line) return line;
+  }
+  if (!fromBot && ownerTrends.length && category === 'statement' && rng() < trendChance(vibe) * 0.5) {
+    const trend = ownerTrends[Math.floor(rng() * ownerTrends.length) % ownerTrends.length];
+    if (read.normalized.includes(String(trend).toLowerCase().split(' ')[0])) {
+      return `${trend} is actually crazy rn, chat thoughts`;
+    }
+  }
+  // Like/dislike replies name the actual thing, with the right sign.
+  if (read.topic && (category === 'likeReact' || category === 'dislikeReact')) {
+    const bank = category === 'likeReact' ? LIKE_TOPIC : DISLIKE_TOPIC;
+    return fill(bank[Math.floor(rng() * bank.length) % bank.length], { topic: read.topic });
+  }
   const topicCats = ['opinion', 'question', 'statement', 'food', 'gaming',
-    'money', 'schoolWork', 'bored', 'takes', 'banterReply', 'agree', 'disagree'];
-  const topic = topicCats.includes(category) ? extractTopic(text) : null;
+    'money', 'schoolWork', 'bored', 'takes', 'banterReply', 'agree', 'disagree',
+    'likeReact', 'dislikeReact', 'factQuestion', 'why', 'how'];
+  const topic = topicCats.includes(category) ? read.topic : null;
+  // Opinion/question replies must take on THAT topic, not a random one.
+  const topicChance = category === 'factQuestion' ? 0
+    : ['opinion', 'question'].includes(category) && topic ? 0.9 : 0.3;
   let line = generateLine(bot, {
-    category, rng, topic, name: fromBot ? speaker : null, recent, topicChance: 0.3
+    category, rng, topic, name: fromBot ? speaker : null, recent, topicChance
   });
   // Sometimes bounce it back so it feels like a conversation.
   if (!fromBot && rng() < 0.22
@@ -617,7 +859,7 @@ export const resetVoices = () => voices.clear();
 // A short exchange where bots actually talk to each other: opener,
 // then each next line reacts to the previous line's category, names
 // get dropped, no line repeats inside the exchange.
-export function banterExchange(bots, { turns = 4, topic = null, rng = Math.random } = {}) {
+export function banterExchange(bots, { turns = 4, topic = null, rng = Math.random, ownerTrends = [] } = {}) {
   const cast = (Array.isArray(bots) ? bots : [bots]).filter(Boolean);
   if (cast.length < 2) return [];
   const subject = topic || pick(rng, BANTER_TOPICS);
@@ -646,7 +888,10 @@ export function banterExchange(bots, { turns = 4, topic = null, rng = Math.rando
     else category = pick(rng, ['banterReply', 'agree', 'disagree', 'roast', 'hype', 'questionBack', 'takes']);
 
     const name = i === 0 ? otherLabel : (rng() < 0.45 ? String(prev?.label ?? otherLabel) : null);
-    let text = voice.line(category, { topic: subject, name, topicChance: i === 0 ? 0.55 : 0.16 });
+    // Openers sometimes pull from the bot's favorite niche / live trends.
+    let text = i === 0 && rng() < 0.35
+      ? nicheBanter(bot, { rng, ownerTrends })
+      : voice.line(category, { topic: subject, name, topicChance: i === 0 ? 0.55 : 0.16 });
     let guard = 0;
     while (used.has(text) && guard++ < 10) {
       text = voice.line(category, { topic: subject, name, topicChance: i === 0 ? 0.55 : 0.16 });
@@ -660,15 +905,41 @@ export function banterExchange(bots, { turns = 4, topic = null, rng = Math.rando
   return out;
 }
 
-// Rough size of the combinatorial space, for README/doctor bragging.
+// Honest reachable-space count: unique cores x opener options x
+// tail options, applying generateLine's actual suppression rules
+// (no opener before yo/aye/ok/... cores, no tail after a question,
+// a tail the core already ends with adds nothing). Topic-template
+// lines, emoji variants, and question-back appends are NOT counted,
+// so this is a lower bound on unique replies.
+const OPENER_SUPPRESSED = new Set(['yo', 'aye', 'ok', 'nah', 'wait', 'listen', 'bet', 'damn', 'hmm']);
+export function combinatorialSpace() {
+  const openers = [...new Set(OPENERS)];
+  const tails = [...new Set(TAILS)];
+  const cores = new Set();
+  for (const bank of Object.values(BANKS)) for (const c of bank) cores.add(c);
+  let total = 0;
+  for (const core of cores) {
+    const first = core.toLowerCase().split(/\s+/)[0];
+    let openerOptions = OPENER_SUPPRESSED.has(first) ? 1 : openers.length;
+    if (!OPENER_SUPPRESSED.has(first) && openers.includes(first)) openerOptions -= 1;
+    let tailOptions = core.trim().endsWith('?') ? 1 : tails.length;
+    if (tailOptions > 1) {
+      const lower = core.toLowerCase();
+      tailOptions -= tails.filter((t) => t && lower.endsWith(t)).length;
+    }
+    total += openerOptions * tailOptions;
+  }
+  return total;
+}
+
 export function lineBankStats() {
   const cores = Object.values(BANKS).reduce((n, arr) => n + arr.length, 0);
   return {
     categories: CATEGORIES.length,
     cores,
     topicCores: TOPIC_CORES.length,
-    openers: OPENERS.length,
-    tails: TAILS.length,
-    combinations: cores * OPENERS.length * TAILS.length
+    openers: new Set(OPENERS).size,
+    tails: new Set(TAILS).size,
+    combinations: combinatorialSpace()
   };
 }

@@ -6,7 +6,7 @@ import { store } from './store.js';
 import { attachEars, kill, killAll, live, spawn, spawnAll } from './army.js';
 import { connections, join } from './voice.js';
 import { followers, onVoiceState, restoreFollowers, route, trackMessage } from './commands.js';
-import { reactAll, runConvo, startSession } from './chat.js';
+import { noteVoiceEvent, reactAll, runConvo, startSession } from './chat.js';
 import { cfg, guildCfg, saveState } from './state.js';
 import { refresh, start as startAutopilot, stop as stopAutopilot } from './autopilot.js';
 import { applyMode, clamp, redactTokens } from './util.js';
@@ -69,6 +69,12 @@ mother.once(Events.ClientReady, async () => {
       .addSubcommand((s) => s.setName('reply').setDescription('Bots chime in on people here (ambient)'))
       .addSubcommand((s) => s.setName('react').setDescription('Bots react to people here'))
       .addSubcommand((s) => s.setName('autochat').setDescription('Bots talk to each other here'))
+      .addSubcommand((s) => s.setName('vibe').setDescription('Channel energy: chill, normal, or chaotic')
+        .addStringOption((o) => o.setName('level').setDescription('Energy level').setRequired(true)
+          .addChoices(
+            { name: 'chill', value: 'chill' },
+            { name: 'normal', value: 'normal' },
+            { name: 'chaotic', value: 'chaotic' })))
       .addSubcommand((s) => s.setName('off').setDescription('All modes + interaction off here')));
 
   await mother.application.commands.set([cmd.toJSON()]);
@@ -207,6 +213,11 @@ mother.on(Events.InteractionCreate, async (i) => {
 
     if (i.options.getSubcommandGroup(false) === 'mode') {
       const c = cfg(i.channelId);
+      if (sub === 'vibe') {
+        c.vibe = i.options.getString('level');
+        saveState(); refresh();
+        return i.editReply(`vibe ${c.vibe} here.`);
+      }
       applyMode(c, sub); // only the named mode; 'off' clears all
       saveState(); refresh();
       return i.editReply(sub === 'off' ? 'all modes + interaction off here.' : `${sub} on.`);
@@ -222,7 +233,24 @@ mother.on(Events.MessageCreate, async (m) => {
   await route(m).catch((e) => { log.error('cmd', e.message); m.react('⚠️').catch(() => {}); });
 });
 
-mother.on(Events.VoiceStateUpdate, (o, n) => onVoiceState(o, n).catch(() => {}));
+mother.on(Events.VoiceStateUpdate, (o, n) => {
+  onVoiceState(o, n).catch(() => {});
+  // VC awareness in text: a human joining VC sometimes gets a line
+  // in a text channel the army is active in (hard rate limit inside).
+  if (!o.channelId && n.channelId && n.member && !n.member.user.bot) {
+    const guild = n.guild;
+    const channel = guild.systemChannel
+      ?? guild.channels.cache.find((ch) => ch.isTextBased?.() && ch.viewable);
+    if (channel) {
+      noteVoiceEvent({
+        guildId: guild.id,
+        userName: n.member.displayName,
+        joined: true,
+        channel
+      }).catch(() => {});
+    }
+  }
+});
 
 let closing = false;
 const shutdown = async (sig) => {

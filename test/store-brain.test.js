@@ -9,6 +9,7 @@ import path from 'node:path';
 const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'jarvis-army-test-'));
 process.env.MOTHER_TOKEN = 'dummy-mother-token';
 process.env.OWNER_ID = '123456789012345678';
+process.env.AI_MODE = 'free'; // explicit opt-in: AI is off by default
 process.env.LLM_BASE_URL = 'https://llm.example.test/v1/'; // trailing slash on purpose
 process.env.LLM_API_KEY = 'dummy-llm-key';
 process.env.LLM_MODEL = 'test-model';
@@ -102,7 +103,7 @@ test('think posts to a clean URL with persona, trait, and a timeout signal', asy
   assert.equal(requests[0].url, 'https://llm.example.test/v1/chat/completions');
   assert.ok(requests[0].signal instanceof AbortSignal);
   const sys = requests[0].body.messages[0].content;
-  assert.match(sys, /Designation: jarvis/);
+  assert.match(sys, /You are jarvis, one bot in a crew/);
   assert.match(sys, /Trait: /);
   assert.ok(sys.includes(brain.traitFor('jarvis')));
 });
@@ -162,7 +163,7 @@ test('think works with no LLM configured at all (local slang)', async () => {
   const saved = config.llm;
   config.llm = null;
   try {
-    assert.equal(brain.brainMode(), 'local slang');
+    assert.match(brain.brainMode(), /local slang \(AI off/);
     requests = [];
     const out = await brain.think(rec,
       { speaker: 'Jiah', text: 'what do you think about ranked', contextId: 'text:local' });

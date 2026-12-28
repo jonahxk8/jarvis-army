@@ -7,6 +7,12 @@ state.guilds ??= {};
 // saved before the field existed. !quiet flips the global default off
 // so brand-new channels stay quiet too; !interact overrides per channel.
 state.interactDefault ??= true;
+// Overhaul (v2): people memory + bot society, persisted in state.json.
+// Bounded in social.js; anyone can wipe theirs with "jarvis forget me".
+state.people ??= {};
+state.botSocial ??= {};
+// Owner-added live trends (!trend add), woven into banter/replies.
+state.trends = Array.isArray(state.trends) ? state.trends.slice(0, 50) : [];
 
 let timer = null;
 export function saveState() {
@@ -20,6 +26,7 @@ export function saveState() {
 // army actually talks amongst itself without owner setup.
 const DEFAULTS = {
   reply: false, react: false, autoChat: null, reactRate: 0.15, // interact: see cfg()
+  vibe: 'normal', // chill | normal | chaotic — scales liveliness, never the budget
   emojis: ['🐰', '😂', '💀', '🔥', '👀', '🤖', '😭', '🫡']
 };
 
@@ -29,6 +36,7 @@ export function cfg(channelId) {
   c.emojis ??= [...DEFAULTS.emojis];
   c.interact ??= state.interactDefault;
   if (c.autoChat === undefined) c.autoChat = null;
+  if (!['chill', 'normal', 'chaotic'].includes(c.vibe)) c.vibe = 'normal';
   return c;
 }
 
@@ -59,12 +67,27 @@ export function banterAllowed(c, { humanActive = false } = {}) {
 // banter-auto forever. Convert those to auto (null) exactly once;
 // an explicit !autochat off after the migration sticks.
 export function migrateState(target) {
-  if (target.banterVersion >= 1) return false;
-  for (const c of Object.values(target.channels ?? {})) {
-    if (c.autoChat === false) c.autoChat = null;
+  let changed = false;
+  if (!(target.banterVersion >= 1)) {
+    for (const c of Object.values(target.channels ?? {})) {
+      if (c.autoChat === false) c.autoChat = null;
+    }
+    target.banterVersion = 1;
+    changed = true;
   }
-  target.banterVersion = 1;
-  return true;
+  // v2 (chat overhaul): people memory, bot society, per-channel vibe.
+  // Old state.json files load cleanly; nothing existing is touched.
+  if (!(target.stateVersion >= 2)) {
+    target.people ??= {};
+    target.botSocial ??= {};
+    target.trends ??= [];
+    for (const c of Object.values(target.channels ?? {})) {
+      if (!['chill', 'normal', 'chaotic'].includes(c.vibe)) c.vibe = 'normal';
+    }
+    target.stateVersion = 2;
+    changed = true;
+  }
+  return changed;
 }
 if (migrateState(state)) saveState();
 
@@ -73,7 +96,7 @@ export const autoJoinGuilds = () =>
 
 // Counts for !doctor: channels with each mode on, autojoin guilds.
 export function modeCounts() {
-  const counts = { reply: 0, react: 0, autoChat: 0, banterAuto: 0, banterOff: 0, autoJoin: 0, interact: 0, interactOff: 0 };
+  const counts = { reply: 0, react: 0, autoChat: 0, banterAuto: 0, banterOff: 0, autoJoin: 0, interact: 0, interactOff: 0, vibeChill: 0, vibeNormal: 0, vibeChaotic: 0 };
   for (const c of Object.values(state.channels)) {
     if (c.reply) counts.reply++;
     if (c.react) counts.react++;
@@ -82,6 +105,9 @@ export function modeCounts() {
     else counts.banterAuto++;
     if (c.interact === false) counts.interactOff++;
     else counts.interact++;
+    if (c.vibe === 'chill') counts.vibeChill++;
+    else if (c.vibe === 'chaotic') counts.vibeChaotic++;
+    else counts.vibeNormal++;
   }
   counts.autoJoin = autoJoinGuilds().length;
   return counts;
