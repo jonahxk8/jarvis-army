@@ -4,7 +4,7 @@ import path from 'node:path';
 import { config, log } from './core.js';
 
 const DIR = path.resolve(config.dataDir);
-const FILE = path.join(DIR, 'tokens.json');
+const TOKENS = path.join(DIR, 'tokens.json');
 fs.mkdirSync(DIR, { recursive: true });
 
 const key = config.tokensKey ? crypto.createHash('sha256').update(config.tokensKey).digest() : null;
@@ -27,18 +27,23 @@ const unseal = (raw) => {
   return JSON.parse(Buffer.concat([d.update(Buffer.from(body, 'base64')), d.final()]).toString());
 };
 
-let state = { bots: [] };
-if (fs.existsSync(FILE)) {
-  try { state = { bots: [], ...unseal(fs.readFileSync(FILE, 'utf8')) }; }
-  catch (e) { log.error('store read failed —', e.message); }
+export function loadJson(name, fallback) {
+  const f = path.join(DIR, name);
+  if (!fs.existsSync(f)) return fallback;
+  try { return { ...fallback, ...unseal(fs.readFileSync(f, 'utf8')) }; }
+  catch (e) { log.error(`store ${name} —`, e.message); return fallback; }
 }
-state.bots ??= [];
 
-const save = () => {
-  const tmp = `${FILE}.tmp`;
-  fs.writeFileSync(tmp, seal(state), { mode: 0o600 });
-  fs.renameSync(tmp, FILE);
-};
+export function saveJson(name, value) {
+  const f = path.join(DIR, name);
+  const tmp = `${f}.tmp`;
+  fs.writeFileSync(tmp, seal(value), { mode: 0o600 });
+  fs.renameSync(tmp, f);
+}
+
+let state = loadJson('tokens.json', { bots: [] });
+state.bots ??= [];
+const save = () => saveJson('tokens.json', state);
 
 export const store = {
   all: () => state.bots,
@@ -77,7 +82,7 @@ export const store = {
       if (!token || this.has(token)) continue;
       try { this.add({ token, label }); n++; } catch { /* dup */ }
     }
-    if (n) log.info(`imported ${n} token(s) from BOOTSTRAP_TOKENS`);
+    if (n) log.info(`imported ${n} token(s)`);
     return n;
   }
 };
