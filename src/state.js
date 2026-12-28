@@ -1,6 +1,8 @@
 import { loadJson, saveJson } from './store.js';
 import { normalizeSpeed } from './speed.js';
 import { ensureConfigState, normalizeAutomation } from './config.js';
+import { normalizeChannelAccess } from './channels.js';
+import { ensureV3State } from './v3.js';
 
 export const state = loadJson('state.json', { channels: {}, guilds: {} });
 state.channels ??= {};
@@ -23,8 +25,9 @@ state.chatSpeed = normalizeSpeed(state.chatSpeed);
 // bot record in tokens.json.
 state.presenceEnabled ??= true;
 state.sleepEnabled ??= true;
-// Config system (v2.7.0): groups, custom presets, automation.
-ensureConfigState(state);
+// Config system (v2.7.0) + v3 systems: groups, presets,
+// automation, advanced/activity/progression/lore/converse slices.
+ensureV3State(state);
 
 let timer = null;
 export function saveState() {
@@ -79,6 +82,13 @@ export function guildCfg(guildId) {
   // Guild channel-defaults (config resolution: channel > group >
   // guild defaults > global). Written by global presets/panel.
   g.defaults = (g.defaults && typeof g.defaults === 'object') ? g.defaults : {};
+  // Channel allowlist (v2.8.0): mode 'all' (default, current
+  // behavior) or 'allowlist' — bots only operate in listed
+  // text/voice channels. Owner commands + DMs always work.
+  g.channelAccess = normalizeChannelAccess(g.channelAccess);
+  if (!g.activity || typeof g.activity !== 'object') {
+    ensureV3State(state);
+  }
   return g;
 }
 
@@ -168,6 +178,26 @@ export function migrateState(target) {
       g.defaults = (g.defaults && typeof g.defaults === 'object') ? g.defaults : {};
     }
     target.stateVersion = 5;
+    changed = true;
+  }
+  // v6 (v2.8.0): per-guild channel allowlist (default mode 'all',
+  // so existing servers see no behavior change) + group leaders
+  // (normalizeGroup in ensureConfigState promotes first member).
+  if (!(target.stateVersion >= 6)) {
+    ensureConfigState(target);
+    for (const g of Object.values(target.guilds ?? {})) {
+      g.channelAccess = normalizeChannelAccess(g.channelAccess);
+    }
+    target.stateVersion = 6;
+    changed = true;
+  }
+  // v7 (v3.0.0): 12-phase systems — kill switches, advanced social
+  // state, per-guild activity/events, progression/onboarding, lore,
+  // converse debates. Legacy quest/prediction/DM-opt-in data is
+  // purged by the module ensurers; existing settings untouched.
+  if (!(target.stateVersion >= 7)) {
+    ensureV3State(target, { now: Date.now() });
+    target.stateVersion = 7;
     changed = true;
   }
   return changed;

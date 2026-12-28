@@ -16,6 +16,14 @@
 // sleep, chat speed) sit underneath everything.
 
 import { normalizeSpeed } from './speed.js';
+import { normalizeChannelLists } from './channels.js';
+import {
+  EVENT_TYPE_LIST, INTERVENTION_KINDS, ensureActivityState,
+  normalizeActivityConfig
+} from './activity.js';
+import {
+  ensureProgressionState, setProgressionEnabled
+} from './progression.js';
 
 export const VIBES = ['chill', 'normal', 'chaotic'];
 const bool = (v) => (v === undefined ? undefined : Boolean(v));
@@ -47,14 +55,16 @@ export const CHANNEL_SETTINGS = {
   repeatRate: { label: 'Repeat rate', normalize: (v) => clampNum(v, 0, 1) },
   reactRate: { label: 'Reaction rate', normalize: (v) => clampNum(v, 0.02, 1) },
   banterScale: { label: 'Banter frequency', normalize: (v) => clampNum(v, 0.25, 4) },
-  revival: { label: 'Dead-chat revival', normalize: bool }
+  revival: { label: 'Dead-chat revival', normalize: bool },
+  // Speak text replies aloud in voice (per-bot TTS voice profile).
+  speakReplies: { label: 'Speak replies', normalize: bool }
 };
 export const CHANNEL_KEYS = Object.keys(CHANNEL_SETTINGS);
 
 export const CHANNEL_DEFAULTS = Object.freeze({
   interact: true, reply: false, react: false, autoChat: null,
   vibe: 'normal', speed: null, repeatEnabled: true, repeatRate: 0.08,
-  reactRate: 0.15, banterScale: 1, revival: true
+  reactRate: 0.15, banterScale: 1, revival: true, speakReplies: false
 });
 
 // Global toggles living directly on state.
@@ -135,7 +145,9 @@ export function ensureConfigState(state) {
     && typeof state.customPresets === 'object'
     && !Array.isArray(state.customPresets)) ? state.customPresets : {};
   state.automation = normalizeAutomation(state.automation);
-  for (const g of Object.values(state.groups)) normalizeGroup(g);
+  for (const [key, g] of Object.entries(state.groups)) {
+    state.groups[key] = normalizeGroup(g);
+  }
   return state;
 }
 
@@ -201,7 +213,74 @@ export function resolveSetting(state, key, {
 //   global  — channel settings to every known channel + guild
 //             defaults, plus guild/global/automation parts
 //   group   — the group-mappable parts (vibe/speed + automation
-//             toggles) onto one squad
+//             toggles) onto one squad. A group preset never flips
+//             global systems/activity/progression.
+// Systems/activity/progression bundles only land at global scope:
+// systems + progression are army-wide, activity config is written
+// to every known guild (it is stored per guild). Channel scope
+// stays channel settings only, exactly as before.
+
+// System kill switches a preset may flip (state.systems). Mirrors
+// v3.js SYSTEM_KEYS — config.js cannot import v3.js (v3 imports
+// config), so keep the two lists in sync. Unknown keys in a
+// hand-edited/custom preset are ignored on apply.
+export const PRESET_SYSTEM_KEYS = Object.freeze([
+  'activity', 'events', 'converse', 'advanced', 'realism', 'content',
+  'retention', 'voiceLife', 'slangLearning', 'progression', 'engine'
+]);
+
+const systemsBundle = (off = []) => Object.fromEntries(
+  PRESET_SYSTEM_KEYS.map((key) => [key, !off.includes(key)]));
+
+const boolMap = (keys, value, overrides = {}) => Object.fromEntries(
+  keys.map((key) => [key,
+    overrides[key] !== undefined ? Boolean(overrides[key]) : Boolean(value)]));
+
+// Activity bundle shape (also what snapshotPreset writes):
+//   { config: { enabled, scheduler: {enabled}, interventions: {kind:bool},
+//               events: {enabled}, chaosHour: {enabled} },
+//     events: { [eventType]: bool } }
+// `interventions`/`eventTypes` accept a bool (all kinds/types) or
+// an overrides map on top of `interventionsDefault`.
+function activityBundle({
+  enabled = true, scheduler = enabled, interventions = enabled,
+  interventionsDefault = interventions, events = enabled,
+  eventTypes = events, chaosHour = false
+} = {}) {
+  const interventionMap = typeof interventions === 'object'
+    ? boolMap(INTERVENTION_KINDS, interventionsDefault, interventions)
+    : boolMap(INTERVENTION_KINDS, interventions);
+  const eventMap = typeof eventTypes === 'object'
+    ? boolMap(EVENT_TYPE_LIST, events, eventTypes)
+    : boolMap(EVENT_TYPE_LIST, eventTypes);
+  return {
+    config: {
+      enabled: Boolean(enabled),
+      scheduler: { enabled: Boolean(scheduler) },
+      interventions: interventionMap,
+      events: { enabled: Boolean(events) },
+      chaosHour: { enabled: Boolean(chaosHour) }
+    },
+    events: eventMap
+  };
+}
+
+const ALL_ON = () => ({
+  systems: systemsBundle(),
+  activity: activityBundle({ chaosHour: true }),
+  progression: { enabled: true }
+});
+// Nothing proactive: activity/events/converse/retention off at the
+// kill-switch layer AND in the per-guild activity config.
+const QUIET_SYSTEMS = ['activity', 'events', 'converse', 'retention'];
+const QUIET = (extraOff = []) => ({
+  systems: systemsBundle([...QUIET_SYSTEMS, ...extraOff]),
+  activity: activityBundle({
+    enabled: false, scheduler: false, interventions: false,
+    events: false, eventTypes: false, chaosHour: false
+  }),
+  progression: { enabled: true }
+});
 
 export const BUILTIN_PRESETS = Object.freeze({
   chill: {
@@ -209,88 +288,105 @@ export const BUILTIN_PRESETS = Object.freeze({
     channel: {
       interact: true, reply: false, react: true, autoChat: null,
       vibe: 'chill', speed: 0.5, repeatEnabled: true, repeatRate: 0.03,
-      reactRate: 0.08, banterScale: 0.5, revival: true
+      reactRate: 0.08, banterScale: 0.5, revival: true, speakReplies: false
     },
-    automation: { banterScale: 0.5, revival: true }
+    automation: { banterScale: 0.5, revival: true },
+    systems: systemsBundle(),
+    activity: activityBundle({ chaosHour: false }),
+    progression: { enabled: true }
   },
   normal: {
     description: 'the default army: mean, awake, banter when people are around',
     channel: {
       interact: true, reply: false, react: false, autoChat: null,
       vibe: 'normal', speed: 1, repeatEnabled: true, repeatRate: 0.08,
-      reactRate: 0.15, banterScale: 1, revival: true
+      reactRate: 0.15, banterScale: 1, revival: true, speakReplies: false
     },
     guild: { welcomeEnabled: true },
     global: { presenceEnabled: true, sleepEnabled: true },
-    automation: { banterScale: 1, revival: true }
+    automation: { banterScale: 1, revival: true },
+    ...ALL_ON()
   },
   chaotic: {
-    description: 'brutal roasts, fast, banter always, repeat turned up',
+    description: 'brutal roasts, fast, banter always, chaos hour + events on',
     channel: {
       interact: true, reply: true, react: true, autoChat: true,
       vibe: 'chaotic', speed: 2, repeatEnabled: true, repeatRate: 0.2,
-      reactRate: 0.3, banterScale: 2, revival: true
+      reactRate: 0.3, banterScale: 2, revival: true, speakReplies: false
     },
-    automation: { banterScale: 2, revival: true }
+    automation: { banterScale: 2, revival: true },
+    ...ALL_ON()
   },
   'dead-chat': {
-    description: 'revive a quiet server: frequent banter + revival',
+    description: 'revive a quiet server: banter, revival, activity + events on',
     channel: {
       interact: true, reply: true, react: true, autoChat: true,
       vibe: 'normal', speed: 1, repeatEnabled: true, repeatRate: 0.08,
-      banterScale: 3, revival: true
+      banterScale: 3, revival: true, speakReplies: false
     },
-    automation: { autoMode: true, banterScale: 2, revival: true }
+    automation: { autoMode: true, banterScale: 2, revival: true },
+    ...ALL_ON()
   },
   'vc-party': {
     description: 'voice night: army awake, statuses on, welcome on (set !jtc / autojoin once)',
     channel: {
       interact: true, autoChat: null, vibe: 'chaotic', speed: 1,
-      repeatEnabled: true, repeatRate: 0.1, banterScale: 1.5
+      repeatEnabled: true, repeatRate: 0.1, banterScale: 1.5, speakReplies: true
     },
     guild: { welcomeEnabled: true },
     global: { presenceEnabled: true, sleepEnabled: false },
-    automation: { autoMode: true, banterScale: 1.5, revival: true }
+    automation: { autoMode: true, banterScale: 1.5, revival: true },
+    ...ALL_ON()
   },
   ghost: {
-    description: 'quiet but awake: answers when spoken to, nothing proactive',
+    description: 'answers when spoken to; activity/events/converse/retention off',
     channel: {
       interact: true, reply: false, react: false, autoChat: false,
       vibe: 'chill', repeatEnabled: false, repeatRate: 0,
-      banterScale: 0.25, revival: false
+      banterScale: 0.25, revival: false, speakReplies: false
     },
-    automation: { revival: false, banterScale: 0.25 }
+    automation: { revival: false, banterScale: 0.25 },
+    ...QUIET(['content', 'voiceLife'])
   },
   sleepy: {
-    description: 'sleep schedule + statuses, low activity',
+    description: 'sleep schedule + statuses, slow banter, events off',
     channel: {
       interact: true, autoChat: null, vibe: 'chill', speed: 0.5,
       repeatEnabled: true, repeatRate: 0.03, banterScale: 0.4,
-      revival: false
+      revival: false, speakReplies: false
     },
     global: { presenceEnabled: true, sleepEnabled: true },
-    automation: { banterScale: 0.4, revival: false }
+    automation: { banterScale: 0.4, revival: false },
+    systems: systemsBundle(['events', 'content', 'voiceLife']),
+    activity: activityBundle({
+      enabled: true, scheduler: true, interventionsDefault: false,
+      interventions: { question: true, 'hot-take': true, 'welcome-back': true },
+      events: false, eventTypes: false, chaosHour: false
+    }),
+    progression: { enabled: true }
   },
   raid: {
-    description: 'raid lockdown: no repeat/ambient/banter, welcome batching stays strict',
+    description: 'raid lockdown: no banter/activity/events/converse/retention',
     channel: {
       interact: true, reply: false, react: false, autoChat: false,
       vibe: 'normal', repeatEnabled: false, repeatRate: 0,
-      banterScale: 0.25, revival: false
+      banterScale: 0.25, revival: false, speakReplies: false
     },
     guild: { welcomeEnabled: true },
-    automation: { revival: false, banterScale: 0.25 }
+    automation: { revival: false, banterScale: 0.25 },
+    ...QUIET(['content', 'voiceLife', 'slangLearning'])
   },
   auto: {
-    description: 'auto mode: the sensible automation bundle, army runs itself',
+    description: 'auto mode: automation + activity/events/converse/retention on',
     channel: {
       interact: true, reply: false, react: true, autoChat: null,
       vibe: 'normal', speed: 1, repeatEnabled: true, repeatRate: 0.08,
-      reactRate: 0.15, banterScale: 1, revival: true
+      reactRate: 0.15, banterScale: 1, revival: true, speakReplies: false
     },
     guild: { welcomeEnabled: true },
     global: { presenceEnabled: true, sleepEnabled: true },
-    automation: { autoMode: true, activeHours: null, revival: true, banterScale: 1 }
+    automation: { autoMode: true, activeHours: null, revival: true, banterScale: 1 },
+    ...ALL_ON()
   }
 });
 
@@ -313,6 +409,89 @@ function applyChannelBundle(state, channelId, bundle, applied) {
       applied.push(key);
     }
   }
+}
+
+const isPlainObject = (v) =>
+  Boolean(v) && typeof v === 'object' && !Array.isArray(v);
+
+// Current kill switches, defaults on, progression kept in sync with
+// its own persisted flag (same rule as v3.ensureV3State).
+function currentSystems(state) {
+  const out = systemsBundle();
+  if (isPlainObject(state?.systems)) {
+    for (const key of PRESET_SYSTEM_KEYS) {
+      if (state.systems[key] !== undefined) out[key] = Boolean(state.systems[key]);
+    }
+  }
+  if (state?.progression?.enabled === false) out.progression = false;
+  return out;
+}
+
+// Merge one activity bundle into a guild's activity state. Partial
+// bundles merge section-by-section; flat aliases (schedulerEnabled,
+// eventsEnabled, chaosHourEnabled, top-level interventions/event
+// types) are accepted for hand-edited custom presets.
+function applyActivityBundle(guild, bundle) {
+  if (!isPlainObject(bundle)) return false;
+  guild.activity = isPlainObject(guild.activity) ? guild.activity : {};
+  ensureActivityState(guild.activity);
+  const act = guild.activity;
+  const cfg = isPlainObject(bundle.config) ? bundle.config : bundle;
+  const merged = {
+    ...act.config,
+    ...(cfg.enabled !== undefined ? { enabled: cfg.enabled } : {}),
+    scheduler: {
+      ...act.config.scheduler,
+      ...(isPlainObject(cfg.scheduler) ? cfg.scheduler : {}),
+      ...(cfg.schedulerEnabled !== undefined
+        ? { enabled: cfg.schedulerEnabled } : {})
+    },
+    interventions: {
+      ...act.config.interventions,
+      ...(isPlainObject(cfg.interventions) ? cfg.interventions
+        : isPlainObject(bundle.interventions) ? bundle.interventions : {})
+    },
+    events: {
+      ...act.config.events,
+      ...(isPlainObject(cfg.events) ? cfg.events : {}),
+      ...(cfg.eventsEnabled !== undefined
+        ? { enabled: cfg.eventsEnabled } : {})
+    },
+    chaosHour: {
+      ...act.config.chaosHour,
+      ...(isPlainObject(cfg.chaosHour) ? cfg.chaosHour : {}),
+      ...(cfg.chaosHourEnabled !== undefined
+        ? { enabled: cfg.chaosHourEnabled } : {})
+    }
+  };
+  act.config = normalizeActivityConfig(merged);
+  const eventTypes = isPlainObject(bundle.events) ? bundle.events
+    : isPlainObject(bundle.eventTypes) ? bundle.eventTypes
+      : isPlainObject(cfg.eventTypes) ? cfg.eventTypes : null;
+  if (eventTypes) {
+    for (const type of EVENT_TYPE_LIST) {
+      const v = eventTypes[type];
+      if (v === undefined) continue;
+      act.events.config[type].enabled = isPlainObject(v)
+        ? v.enabled !== false : Boolean(v);
+    }
+  }
+  return true;
+}
+
+function snapshotActivity(state, guildId) {
+  const guild = (guildId && state.guilds?.[guildId])
+    ?? Object.values(state.guilds ?? {})
+      .find((g) => isPlainObject(g?.activity)) ?? null;
+  if (!guild) return activityBundle({ chaosHour: true });
+  guild.activity = isPlainObject(guild.activity) ? guild.activity : {};
+  ensureActivityState(guild.activity);
+  return {
+    config: normalizeActivityConfig(guild.activity.config),
+    events: Object.fromEntries(EVENT_TYPE_LIST.map((type) => [
+      type, guild.activity.events.config[type].enabled !== false
+    ]))
+  };
 }
 
 // Apply a preset. ctx: { channelId, guildId, groupName }.
@@ -365,6 +544,46 @@ export function applyPreset(state, name, scope = 'channel', ctx = {}) {
       });
       applied.push('automation');
     }
+    // Kill switches + progression (army-wide). An explicit
+    // progression bundle wins over systems.progression; the two
+    // flags are always written in sync.
+    const progressionEnabled = typeof preset.progression === 'boolean'
+      ? preset.progression
+      : isPlainObject(preset.progression)
+        && preset.progression.enabled !== undefined
+        ? Boolean(preset.progression.enabled)
+        : isPlainObject(preset.systems)
+          && preset.systems.progression !== undefined
+          ? Boolean(preset.systems.progression) : undefined;
+    if (isPlainObject(preset.systems) || progressionEnabled !== undefined) {
+      state.systems = currentSystems(state);
+      if (isPlainObject(preset.systems)) {
+        for (const key of PRESET_SYSTEM_KEYS) {
+          if (preset.systems[key] !== undefined) {
+            state.systems[key] = Boolean(preset.systems[key]);
+          }
+        }
+        applied.push('systems');
+      }
+      if (progressionEnabled !== undefined) {
+        ensureProgressionState(state);
+        setProgressionEnabled(state, progressionEnabled);
+        state.systems.progression = progressionEnabled;
+        applied.push('progression');
+      }
+    }
+    // Activity config is per guild: a global preset writes it to
+    // every known guild (creating the ctx guild when named).
+    if (isPlainObject(preset.activity)) {
+      if (ctx.guildId) guildOf(state, ctx.guildId);
+      let landed = false;
+      for (const guild of Object.values(state.guilds)) {
+        if (isPlainObject(guild)) {
+          landed = applyActivityBundle(guild, preset.activity) || landed;
+        }
+      }
+      if (landed) applied.push('activity');
+    }
     applied.push(...Object.keys(preset.channel ?? {}));
     return { ok: true, name: preset.name, scope, applied };
   }
@@ -388,6 +607,7 @@ export function snapshotPreset(state, { channelId = null, guildId = null } = {})
   if (guildId && state.guilds?.[guildId]?.welcome) {
     guild.welcomeEnabled = state.guilds[guildId].welcome.enabled !== false;
   }
+  const systems = currentSystems(state);
   return {
     description: 'custom preset',
     channel,
@@ -397,7 +617,10 @@ export function snapshotPreset(state, { channelId = null, guildId = null } = {})
       sleepEnabled: state.sleepEnabled !== false,
       chatSpeed: normalizeSpeed(state.chatSpeed)
     },
-    automation: normalizeAutomation(state.automation)
+    automation: normalizeAutomation(state.automation),
+    systems,
+    activity: snapshotActivity(state, guildId),
+    progression: { enabled: systems.progression }
   };
 }
 
@@ -428,26 +651,47 @@ export function deleteCustomPreset(state, name) {
 // --- Groups (squads) -----------------------------------------------
 // Named sets of bots with their own settings + automation.
 // Membership is by bot id, so renames never break a group; a bot
-// can be in several groups.
+// can be in several groups. Every non-empty group has a leader
+// (leaderId, always a member): the first member by default, the
+// next member auto-promoted when the leader leaves. The leader
+// acts first for the group (JTC joins, group actions); when the
+// leader is asleep/offline the first available member is the
+// acting leader. settings.channels = { text, voice } optionally
+// restricts where the group may act (empty list = unrestricted
+// for that kind; intersected with the guild allowlist in
+// channels.js groupChannelAllowed).
 
 export const GROUP_SETTING_KEYS = [
   'vibe', 'speed', 'niche', 'sleepExempt',
-  'homeChannelId', 'vcChannelId', 'minHumans'
+  'homeChannelId', 'vcChannelId', 'minHumans', 'channels'
 ];
 export const GROUP_AUTOMATION_KEYS = [
   'autoBanter', 'autoJoinVc', 'welcomeDuty', 'repeatDuty'
 ];
 
 export function normalizeGroup(group) {
+  if (!group || typeof group !== 'object' || Array.isArray(group)) {
+    group = {};
+  }
   group.memberIds = Array.isArray(group.memberIds)
-    ? [...new Set(group.memberIds.map(String))] : [];
-  group.settings = (group.settings && typeof group.settings === 'object')
-    ? group.settings : {};
+    ? [...new Set(group.memberIds
+      .filter((id) => id != null && String(id).trim())
+      .map((id) => String(id).trim()))]
+    : [];
+  group.settings = (group.settings && typeof group.settings === 'object'
+    && !Array.isArray(group.settings)) ? group.settings : {};
+  group.settings.channels = normalizeChannelLists(group.settings.channels);
   group.automation = (group.automation && typeof group.automation === 'object')
     ? group.automation : {};
   for (const key of GROUP_AUTOMATION_KEYS) {
     group.automation[key] = Boolean(group.automation[key]);
   }
+  // Leader must be a member; legacy groups (no leaderId) and
+  // stale leaders (left/removed) fall back to the first member.
+  const leaderId = group.leaderId != null && String(group.leaderId).trim()
+    ? String(group.leaderId).trim() : null;
+  group.leaderId = leaderId && group.memberIds.includes(leaderId)
+    ? leaderId : (group.memberIds[0] ?? null);
   group.guildId ??= null;
   return group;
 }
@@ -495,8 +739,8 @@ export function createGroup(state, name, memberRefs = [], records = [], {
     else unknown.push(ref);
   }
   const group = normalizeGroup({
-    name: key, memberIds, settings: {}, automation: {},
-    guildId, createdAt: Date.now()
+    name: key, memberIds, leaderId: memberIds[0] ?? null,
+    settings: {}, automation: {}, guildId, createdAt: Date.now()
   });
   state.groups[key] = group;
   return { ok: true, group, unknown };
@@ -511,22 +755,123 @@ export function deleteGroup(state, name) {
 }
 
 export function groupMembership(state, name, ref, records, add) {
-  const group = getGroup(state, name);
-  if (!group) return { ok: false, error: `no group ${groupKey(name)}` };
+  const found = getGroup(state, name);
+  if (!found) return { ok: false, error: `no group ${groupKey(name)}` };
+  const group = normalizeGroup(found);
   const rec = resolveBotRef(records, ref);
   if (!rec) return { ok: false, error: `unknown bot ${ref}` };
   if (add) {
+    const wasEmpty = group.memberIds.length === 0;
     if (!group.memberIds.includes(rec.id)) group.memberIds.push(rec.id);
+    // First bot into an empty group leads it.
+    if (wasEmpty) group.leaderId = rec.id;
   } else {
+    const wasLeader = group.leaderId === rec.id;
     group.memberIds = group.memberIds.filter((id) => id !== rec.id);
+    // Leader left: next member in order is auto-promoted.
+    if (wasLeader) group.leaderId = group.memberIds[0] ?? null;
   }
-  return { ok: true, group, rec };
+  normalizeGroup(group);
+  return { ok: true, group, rec, leaderId: group.leaderId };
+}
+
+// Reassign the leader. The bot must already be a member —
+// leadership never silently adds bots to a group.
+export function setGroupLeader(state, name, ref, records) {
+  const found = getGroup(state, name);
+  if (!found) return { ok: false, error: `no group ${groupKey(name)}` };
+  const group = normalizeGroup(found);
+  const rec = resolveBotRef(records, ref);
+  if (!rec) return { ok: false, error: `unknown bot ${ref}`, group };
+  if (!group.memberIds.includes(rec.id)) {
+    return {
+      ok: false, group, rec,
+      error: `${rec.displayName ?? rec.label ?? rec.id} is not in group `
+        + `${group.name} — add them first, then make them leader`
+    };
+  }
+  group.leaderId = rec.id;
+  return { ok: true, group, rec, leaderId: group.leaderId };
+}
+
+// The group's leader id (first member when leaderId is missing or
+// stale), or the leader's record when `records` is given and
+// contains it. Null for an empty/missing group. Read-only: does
+// not normalize/mutate the group.
+export function leaderOf(group, records = null) {
+  if (!group || typeof group !== 'object') return null;
+  const memberIds = Array.isArray(group.memberIds)
+    ? group.memberIds.map(String) : [];
+  if (!memberIds.length) return null;
+  const leaderId = group.leaderId != null
+    && memberIds.includes(String(group.leaderId))
+    ? String(group.leaderId) : memberIds[0];
+  if (records) {
+    return records.find((b) => b.id === leaderId) ?? leaderId;
+  }
+  return leaderId;
+}
+
+const entryId = (entry) => {
+  const id = entry?.id ?? entry?.rec?.id;
+  return id != null && String(id).trim() ? String(id) : null;
+};
+
+// Who leads right now: the leader when available (present in
+// candidates, not asleep, not offline), else the first available
+// member in member order, else null. Returns the candidate entry
+// itself. inVoice does not disqualify here — a bot in voice can
+// still lead chat; voice callers filter candidates first (as
+// jtc.js selectGroup does). Non-member candidates never lead.
+export function actingLeader(group, candidates) {
+  if (!group || typeof group !== 'object') return null;
+  const memberIds = Array.isArray(group.memberIds)
+    ? group.memberIds.map(String) : [];
+  const byId = new Map();
+  for (const c of candidates ?? []) {
+    const id = entryId(c);
+    if (id && !byId.has(id)) byId.set(id, c);
+  }
+  const available = (id) => {
+    const c = byId.get(id);
+    return c && !c.asleep && !c.offline ? c : null;
+  };
+  const leaderId = leaderOf(group);
+  if (leaderId && available(leaderId)) return available(leaderId);
+  for (const id of memberIds) {
+    if (available(id)) return available(id);
+  }
+  return null;
+}
+
+// Order entries leader-first, then the rest in group member
+// order; non-members (and id-less entries) keep their relative
+// order after all members. Entries carry .id or .rec.id. Input
+// is not mutated.
+export function orderByLeader(group, entries) {
+  const list = [...(entries ?? [])];
+  if (!group || typeof group !== 'object') return list;
+  const memberIds = Array.isArray(group.memberIds)
+    ? group.memberIds.map(String) : [];
+  const leaderId = leaderOf(group);
+  const rank = (entry) => {
+    const id = entryId(entry);
+    if (!id) return Number.MAX_SAFE_INTEGER;
+    if (id === leaderId) return -1;
+    const i = memberIds.indexOf(id);
+    return i === -1 ? Number.MAX_SAFE_INTEGER : i;
+  };
+  return list
+    .map((entry, i) => ({ entry, i, rank: rank(entry) }))
+    .sort((a, b) => a.rank - b.rank || a.i - b.i)
+    .map(({ entry }) => entry);
 }
 
 // !group set <name> <key> <value> — value parsing per key.
 export function setGroupSetting(state, name, key, rawValue) {
-  const group = getGroup(state, name);
-  if (!group) return { ok: false, error: `no group ${groupKey(name)}` };
+  const found = getGroup(state, name);
+  if (!found) return { ok: false, error: `no group ${groupKey(name)}` };
+  const group = normalizeGroup(found);
   const k = String(key ?? '').trim();
   const raw = String(rawValue ?? '').trim();
   const onOff = () => {
@@ -588,6 +933,68 @@ export function setGroupSetting(state, name, key, rawValue) {
       group.settings.minHumans = Math.round(v);
       return { ok: true, group, key: k, value: group.settings.minHumans };
     }
+    case 'channels': {
+      // Group channel restriction. Accepts an object/array of
+      // parsed ids, 'none'/'off'/'clear' (unrestrict both kinds),
+      // or 'text:id1,id2 voice:id3' (mentions ok, bare ids count
+      // as text, 'voice:none' clears just that kind). Only kinds
+      // named in the value change; the other kind keeps its list.
+      // Empty list for a kind = no restriction for that kind.
+      if (rawValue && typeof rawValue === 'object') {
+        group.settings.channels = normalizeChannelLists(rawValue);
+        return {
+          ok: true, group, key: k,
+          value: { ...group.settings.channels }
+        };
+      }
+      if (/^(none|off|clear|all)$/i.test(raw)) {
+        group.settings.channels = { text: [], voice: [] };
+        return { ok: true, group, key: k, value: { text: [], voice: [] } };
+      }
+      const next = {
+        text: [...group.settings.channels.text],
+        voice: [...group.settings.channels.voice]
+      };
+      let touched = false;
+      for (const token of raw.split(/\s+/).filter(Boolean)) {
+        const m = token.match(/^(text|voice|vc)[:=](.*)$/i);
+        const kind = m
+          ? (m[1].toLowerCase() === 'text' ? 'text' : 'voice') : 'text';
+        const idsPart = m ? m[2] : token;
+        if (/^(none|off|clear)$/i.test(idsPart)) {
+          next[kind] = [];
+          touched = true;
+          continue;
+        }
+        const ids = normalizeChannelLists({
+          [kind]: idsPart.split(',').filter(Boolean)
+        })[kind];
+        // Bare non-id words are a typo, not a channel.
+        if (!ids.length || ids.some((id) => !/^\d+$/.test(id))) {
+          return {
+            ok: false,
+            error: 'channels takes text:<#id>,<#id> voice:<#id> (or none)'
+          };
+        }
+        next[kind] = ids;
+        touched = true;
+      }
+      if (!touched) {
+        return {
+          ok: false,
+          error: 'channels takes text:<#id>,<#id> voice:<#id> (or none)'
+        };
+      }
+      group.settings.channels = next;
+      return { ok: true, group, key: k, value: { ...next } };
+    }
+    case 'leader':
+      // Leadership has its own command (setGroupLeader) so it can
+      // validate membership; it is not a plain setting.
+      return {
+        ok: false,
+        error: 'leader is not a set key — use the group leader command'
+      };
     default:
       return {
         ok: false,
@@ -625,13 +1032,21 @@ export function filterDutyPool(state, job, pool, guildId = null) {
 
 // Human-readable one-liners for commands/panel.
 export const describeGroup = (group, records = []) => {
-  const names = group.memberIds.map((id) => {
+  normalizeGroup(group);
+  const nameOf = (id) => {
     const rec = records.find((b) => b.id === id);
-    return rec ? (rec.displayName ?? rec.label) : id;
-  });
+    return rec ? (rec.displayName ?? rec.label ?? id) : id;
+  };
+  const names = group.memberIds.map(nameOf);
   const auto = GROUP_AUTOMATION_KEYS.filter((k) => group.automation[k]);
+  const restricted = group.settings.channels.text.length
+    || group.settings.channels.voice.length;
   return `${group.name} — ${names.join(', ') || 'no bots'}`
+    + `${group.leaderId ? ` · leader ${nameOf(group.leaderId)}` : ''}`
     + `${group.settings.vibe ? ` · vibe ${group.settings.vibe}` : ''}`
     + `${group.settings.niche ? ` · niche ${group.settings.niche}` : ''}`
+    + `${restricted
+      ? ` · channels text ${group.settings.channels.text.length}`
+        + `/voice ${group.settings.channels.voice.length}` : ''}`
     + `${auto.length ? ` · auto: ${auto.join(', ')}` : ''}`;
 };

@@ -1,17 +1,32 @@
 import {
-  ChannelType, Client, Events, GatewayIntentBits, SlashCommandBuilder
+  ChannelType, Client, Events, GatewayIntentBits, Partials,
+  SlashCommandBuilder
 } from 'discord.js';
 import { config, log, setStats, startHealth } from './core.js';
 import { store } from './store.js';
-import { attachEars, kill, killAll, live, spawn, spawnAll } from './army.js';
-import { connections, join } from './voice.js';
+import {
+  attachEars, kill, killAll, live, refreshBotIdentity, spawn, spawnAll
+} from './army.js';
+import { connections, join, speak, voiceProfileForBot } from './voice.js';
 import {
   followers, handlePanelInteraction, onVoiceState, panelCtx,
   panelPayload, registerPanel, restoreFollowers, route, trackMessage
 } from './commands.js';
-import { handleMemberJoin, noteVoiceEvent, reactAll, runConvo, startSession } from './chat.js';
-import { cfg, guildCfg, saveState } from './state.js';
-import { refresh, start as startAutopilot, stop as stopAutopilot } from './autopilot.js';
+import {
+  contextStore, handleMemberJoin, humanActive, noteVoiceEvent,
+  onMotherMessage, reactAll, runConvo, startSession
+} from './chat.js';
+import * as chatNs from './chat.js';
+import { cfg, guildCfg, saveState, state } from './state.js';
+import {
+  noteMemberJoined, refresh, start as startAutopilot, stop as stopAutopilot
+} from './autopilot.js';
+import {
+  effectivePersonality, ensureV3State, recordHumanProgress, systemEnabled,
+  textGate, voiceGate
+} from './v3.js';
+import { vcFarewell, vcGreeting } from './content.js';
+import { listGroups } from './config.js';
 import { applyMode, clamp, redactTokens } from './util.js';
 import { awakeRecords, startAlive, stopAlive, wakeBot } from './alive.js';
 
@@ -21,12 +36,70 @@ const mother = new Client({
     GatewayIntentBits.GuildVoiceStates,
     GatewayIntentBits.GuildMessages,
     GatewayIntentBits.MessageContent,
-    GatewayIntentBits.GuildMembers
-  ]
+    GatewayIntentBits.GuildMembers,
+    GatewayIntentBits.GuildMessageReactions
+  ],
+  partials: [Partials.Message, Partials.Reaction, Partials.User]
+});
+
+// Spoken chat replies (!speak) need to know where each bot actually
+// is in voice and whether humans are there. Mother's caches are the
+// reliable source; chat never guesses VC presence without this.
+chatNs.setVoicePresenceProvider?.(() => {
+  const out = [];
+  for (const [botId, client] of live.entries()) {
+    const conn = client?.user?.id ? connections.get(client.user.id) : null;
+    const channelId = conn?.joinConfig?.channelId ?? null;
+    const guildId = conn?.joinConfig?.guildId ?? null;
+    if (!channelId || !guildId) continue;
+    const channel = mother.guilds.cache.get(guildId)
+      ?.channels?.cache?.get(channelId);
+    const humans = channel?.members
+      ? [...channel.members.values()]
+        .filter((m) => !m.user?.bot).map((m) => m.id)
+      : [];
+    out.push({ botId, guildId, channelId, humans });
+  }
+  return out;
 });
 
 const health = startHealth();
 setStats(() => ({ online: live.size, total: store.all().length, inVoice: connections.size }));
+
+// Mother-side Discord identity refresh for army bots. Mother has
+// GuildMembers even when an army app does not (intent tier >= 1),
+// so her member/user events are the reliable path for nickname /
+// username / global-name changes to reach the store — that is
+// what lets wake matching answer to the real Discord name ("Xo")
+// with no !rename. Matches store records by discordId; unknown
+// users (humans, other bots) are ignored. Never throws.
+function refreshArmyIdentity({ guildId = null, member = null, user = null } = {}) {
+  try {
+    const discordId = member?.id ?? member?.user?.id ?? user?.id ?? null;
+    const rec = store.byDiscordId(discordId);
+    if (!rec) return null;
+    return refreshBotIdentity(live.get(rec.id) ?? null, rec,
+      { guildId, member, user });
+  } catch (e) {
+    log.warn('identity', e.message);
+    return null;
+  }
+}
+
+// Ready sweep: capture identity/nicknames for every army bot
+// mother can see, including offline ones (their wake names are
+// then correct the moment they spawn). Only-if-changed writes.
+function sweepArmyIdentity() {
+  for (const guild of mother.guilds.cache.values()) {
+    for (const rec of store.all()) {
+      if (!rec.discordId) continue;
+      const member = guild.members.cache.get(rec.discordId);
+      if (member) {
+        refreshArmyIdentity({ guildId: guild.id, member });
+      }
+    }
+  }
+}
 
 const validEmoji = (emoji) =>
   /^<a?:\w{2,32}:\d{5,}>$/.test(emoji)
@@ -87,10 +160,14 @@ mother.once(Events.ClientReady, async () => {
     .addStringOption((o) => o.setName('page').setDescription('Open a category')
       .addChoices(
         ...['chat', 'voice', 'presence', 'welcome', 'pack', 'automation',
-          'groups', 'presets', 'pool'].map((name) => ({ name, value: name }))));
+          'groups', 'presets', 'pool', 'channels', 'personality',
+          'activity', 'progression', 'systems']
+          .map((name) => ({ name, value: name }))));
+  ensureV3State(state, { now: Date.now() });
   await mother.application.commands.set([cmd.toJSON(), configCmd.toJSON()]);
   store.importBootstrap(config.bootstrap);
   await spawnAll();
+  sweepArmyIdentity(); // real Discord names/nicknames into the store
   const following = restoreFollowers();
   if (following) log.info(`followers restored: ${following}`);
   startAutopilot(mother, () => followers.size > 0);
@@ -177,6 +254,9 @@ mother.on(Events.InteractionCreate, async (i) => {
       const ch = i.member?.voice?.channel;
       if (!rec || !live.has(rec.id)) return i.editReply('no such live bot.');
       if (!ch) return i.editReply('join a voice channel first.');
+      if (!voiceGate(state, i.guildId, ch.id)) {
+        return i.editReply('that vc is not on the allowlist.');
+      }
       const c = live.get(rec.id);
       wakeBot(rec);
       await join(c, ch.id);
@@ -185,14 +265,22 @@ mother.on(Events.InteractionCreate, async (i) => {
     }
 
     if (sub === 'chat') {
+      if (!textGate(state, i.guildId, i.channelId)) {
+        return i.editReply('this channel is not on the allowlist.');
+      }
       const user = i.options.getUser('user');
       const label = i.options.getString('label');
       const awakeIds = awakeRecords(store.all())
         .filter((r) => live.has(r.id)).map((r) => r.id);
+      const inGuild = awakeIds.filter((id) =>
+        !i.guildId || live.get(id)?.guilds.cache.has(i.guildId));
       const rec = label
         ? store.get(label)
-        : store.byId(awakeIds[Math.floor(Math.random() * awakeIds.length)]);
-      if (!rec || !live.has(rec.id)) return i.editReply('no bot available.');
+        : store.byId(inGuild[Math.floor(Math.random() * inGuild.length)]);
+      if (!rec || !live.has(rec.id)
+        || (i.guildId && !live.get(rec.id).guilds.cache.has(i.guildId))) {
+        return i.editReply('no bot available.');
+      }
       if (label) wakeBot(rec);
       const turns = clamp(i.options.getInteger('turns') ?? 12, 1, 25);
       startSession(i.channelId, user.id, rec.id, turns);
@@ -200,9 +288,13 @@ mother.on(Events.InteractionCreate, async (i) => {
     }
 
     if (sub === 'convo') {
+      if (!textGate(state, i.guildId, i.channelId)) {
+        return i.editReply('this channel is not on the allowlist.');
+      }
       const awakeIds = new Set(awakeRecords(store.all()).map((r) => r.id));
       const cast = [...live.values()]
-        .filter((c) => awakeIds.has(c.jarvis.id))
+        .filter((c) => awakeIds.has(c.jarvis.id)
+          && (!i.guildId || c.guilds.cache.has(i.guildId)))
         .sort(() => Math.random() - 0.5).slice(0, 2);
       if (cast.length < 2) return i.editReply('need two awake bots online (!wake all).');
       const [a, b] = cast.map((c) => store.byId(c.jarvis.id));
@@ -214,6 +306,9 @@ mother.on(Events.InteractionCreate, async (i) => {
     }
 
     if (sub === 'react') {
+      if (!textGate(state, i.guildId, i.channelId)) {
+        return i.editReply('this channel is not on the allowlist.');
+      }
       const emoji = i.options.getString('emoji').trim();
       if (!validEmoji(emoji)) return i.editReply('that is not a usable emoji.');
       if (!live.size) return i.editReply('no bots online.');
@@ -241,6 +336,9 @@ mother.on(Events.InteractionCreate, async (i) => {
       if (ch.type !== ChannelType.GuildVoice && ch.type !== ChannelType.GuildStageVoice) {
         return i.editReply('autojoin needs a voice channel.');
       }
+      if (!voiceGate(state, i.guildId, ch.id)) {
+        return i.editReply('that vc is not on the allowlist.');
+      }
       const min = clamp(i.options.getInteger('min') ?? 3, 0, config.maxBots);
       const max = clamp(i.options.getInteger('max') ?? 8, 0, config.maxBots);
       if (min > max) return i.editReply(`min (${min}) cannot be more than max (${max}).`);
@@ -266,34 +364,189 @@ mother.on(Events.InteractionCreate, async (i) => {
 mother.on(Events.MessageCreate, async (m) => {
   if (m.author.bot) return;
   trackMessage(m); // every human message, so !mock has something to mock
-  if (m.author.id !== config.ownerId) return;
-  if (!m.content.startsWith(config.prefix)) return;
-  await route(m).catch((e) => { log.error('cmd', e.message); m.react('⚠️').catch(() => {}); });
+  const isCommand = m.author.id === config.ownerId
+    && m.content.startsWith(config.prefix);
+  if (isCommand) {
+    await route(m).catch((e) => { log.error('cmd', e.message); m.react('⚠️').catch(() => {}); });
+    return; // commands only — never chat-reply to a !command
+  }
+  // Mother drives guild wake/chat. Army bots whose app lacks the
+  // Message Content intent (rec.limited) receive guild messages
+  // with empty content, so "hey zo" never reached them; mother
+  // has the intent and hands every human guild message to chat,
+  // which dedupes/defers against army clients that CAN see it
+  // (full-intent bots, mentions, DMs stay on the army path).
+  // Prefix messages from anyone are command-shaped: skip.
+  if (m.guildId && !m.content.startsWith(config.prefix)) {
+    await onMotherMessage(mother, m)
+      .catch((e) => log.warn('mother-wake', e.message));
+  }
 });
 
 // Welcome squad: mother has GuildMembers, so join events land here
 // even if some army apps lack the intent. Army bots with the intent
 // report the same join; chat.js dedupes/batches.
 mother.on(Events.GuildMemberAdd, (member) => {
+  // An army bot (re)joining: capture its identity/nickname here.
+  refreshArmyIdentity({ guildId: member.guild?.id, member });
   handleMemberJoin(member, mother).catch((e) => log.warn('welcome', e.message));
+  // Onboarding record + member milestone (in-server only, no DMs).
+  noteMemberJoined(member).catch((e) => log.warn('onboarding', e.message));
 });
+
+// Army-bot identity changes mother can see: nickname edits,
+// username/global-name changes, members becoming available, and
+// mother joining a guild where army bots already sit.
+mother.on(Events.GuildMemberUpdate, (_old, member) => {
+  refreshArmyIdentity({ guildId: member.guild?.id, member });
+});
+mother.on(Events.GuildMemberAvailable, (member) => {
+  refreshArmyIdentity({ guildId: member.guild?.id, member });
+});
+mother.on(Events.UserUpdate, (_old, user) => {
+  refreshArmyIdentity({ user });
+});
+mother.on(Events.GuildCreate, (guild) => {
+  for (const rec of store.all()) {
+    if (!rec.discordId) continue;
+    const member = guild.members.cache.get(rec.discordId);
+    if (member) refreshArmyIdentity({ guildId: guild.id, member });
+  }
+});
+
+// Reaction outcomes feed chat's learning (which bot lines land).
+mother.on(Events.MessageReactionAdd, async (reaction, user) => {
+  try {
+    if (!user || user.bot) return;
+    if (reaction.partial) await reaction.fetch().catch(() => null);
+    if (reaction.message?.partial) {
+      await reaction.message.fetch().catch(() => null);
+    }
+    const msg = reaction.message;
+    if (!msg?.guildId || !msg.channelId) return;
+    if (!textGate(state, msg.guildId, msg.channelId)) return;
+    const fn = chatNs.noteReactionOutcome;
+    if (typeof fn === 'function') {
+      await fn({
+        guildId: msg.guildId,
+        channelId: msg.channelId,
+        messageId: msg.id,
+        userId: user.id,
+        emoji: reaction.emoji?.name ?? null,
+        authorId: msg.author?.id ?? null,
+        at: Date.now()
+      });
+    }
+  } catch (e) { log.warn('reaction', e.message); }
+});
+
+// VC runtime: greetings/farewells by name from the host/leader bot
+// already in the channel, VC-minute progression, and the text-side
+// VC awareness line in an allowed, recently active channel.
+const vcJoinedAt = new Map(); // `${guildId}:${userId}` -> joinedAt
+const vcGreetAt = new Map(); // `${guildId}:${userId}` -> last greeting
+const vcChannelGreetAt = new Map(); // channelId -> last greeting
+
+function hostBotIn(guildId, channelId) {
+  const awake = new Set(awakeRecords(store.all()).map((r) => r.id));
+  const present = [...live.entries()]
+    .map(([id, client]) => ({ id, client, rec: store.byId(id) }))
+    .filter(({ id, client, rec }) => rec?.enabled && awake.has(id)
+      && connections.get(client.user.id)?.joinConfig.channelId === channelId
+      && connections.get(client.user.id)?.joinConfig.guildId === guildId);
+  if (!present.length) return null;
+  const leaderIds = new Set(listGroups(state)
+    .filter((g) => !g.guildId || g.guildId === guildId)
+    .map((g) => g.leaderId).filter(Boolean));
+  return present.find((e) => leaderIds.has(e.id)) ?? present[0];
+}
+
+function vcSpeak(guildId, channelId, userId, name, farewell) {
+  if (!systemEnabled(state, 'voiceLife')) return;
+  if (!voiceGate(state, guildId, channelId)) return;
+  const now = Date.now();
+  if (now - (vcGreetAt.get(`${guildId}:${userId}`) ?? 0) < 5 * 60_000) return;
+  if (now - (vcChannelGreetAt.get(channelId) ?? 0) < 45_000) return;
+  const host = hostBotIn(guildId, channelId);
+  if (!host) return;
+  vcGreetAt.set(`${guildId}:${userId}`, now);
+  vcChannelGreetAt.set(channelId, now);
+  const personality = effectivePersonality(state, host.rec);
+  const text = farewell
+    ? vcFarewell(name, personality) : vcGreeting(name, personality);
+  setTimeout(() => speak(host.client, text, voiceProfileForBot(host.rec),
+    { channelId, guildId, leader: true }), 800).unref?.();
+}
+
+function allowedActiveTextChannel(guild) {
+  const usable = [...guild.channels.cache.values()]
+    .filter((ch) => ch.isTextBased?.() && !ch.isThread?.() && ch.viewable
+      && textGate(state, guild.id, ch.id)
+      && (state.channels?.[ch.id]?.interact
+        ?? state.interactDefault) !== false);
+  if (!usable.length) return null;
+  usable.sort((a, b) =>
+    (contextStore.lastHumanAt(b.id) || (humanActive(b.id) ? 1 : 0))
+    - (contextStore.lastHumanAt(a.id) || (humanActive(a.id) ? 1 : 0)));
+  if (contextStore.lastHumanAt(usable[0].id) > 0) return usable[0];
+  const welcomeId = guildCfg(guild.id).welcome?.channelId;
+  return usable.find((ch) => ch.id === welcomeId)
+    ?? usable.find((ch) => ch.id === guild.systemChannelId)
+    ?? usable[0];
+}
 
 mother.on(Events.VoiceStateUpdate, (o, n) => {
   onVoiceState(o, n).catch(() => {});
-  // VC awareness in text: a human joining VC sometimes gets a line
-  // in a text channel the army is active in (hard rate limit inside).
-  if (!o.channelId && n.channelId && n.member && !n.member.user.bot) {
-    const guild = n.guild;
-    const channel = guild.systemChannel
-      ?? guild.channels.cache.find((ch) => ch.isTextBased?.() && ch.viewable);
+  const member = n.member ?? o.member;
+  if (!member) return;
+  if (member.user.bot) {
+    // Opportunistic: an army bot moving in VC refreshes its
+    // stored nickname for this guild (covers intent-tier gaps).
+    refreshArmyIdentity({
+      guildId: (n.guild ?? o.guild)?.id, member
+    });
+    return;
+  }
+  const guild = n.guild ?? o.guild;
+  if (!guild) return;
+  const now = Date.now();
+  const key = `${guild.id}:${member.id}`;
+  const name = member.displayName ?? member.user.username;
+
+  if (!o.channelId && n.channelId) {
+    vcJoinedAt.set(key, now);
+    if (vcJoinedAt.size > 2000) {
+      for (const [k, at] of vcJoinedAt) {
+        if (now - at > 12 * 60 * 60_000) vcJoinedAt.delete(k);
+      }
+    }
+    vcSpeak(guild.id, n.channelId, member.id, name, false);
+    const channel = allowedActiveTextChannel(guild);
     if (channel) {
       noteVoiceEvent({
-        guildId: guild.id,
-        userName: n.member.displayName,
-        joined: true,
-        channel
+        guildId: guild.id, userId: member.id, userName: name,
+        joined: true, channel
       }).catch(() => {});
     }
+  } else if (o.channelId && !n.channelId) {
+    const joinedAt = vcJoinedAt.get(key);
+    vcJoinedAt.delete(key);
+    if (joinedAt) {
+      const minutes = Math.min(180,
+        Math.floor((now - joinedAt) / 60_000));
+      if (minutes >= 1) {
+        recordHumanProgress(state, {
+          guildId: guild.id, userId: member.id, name,
+          source: 'vcMinute', units: minutes, now,
+          timeZone: config.sleepTz
+        });
+        saveState();
+      }
+    }
+    vcSpeak(guild.id, o.channelId, member.id, name, true);
+  } else if (o.channelId && n.channelId && o.channelId !== n.channelId) {
+    if (!vcJoinedAt.has(key)) vcJoinedAt.set(key, now);
+    vcSpeak(guild.id, n.channelId, member.id, name, false);
   }
 });
 
@@ -304,6 +557,8 @@ const shutdown = async (sig) => {
   log.warn(`${sig} — draining`);
   stopAutopilot();
   stopAlive();
+  ensureV3State(state, { now: Date.now() });
+  saveState();
   killAll();
   await new Promise((r) => setTimeout(r, 1500));
   mother.destroy(); health.close();

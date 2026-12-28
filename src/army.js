@@ -1,9 +1,19 @@
 import { Client, Events, GatewayIntentBits, Partials } from 'discord.js';
 import { config, log } from './core.js';
 import { store } from './store.js';
-import { destroyPlayer, getPlayer, join, leave, listen, speak, unlisten } from './voice.js';
+import {
+  connections, currentVoiceChannel, destroyPlayer, getPlayer, join, leave,
+  listen, speak, unlisten, voiceProfileForBot
+} from './voice.js';
 import { maySpeak, think } from './brain.js';
-import { handleMemberJoin, onMessage as chatMessage, setResponderPool } from './chat.js';
+import {
+  contextStore, handleMemberJoin, onMessage as chatMessage, setResponderPool
+} from './chat.js';
+import { state } from './state.js';
+import { systemEnabled, voiceGate } from './v3.js';
+import { listGroups } from './config.js';
+import { maybeSlangInsert, moodFor, vcOrder } from './advanced.js';
+import { soundboardBits, vcSilencePrompt, voiceGameLines } from './content.js';
 import { redactTokens } from './util.js';
 import { intentsForTier, isDisallowedIntentsError } from './intents.js';
 import { reapplyNickname, summarizeNickResults } from './names.js';
@@ -31,14 +41,163 @@ onSleepTransition(async (t) => {
   }
 });
 
+// --- real Discord identity ---------------------------------------
+//
+// Wake matching must answer to the name people actually see in
+// Discord (username "xo", global name "XO", a guild nickname),
+// not just the internal label / !rename displayName. Identity is
+// captured from Discord on spawn and refreshed on member/user
+// update events (army client here, mother in index.js) into the
+// store record; wakeNames are derived, never stored.
+
+const nameOf = (v) => (typeof v === 'string' && v.trim() ? v.trim() : null);
+
+// Every name this bot answers to, deduped case-insensitively:
+// label, rename display name, aliases, Discord username, global
+// display name, and every known guild nickname.
+export function wakeNamesFor(rec, client = null) {
+  const seen = new Set();
+  const out = [];
+  const push = (v) => {
+    const name = nameOf(v);
+    if (!name || seen.has(name.toLowerCase())) return;
+    seen.add(name.toLowerCase());
+    out.push(name);
+  };
+  push(rec?.label);
+  push(rec?.displayName);
+  for (const alias of rec?.aliases ?? []) push(alias);
+  push(client?.user?.username);
+  push(rec?.discordUsername);
+  push(client?.user?.globalName);
+  push(rec?.discordDisplayName);
+  push(client?.user?.displayName);
+  for (const nick of Object.values(rec?.nicknamesByGuild ?? {})) push(nick);
+  return out;
+}
+
+// A member's real guild nickname, or null. member.displayName
+// falls back to global name / username when there is no nickname,
+// so only trust it when it differs from both.
+function nicknameOf(member, user) {
+  const nick = nameOf(member?.nickname);
+  if (nick) return nick;
+  const shown = nameOf(member?.displayName);
+  if (shown && shown !== nameOf(user?.globalName)
+    && shown !== nameOf(user?.username)) return shown;
+  return null;
+}
+
+const sameNicknames = (a, b) => {
+  const ka = Object.keys(a ?? {});
+  const kb = Object.keys(b ?? {});
+  return ka.length === kb.length && ka.every((k) => a[k] === b[k]);
+};
+
+// Refresh one bot's stored Discord identity from whatever source
+// is at hand: its own client (ready cache sweep of every guild's
+// members.me), a GuildMember (member update / join / voice), or a
+// User (user update). Works with client=null for mother-side
+// refreshes of offline bots. Writes via store.update only when
+// something actually changed; returns the current record.
+//
+// Intent tiers: GuildMemberUpdate/Available need GuildMembers
+// (tier 0 only). Tier >= 1 bots still get identity from the ready
+// cache here, from mother events (index.js), and from chat-side
+// message guild member lookup.
+export function refreshBotIdentity(client, rec, { guildId = null, member = null, user = null } = {}) {
+  const current = (rec?.id && store.byId(rec.id)) || rec;
+  if (!current?.id) return current ?? null;
+  try {
+    const selfId = client?.user?.id ?? current.discordId ?? null;
+    // Never absorb someone else's identity: a member/user source
+    // must be this bot (when we know its Discord id at all).
+    const memberId = member?.id ?? member?.user?.id ?? null;
+    if (member && selfId && memberId && String(memberId) !== String(selfId)) {
+      return current;
+    }
+    const srcUser = user ?? member?.user ?? client?.user ?? null;
+    if (srcUser?.id && selfId && String(srcUser.id) !== String(selfId)) {
+      return current;
+    }
+
+    const patch = {};
+    const discordId = client?.user?.id ?? srcUser?.id ?? memberId ?? null;
+    if (discordId && String(discordId) !== String(current.discordId ?? '')) {
+      patch.discordId = String(discordId);
+    }
+    const username = nameOf(srcUser?.username);
+    if (username && username !== current.discordUsername) {
+      patch.discordUsername = username;
+    }
+    // Global display name: an explicit null (removed) clears it,
+    // but a partial user must not wipe what we already know.
+    if (srcUser && !srcUser.partial && 'globalName' in srcUser) {
+      const global = nameOf(srcUser.globalName);
+      if (global !== (current.discordDisplayName ?? null)) {
+        patch.discordDisplayName = global;
+      }
+    } else {
+      const shown = nameOf(srcUser?.displayName);
+      if (shown && shown !== username
+        && shown !== current.discordDisplayName) {
+        patch.discordDisplayName = shown;
+      }
+    }
+
+    const nicknames = { ...(current.nicknamesByGuild ?? {}) };
+    const applyMember = (gid, m) => {
+      if (!gid || !m) return;
+      const nick = nicknameOf(m, m.user ?? srcUser);
+      if (nick) nicknames[String(gid)] = nick;
+      else delete nicknames[String(gid)];
+    };
+    if (member) {
+      applyMember(guildId ?? member.guild?.id ?? member.guildId, member);
+    } else if (client?.guilds?.cache) {
+      // Ready / guild-create sweep: members.me is this bot's own
+      // member object in each guild it can see.
+      for (const guild of client.guilds.cache.values()) {
+        if (guildId && String(guild.id) !== String(guildId)) continue;
+        applyMember(guild.id, guild.members?.me ?? null);
+      }
+    }
+    if (!sameNicknames(nicknames, current.nicknamesByGuild ?? {})) {
+      patch.nicknamesByGuild = nicknames;
+    }
+
+    if (!Object.keys(patch).length) return current;
+    return store.update(current.id, patch) ?? current;
+  } catch (e) {
+    log.warn(`[${current.label}] identity refresh failed: ${e.message}`);
+    return current;
+  }
+}
+
 // chat.js elects one responder per human message from this pool; it
 // can't import army.js itself (circular), so army registers the list.
+// Entries carry the bot's real Discord identity + derived wakeNames
+// so chat/interact can match "Xo hi" in the message's guild.
 setResponderPool(() => [...live.entries()]
   .map(([id, client]) => {
     const rec = store.byId(id) ?? client.jarvis;
+    const discordUsername = nameOf(client.user?.username)
+      ?? rec?.discordUsername ?? null;
+    const discordDisplayName = nameOf(client.user?.globalName)
+      ?? rec?.discordDisplayName ?? null;
     return {
       id, label: rec?.label, displayName: rec?.displayName, aliases: rec?.aliases,
-      discordId: client.user?.id, client, rec
+      discordId: client.user?.id,
+      discordUsername, username: discordUsername,
+      discordDisplayName, globalName: discordDisplayName,
+      globalDisplayName: discordDisplayName,
+      nicknamesByGuild: { ...(rec?.nicknamesByGuild ?? {}) },
+      wakeNames: wakeNamesFor(rec, client),
+      // Intent status: limited = no Message Content (guild content
+      // arrives empty; mother drives wake/chat for these bots).
+      limited: Boolean(rec?.limited),
+      membersLimited: Boolean(rec?.membersLimited),
+      client, rec
     };
   })
   .filter((e) => e.rec && e.discordId));
@@ -56,6 +215,41 @@ export async function spawn(rec, retries = 3) {
       });
       client.jarvis = rec;
       client.on(Events.MessageCreate, (m) => chatMessage(client, rec, m));
+      // Identity refresh: nickname/username/global-name changes
+      // land in the store so wake matching tracks Discord live.
+      // GuildMemberUpdate/Available need the GuildMembers intent
+      // (tier 0); higher tiers rely on the ready sweep below,
+      // mother events, and chat-side member lookup.
+      const isSelf = (id) => id
+        && String(id) === String(client.user?.id ?? rec.discordId ?? '');
+      client.on(Events.GuildMemberUpdate, (_old, member) => {
+        if (isSelf(member?.id)) {
+          refreshBotIdentity(client, rec,
+            { guildId: member.guild?.id, member });
+        }
+      });
+      client.on(Events.GuildMemberAvailable, (member) => {
+        if (isSelf(member?.id)) {
+          refreshBotIdentity(client, rec,
+            { guildId: member.guild?.id, member });
+        }
+      });
+      client.on(Events.UserUpdate, (_old, user) => {
+        if (isSelf(user?.id)) refreshBotIdentity(client, rec, { user });
+      });
+      // Joined a new guild: capture whatever nickname it has there.
+      client.on(Events.GuildCreate, (guild) => {
+        refreshBotIdentity(client, rec, { guildId: guild.id });
+      });
+      // Left/kicked: that guild's nickname no longer wakes it.
+      client.on(Events.GuildDelete, (guild) => {
+        const current = store.byId(rec.id) ?? rec;
+        if (current.nicknamesByGuild?.[guild.id]) {
+          const nicknamesByGuild = { ...current.nicknamesByGuild };
+          delete nicknamesByGuild[guild.id];
+          store.update(rec.id, { nicknamesByGuild });
+        }
+      });
       // Welcome squad: every bot with GuildMembers sees the join;
       // chat.js dedupes/batches so only one welcome fires.
       client.on(Events.GuildMemberAdd, (member) => {
@@ -79,11 +273,14 @@ export async function spawn(rec, retries = 3) {
         store.update(rec.id, {
           discordId: client.user.id, lastError: null, limited, membersLimited
         });
+        // Capture real Discord identity (username / global name /
+        // guild nicknames) so "Xo hi" wakes it with no !rename.
+        refreshBotIdentity(client, rec);
         getPlayer(client.user.id);
         live.set(rec.id, client);
         registerBot(client, rec);
         log.info(limited
-          ? `online (limited, no Message Content intent): ${rec.label} — mentions/DMs still work; enable the intent in the Developer Portal for full chat`
+          ? `online (limited, no Message Content intent): ${rec.label} — guild chat is mother-driven for this bot, mentions/DMs direct; enable Message Content in the Developer Portal + restart for direct guild chat`
           : membersLimited
             ? `online (no GuildMembers intent): ${rec.label} — chat fine, welcome squad relies on mother for join events`
             : `online: ${rec.label}`);
@@ -92,6 +289,9 @@ export async function spawn(rec, retries = 3) {
         if (rec.displayName) {
           reapplyNickname(client, rec)
             .then((results) => {
+              // Nicknames just (re)applied: re-capture identity in
+              // case no GuildMemberUpdate fired (intent tier >= 1).
+              refreshBotIdentity(client, rec);
               const summary = summarizeNickResults(results, rec.displayName);
               if (summary) log.info(`[${rec.label}] rename re-apply: ${summary}`);
             })
@@ -145,15 +345,43 @@ export function kill(rec) {
 
 export const killAll = () => store.all().forEach(kill);
 
+// Which guild a voice channel lives in, from any live client's
+// cache (army has no mother reference). Null when nobody can see it.
+export function voiceGuildOf(channelId) {
+  for (const client of live.values()) {
+    for (const guild of client.guilds.cache.values()) {
+      if (guild.channels.cache.has(channelId)) return guild.id;
+    }
+  }
+  return null;
+}
+
+export { currentVoiceChannel };
+
 export async function joinAll(channelId, { wake = false } = {}) {
+  // Allowlist wins even for an owner summon-all: if the channel's
+  // guild is known and the channel is not allowed, nobody joins.
+  const guildId = voiceGuildOf(channelId);
+  if (guildId && !voiceGate(state, guildId, channelId)) {
+    log.warn(`joinAll refused: ${channelId} is not on the voice allowlist`);
+    return 0;
+  }
   // Owner explicitly bringing the army in wakes sleepers; autopilot
   // wander-join never does (it filters awake bots itself).
   if (wake) wakeBots([...live.keys()].map((id) => store.byId(id)).filter(Boolean));
+  // Group leaders first, then relationship order (allies adjacent).
+  const leaderIds = new Set(listGroups(state)
+    .filter((g) => !g.guildId || !guildId || g.guildId === guildId)
+    .map((g) => g.leaderId).filter(Boolean));
+  let entries = [...live.entries()]
+    .map(([id, client]) => ({ id, client, rec: store.byId(id) }))
+    .filter(({ id, rec }) => rec?.enabled && (wake || !isAsleep(id)));
+  entries = [
+    ...entries.filter((e) => leaderIds.has(e.id)),
+    ...vcOrder(state, entries.filter((e) => !leaderIds.has(e.id)))
+  ];
   let n = 0;
-  for (const [id, client] of live) {
-    const rec = store.byId(id);
-    if (!rec?.enabled) continue;
-    if (!wake && isAsleep(id)) continue;
+  for (const { client, rec } of entries) {
     try {
       await join(client, channelId);
       if (rec.listener) attachEars(client, rec);
@@ -164,27 +392,97 @@ export async function joinAll(channelId, { wake = false } = {}) {
   return n;
 }
 
+const soundboardAt = new Map(); // botId -> last soundboard bit
+
 export function attachEars(client, rec) {
-  return listen(client, async ({ member, text, channelId }) => {
+  // Allowlist: no ears in a voice channel the guild has not allowed.
+  const channelId = currentVoiceChannel(client);
+  const guildId = channelId ? voiceGuildOf(channelId) : null;
+  if (guildId && channelId && !voiceGate(state, guildId, channelId)) {
+    return false;
+  }
+  return listen(client, async ({ member, text, channelId: heardIn, guildId: heardGuild }) => {
     if (isAsleep(rec.id)) return; // sleeping bots don't hear/reply
-    const contextId = `voice:${channelId ?? 'unknown'}`;
+    const gid = heardGuild ?? (heardIn ? voiceGuildOf(heardIn) : null);
+    if (gid && heardIn && !voiceGate(state, gid, heardIn)) return;
+    const contextId = `voice:${heardIn ?? 'unknown'}`;
+    const speaker = member?.displayName ?? 'someone';
+    const lower = String(text ?? '').toLowerCase();
     try {
-      const reply = await think(rec, {
-        speaker: member?.displayName ?? 'someone',
+      contextStore.record(contextId, { speaker, text, bot: false });
+
+      // Soundboard bits: only when a human actually asks, rare.
+      const bitKind = /airhorn/.test(lower) ? 'airhorn'
+        : /buzzer|wrong answer sound/.test(lower) ? 'buzzer'
+          : /dramatic|dun dun/.test(lower) ? 'dramatic'
+            : /narrator|previously on/.test(lower) ? 'narrator'
+              : /soundboard|record scratch/.test(lower) ? null : undefined;
+      if (bitKind !== undefined
+        && Date.now() - (soundboardAt.get(rec.id) ?? 0) > 2 * 60_000) {
+        soundboardAt.set(rec.id, Date.now());
+        speak(client, soundboardBits(Math.random, bitKind).text,
+          voiceProfileForBot(rec), { channelId: heardIn, guildId: gid });
+        return;
+      }
+
+      // Voice games on request: trivia / roast / would-you-rather.
+      const gameKind = /\btrivia\b/.test(lower) ? 'trivia'
+        : /would you rather|\bwyr\b/.test(lower) ? 'wyr'
+          : /roast (me|us|round|battle)/.test(lower) ? 'roast' : null;
+      if (gameKind && systemEnabled(state, 'voiceLife')) {
+        const cast = [speaker,
+          ...[...live.values()]
+            .filter((c) => currentVoiceChannel(c) === heardIn)
+            .map((c) => store.byId(c.jarvis?.id)?.label).filter(Boolean)];
+        for (const line of voiceGameLines(gameKind, cast).slice(0, 3)) {
+          speak(client, line, voiceProfileForBot(rec),
+            { channelId: heardIn, guildId: gid });
+        }
+        return;
+      }
+      if (/say something|its quiet|too quiet|silence/.test(lower)
+        && systemEnabled(state, 'voiceLife')) {
+        speak(client, vcSilencePrompt(), voiceProfileForBot(rec),
+          { channelId: heardIn, guildId: gid });
+        return;
+      }
+
+      const mood = systemEnabled(state, 'advanced')
+        ? moodFor(state, rec.id).mood : null;
+      const vibe = state.channels?.[heardIn]?.vibe ?? 'normal';
+      let reply = await think(rec, {
+        speaker,
         text,
         others: store.all().filter((b) => b.id !== rec.id).map((b) => b.label),
-        contextId
+        contextId,
+        mood: mood && mood !== 'neutral' ? mood : null,
+        vibe,
+        ownerTrends: state.trends ?? [],
+        contextSummary: contextStore.summary(contextId, 8)
       });
-      speak(client, reply, rec.pitch);
+      if (systemEnabled(state, 'slangLearning')) {
+        reply = maybeSlangInsert(reply, state, Math.random, 0.06);
+      }
+      contextStore.record(contextId, { speaker: rec.label, text: reply, bot: true });
+      speak(client, reply, voiceProfileForBot(rec),
+        { channelId: heardIn, guildId: gid });
+
+      // Other bots in THIS vc may chime in (cap 2, budget via maySpeak).
+      let chimed = 0;
       for (const [id, other] of live) {
+        if (chimed >= 2) break;
         if (id === rec.id) continue;
+        if (currentVoiceChannel(other) !== heardIn) continue;
         const orec = store.byId(id);
         if (!orec || isAsleep(id)) continue;
         if (!orec.listener && Math.random() > 0.35) continue;
         if (!maySpeak(orec, 12000)) continue;
+        chimed++;
         speak(other, await think(orec, {
-          speaker: rec.label, text: reply, contextId
-        }), orec.pitch);
+          speaker: rec.label, text: reply, contextId, vibe,
+          ownerTrends: state.trends ?? []
+        }), voiceProfileForBot(orec),
+        { channelId: heardIn, guildId: gid, priority: -1 });
       }
     } catch (e) { log.error('brain', e.message); }
   });

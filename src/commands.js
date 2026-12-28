@@ -1,21 +1,29 @@
 import { store } from './store.js';
 import { attachEars, detachEars, joinAll, live } from './army.js';
-import { connections, join, leave, listenerCount, speak } from './voice.js';
-import { aiStackStatus, memoryStats, reset } from './brain.js';
+import {
+  connections, join, leave, listenerCount, speak, voiceProfileForBot
+} from './voice.js';
+import { aiStackStatus, callEngine, memoryStats, reset } from './brain.js';
 import {
   convoCount, endAllSessions, endSession, gamesCount, interactionStats,
   moodTracker, noteHumanActivity, previewWelcome, reactAll,
   resetChannelMemory, packCount, runConvo, sendAsBot, sessionCount,
   startPack, startSession, stopAllConvos, stopConvo, stopGames
 } from './chat.js';
+// Namespace import for wake diagnostics (lastWakeDecision /
+// explainLastWake / wakeDecisionHistory): accessed defensively via
+// typeof guards so !whynot/!doctor degrade cleanly if chat.js is
+// mid-rewrite or an export is absent, instead of crashing at load.
+import * as chatModule from './chat.js';
 import {
   ActionRowBuilder, ButtonBuilder, ButtonStyle, ChannelSelectMenuBuilder,
   ChannelType, EmbedBuilder, StringSelectMenuBuilder
 } from 'discord.js';
 import {
-  applyPreset, createGroup, deleteCustomPreset, deleteGroup,
-  describeGroup, getGroup, groupMembership, listGroups, presetNames,
-  saveCustomPreset, setGroupSetting
+  actingLeader as groupActingLeader, applyPreset, createGroup,
+  deleteCustomPreset, deleteGroup, describeGroup, getGroup,
+  groupMembership, leaderOf, listGroups, orderByLeader, presetNames,
+  saveCustomPreset, setGroupLeader, setGroupSetting
 } from './config.js';
 import {
   buildPanelView, handlePanelAction, panelSession, registerPanel,
@@ -25,17 +33,20 @@ import { voiceFor } from './lines.js';
 import { normalizeVibe } from './human.js';
 import { cfg, clearAllModes, guildCfg, modeCounts, saveState, setInteractAll, state, welcomeCounts } from './state.js';
 import { refresh } from './autopilot.js';
-import { brainMode, config, ttsProvider } from './core.js';
+import { brainMode, config, log, ttsProvider } from './core.js';
 import { clamp, parseCommand, traitFor, truncate } from './util.js';
 import {
   applyNickname, formatNames, parseRenameArgs, planRename, planReset,
   resolveBot, summarizeNickResults
 } from './names.js';
+import {
+  wakeNameWarnings, wakeNamesFor as interactWakeNames
+} from './interact.js';
 import { effectiveSpeed, parseSpeedArgs, speedLabel } from './speed.js';
 import {
-  aliveStats, awakeRecords, pinPresence, presenceSummary,
-  setPresenceEnabled, setSleepEnabled, shufflePresence, sleepBotNow,
-  sleepSummary, wakeBot, wakeBots
+  aliveStats, awakeRecords, markActivity, markActivityFor,
+  pinPresence, presenceSummary, setPresenceEnabled, setSleepEnabled,
+  shufflePresence, sleepBotNow, sleepSummary, wakeBot, wakeBots
 } from './alive.js';
 import {
   fetchAvatarImage, formatAvatarError, formatWindow, parseSleepWindow,
@@ -47,6 +58,31 @@ import {
   jtcDecision, normalizeJtc, parseJtcArgs, selectGroup,
   staggerDelays, tempChannelName
 } from './jtc.js';
+import {
+  allowChannel, channelAccessConflicts, clearChannelAccess,
+  denyChannel, describeChannelAccess, normalizeChannelAccess,
+  normalizeChannelId, setChannelMode
+} from './channels.js';
+import {
+  SYSTEM_KEYS, analyticsSummary, effectivePersonality, ensureV3State,
+  guildActivity, guildV3State, setSystemEnabled, syncPersonalityDrift,
+  systemEnabled, textGate, voiceGate
+} from './v3.js';
+import {
+  ARCHETYPE_IDS, canonicalTrait, describePersonality,
+  rerollPersonality, setPersonalityTrait
+} from './personality.js';
+import {
+  approvedSlang, approveSlang, describeGoal, goalFor, moodFor,
+  rejectSlang, rivalsOf, slangCandidates
+} from './advanced.js';
+import {
+  EVENT_TYPES, EVENT_TYPE_LIST, activityAnalytics, endEvent,
+  ensureActivityState, setEventEnabled, startEvent
+} from './activity.js';
+import { checkIn, leaderboard, profileCard } from './progression.js';
+import { vcGreeting } from './content.js';
+import { createPackSession } from './pack.js';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 export const followers = new Set();
@@ -55,6 +91,10 @@ const MAX_SAY_CHARS = 300;
 
 export function trackMessage(m) {
   if (m.author.bot) return;
+  const vcPack = vcPackSessions.get(m.channelId);
+  if (vcPack && String(m.author.id) === String(vcPack.targetId)) {
+    vcPack.session.onTargetMessage?.(m.content ?? '');
+  }
   if (m.guildId) noteHumanActivity(m.channelId, m.content);
   if (!m.content) return;
   lastSaid.delete(m.channelId);
@@ -80,20 +120,883 @@ const fmtUptime = (sec) => {
 function helpText() {
   const p = config.prefix;
   return [
-    `**voice** — ${p}jvc [n] · ${p}jtc <#voice> [min] [max] (join-to-create lobby: group joins you) · ${p}jtc off · ${p}summon <label> · ${p}leave · ${p}vcfollow [off] · ${p}vcmute/${p}vcunmute · ${p}listen <label|all|off> · ${p}say <label> <words> · ${p}mock [words]`,
+    `**voice** — ${p}jvc [n] · ${p}jtc <#voice> [min] [max] · ${p}jtc group <name|none> · ${p}jtc off · ${p}summon <label> · ${p}leave · ${p}vcfollow [off] · ${p}vcmute/${p}vcunmute · ${p}listen <label|all|off> · ${p}say <label> <words> · ${p}mock [words]`,
+    `**channels** — ${p}channels [list] · allow/deny <#ch...> · mode all|allowlist · clear (allowlist gates where bots talk/join; owner commands work anywhere)`,
     `**chat** — ${p}chat [@user] [label] · ${p}endchat · ${p}convo [turns] [topic] · ${p}stopconvo · ${p}react [emoji]`,
-    `**modes** (this channel) — ${p}interact [off|all on|all off] · ${p}ai [off] · ${p}reactmode [off] · ${p}autochat [on|off|auto] · ${p}vibe chill|normal|chaotic (also roast meanness: light/mean/brutal) · ${p}speed slow|normal|fast|instant|<0.25-4> (here; ${p}speed global <...> everywhere, ${p}speed reset clears) · ${p}rate <0.02-1>`,
-    '**anyone can start games** — say `jarvis would you rather` · `jarvis debate <topic>` · `jarvis roast battle` · `jarvis story` · `jarvis rate <thing>` · `jarvis poll <a> or <b>`',
-    '**privacy** — say `jarvis forget me` and the army wipes what it remembers about you',
-    `**pack** — ${p}pack @user [rounds] (army roasts a volunteer; anyone can say \`jarvis pack me\`, target can say stop anytime)`,
-    `**trends** — ${p}trend add <text> · ${p}trend list · ${p}trend remove <n> (bots weave these into banter/replies)`,
-    `**config** — ${p}config (panel: chat/voice/presence/welcome/automation/groups/presets) · ${p}preset <name> [global|group <g>] · ${p}preset save/load/list/delete · ${p}group create/add/remove/list/set/summon/convo/pack/say`,
-    `**pool** — ${p}status · ${p}doctor · ${p}names · ${p}rename <old|@bot> <new name...> (sets its server nickname; ${p}rename <old> reset undoes) · ${p}pitch <label> <0.7-1.4> · ${p}reset · ${p}quiet (panic: everything stops, bots stay online)`,
-    "anyone can talk to the bots: say `jarvis` anywhere for one elected bot, or say a bot's own name anywhere (`yo friday you seeing this`, `that was crazy friday`) and THAT bot answers — name several and each answers briefly (max 3). @mention, reply-to, and DMs work too.",
+    `**modes** (this channel) — ${p}interact [off|all on|all off] · ${p}ai [off] · ${p}reactmode [off] · ${p}autochat [on|off|auto] · ${p}vibe chill|normal|chaotic · ${p}speed slow|normal|fast|instant|<0.25-4> (here; ${p}speed global <...>, ${p}speed reset) · ${p}rate <0.02-1>`,
+    '**anyone** — say `jarvis would you rather` / `debate <topic>` / `roast battle` / `story` / `rate <thing>` / `poll <a> or <b>` · `jarvis forget me` wipes what the army remembers about you',
+    `**pack** — ${p}pack @user [rounds] [vc] (vc = roast aloud in target's vc; anyone can say \`jarvis pack me\`, target can say stop anytime)`,
+    `**voice profiles** — ${p}voice list · ${p}voice <bot> [pitch|rate|lang|variant|energy|pause <value>|preset <name>|test [words]] · ${p}speak on|off (read replies aloud here) · ${p}pitch <bot> <0.7-1.4>`,
+    `**people** — ${p}profile [@user] · ${p}leaderboard [xp|clout|streak] · ${p}checkin`,
+    `**bots** — ${p}personality [list|<bot> [<archetype>|set <trait> <value>|reroll]] · ${p}relationships [bot] · ${p}slang [list|approve <phrase>|reject <phrase>|add <phrase>]`,
+    `**server** — ${p}activity [on|off|status] · ${p}events [list|on|off|start <type>|end] · ${p}systems [list|<key> on|off] · ${p}engine [status]`,
+    `**trends** — ${p}trend add <text> · ${p}trend list · ${p}trend remove <n>`,
+    `**config** — ${p}config (panel) · ${p}preset <name> [global|group <g>] · ${p}preset save/load/list/delete · ${p}group create/add/remove/list/leader/set/summon/convo/pack/say`,
+    `**pool** — ${p}status · ${p}doctor · ${p}whynot [debug] (why the last message did/didn't wake a bot) · ${p}names · ${p}rename <old|@bot> <new name...> · ${p}pitch <label> <0.7-1.4> · ${p}reset · ${p}quiet (panic: everything stops, bots stay online)`,
+    "anyone can talk to the bots: say `jarvis` anywhere for one elected bot, or say a bot's own name anywhere and THAT bot answers (name several, max 3). Bots wake by their real Discord username, global display name, and server nickname too, not just their label — `!names` shows every name that triggers each bot. @mention, reply-to, and DMs work too.",
     'pool management (add/remove tokens) is `/token` — owner only, replies are private.'
   ].join('\n');
 }
 
+// --- wake diagnostics (!whynot / !doctor per-bot) -------------------
+// chat.js records the last human-message wake decision and exports
+// lastWakeDecision() / explainLastWake() / wakeDecisionHistory().
+// Field names are read through alias lists so this stays correct
+// even if the record shape shifts slightly; anything unknown prints
+// as '?' rather than being guessed. Owner prefix commands are not
+// supposed to be recorded (chat/mother path excludes them) — if the
+// last record IS a command, !whynot says so instead of pretending
+// it explains a wake attempt.
+
+function callChatExport(name, ...args) {
+  try {
+    const fn = chatModule?.[name];
+    return typeof fn === 'function' ? fn(...args) : undefined;
+  } catch { return undefined; }
+}
+
+const pickField = (obj, keys) => {
+  for (const key of keys) {
+    if (obj && obj[key] !== undefined && obj[key] !== null) return obj[key];
+  }
+  return undefined;
+};
+
+// Flags may sit top-level or under flags/gates/checks.
+function decisionFlag(d, keys) {
+  const direct = pickField(d, keys);
+  if (direct !== undefined) return direct;
+  for (const nest of ['flags', 'gates', 'checks']) {
+    const v = pickField(d?.[nest], keys);
+    if (v !== undefined) return v;
+  }
+  return undefined;
+}
+
+const flagText = (v) => (v === undefined ? '?'
+  : typeof v === 'boolean' ? (v ? 'yes' : 'no') : String(v));
+
+const previewOf = (d, max = 120) => {
+  const raw = pickField(d, ['contentPreview', 'preview', 'content', 'text', 'message']);
+  if (raw === undefined) return null;
+  const flat = String(raw).replace(/\s+/g, ' ').trim();
+  return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat;
+};
+
+const decisionTargets = (d) => {
+  const many = pickField(d, ['targets', 'targetLabels', 'bots', 'responders']);
+  if (Array.isArray(many) && many.length) {
+    return many.map((t) => (t && typeof t === 'object'
+      ? (t.label ?? t.displayName ?? t.id ?? '?') : String(t)));
+  }
+  const one = pickField(d, [
+    'targetLabel', 'target', 'targetBot', 'botLabel', 'label',
+    'electedLabel', 'responderLabel', 'botId', 'targetId'
+  ]);
+  if (one === undefined) return [];
+  return [one && typeof one === 'object'
+    ? (one.label ?? one.displayName ?? one.id ?? '?') : String(one)];
+};
+
+const decisionSent = (d) => {
+  const v = pickField(d, ['sent', 'replied', 'delivered', 'responded']);
+  if (v !== undefined) return v;
+  const count = pickField(d, ['sentCount', 'replyCount', 'replies']);
+  if (typeof count === 'number') return count > 0;
+  return undefined;
+};
+
+function formatWakeParse(d) {
+  const wake = pickField(d, ['wake', 'parseWake', 'wakeParse', 'parsedWake']);
+  const calls = pickField(d, ['nameCalls', 'nameCall', 'calls', 'matches']);
+  const parts = [];
+  if (wake && typeof wake === 'object') {
+    parts.push(`wake ${wake.kind ?? '?'}`
+      + `${wake.label ? ` -> ${wake.label}` : ''}`
+      + `${wake.phrase ?? wake.wakeName ? ` (said "${wake.phrase ?? wake.wakeName}")` : ''}`);
+  } else if (wake !== undefined) parts.push(`wake ${flagText(wake)}`);
+  const callList = Array.isArray(calls) ? calls : (calls ? [calls] : []);
+  if (callList.length) {
+    parts.push(`name calls: ${callList.map((c) => (c && typeof c === 'object'
+      ? `${c.label ?? c.targetLabel ?? '?'}${c.phrase ?? c.wakeName ?? c.name ? ` ("${c.phrase ?? c.wakeName ?? c.name}")` : ''}`
+      : String(c))).join(', ')}`);
+  }
+  return parts.length ? parts.join(' · ') : 'no wake/name call matched';
+}
+
+function decisionWhen(d) {
+  const at = pickField(d, ['at', 'timestamp', 'time', 'ts', 'createdAt']);
+  if (at === undefined) return null;
+  const ms = typeof at === 'number' ? at : Date.parse(at);
+  if (!Number.isFinite(ms)) return String(at);
+  const ago = Math.max(0, Math.round((Date.now() - ms) / 1000));
+  return ago < 90 ? `${ago}s ago` : `${Math.round(ago / 60)}m ago`;
+}
+
+const isCommandDecision = (d) => {
+  if (pickField(d, ['isCommand', 'command']) === true) return true;
+  const preview = previewOf(d, 200);
+  return Boolean(preview && config.prefix
+    && preview.startsWith(config.prefix));
+};
+
+// One compact line per decision (doctor per-bot + whynot history).
+function decisionLine(d) {
+  if (!d || typeof d !== 'object') return 'none recorded';
+  const preview = previewOf(d, 48);
+  const action = pickField(d, ['action', 'decision', 'outcome', 'result']);
+  const reason = pickField(d, ['reason', 'why', 'detail']);
+  const reasons = pickField(d, ['reasons']);
+  const why = reason ?? (Array.isArray(reasons) ? reasons.join(', ') : reasons);
+  const sent = decisionSent(d);
+  return `${preview ? `"${preview}"` : '(no content)'}`
+    + ` -> ${action ?? '?'}${why ? ` (${why})` : ''}`
+    + ` · sent ${flagText(sent)}`;
+}
+
+function wakeHistory() {
+  const history = callChatExport('wakeDecisionHistory');
+  if (Array.isArray(history)) return history.filter(Boolean);
+  const last = callChatExport('lastWakeDecision');
+  return last && typeof last === 'object' ? [last] : [];
+}
+
+// explainLastWake() may return a string, lines, or {text|lines}.
+function explainedText() {
+  const explained = callChatExport('explainLastWake');
+  if (typeof explained === 'string') return explained.trim() || null;
+  if (Array.isArray(explained)) {
+    return explained.map(String).join('\n').trim() || null;
+  }
+  if (explained && typeof explained === 'object') {
+    const text = pickField(explained, ['text', 'summary', 'explanation']);
+    if (typeof text === 'string' && text.trim()) return text.trim();
+    if (Array.isArray(explained.lines)) {
+      return explained.lines.map(String).join('\n').trim() || null;
+    }
+  }
+  return null;
+}
+
+function whynotLines(debug = false) {
+  const explained = explainedText();
+  const last = callChatExport('lastWakeDecision');
+  const d = last && typeof last === 'object' ? last : null;
+  if (!d) {
+    const lines = [
+      'whynot — no wake decision recorded yet'
+      + (typeof chatModule?.lastWakeDecision !== 'function'
+        ? ' (chat diagnostics not loaded)' : '') + '.',
+      'checklist: 1) say "hey zo" (or the bot\'s current name) in a channel the bots can read, '
+      + `2) then run ${config.prefix}whynot right after, `
+      + `3) ${config.prefix}doctor shows per-bot limited/intent status, `
+      + `${config.prefix}names shows every wake name.`
+    ];
+    if (explained) lines.push(`chat says: ${truncate(explained, 500)}`);
+    return lines;
+  }
+  const p = config.prefix;
+  const lines = ['whynot — last recorded message:'];
+  if (explained) lines.push(truncate(explained, 600));
+  const preview = previewOf(d);
+  const when = decisionWhen(d);
+  const source = pickField(d, ['source', 'via', 'origin', 'path', 'seenBy']);
+  const channelId = pickField(d, ['channelId', 'channel']);
+  lines.push(`last: ${preview ? `"${preview}"` : '(no content recorded)'}`
+    + `${when ? ` · ${when}` : ''}`
+    + ` · source ${source ?? '?'} (mother/army)`
+    + `${channelId ? ` · in <#${channelId}>` : ''}`);
+  if (isCommandDecision(d)) {
+    lines.push(`note: that last record was a ${p} command, not a wake attempt — `
+      + `${p}whynot itself should not overwrite the decision; say "hey zo" first, then ${p}whynot.`);
+  }
+  lines.push(`parse: ${formatWakeParse(d)}`);
+  const action = pickField(d, ['action', 'decision', 'outcome', 'result']);
+  const reason = pickField(d, ['reason', 'why', 'detail']);
+  const reasons = pickField(d, ['reasons']);
+  const why = reason ?? (Array.isArray(reasons) ? reasons.join(', ') : reasons);
+  const targets = decisionTargets(d);
+  lines.push(`action ${action ?? '?'}${why ? ` · reason ${why}` : ''}`
+    + ` · target ${targets.length ? targets.join(', ') : 'none'}`
+    + ` · sent ${flagText(decisionSent(d))}`);
+  lines.push('flags — '
+    + `interact ${flagText(decisionFlag(d, ['interact', 'interactOn', 'interactEnabled']))}`
+    + ` · allowlist ${flagText(decisionFlag(d, ['allowlist', 'allowlisted', 'channelAllowed', 'textGate', 'allowed']))}`
+    + ` · asleep ${flagText(decisionFlag(d, ['asleep', 'sleeping', 'sleep']))}`
+    + ` · cooldown ${flagText(decisionFlag(d, ['cooldown', 'onCooldown', 'cooldownMs', 'cooldownRemainingMs']))}`
+    + ` · budget ${flagText(decisionFlag(d, ['budget', 'budgetOk', 'budgetRemaining', 'withinBudget']))}`
+    + ` · limited ${flagText(decisionFlag(d, ['limited', 'membersLimited']))}`);
+  if (debug) {
+    const history = wakeHistory();
+    if (history.length > 1) {
+      lines.push('recent decisions:');
+      for (const entry of history.slice(-5)) {
+        lines.push(`  ${decisionLine(entry)}`);
+      }
+    }
+    let raw;
+    try { raw = JSON.stringify(d); } catch { raw = null; }
+    if (raw) lines.push(`raw: ${truncate(raw, 1200)}`);
+  } else {
+    lines.push(`(${p}whynot debug for recent decisions + raw record)`);
+  }
+  return lines;
+}
+
+// Per-bot doctor lines: online, intent/limited status, wake names,
+// and the last recorded name-call decision targeting that bot.
+function doctorBotLines(guildId) {
+  const history = wakeHistory();
+  const lines = ['per-bot —'];
+  for (const rec of store.all()) {
+    const online = live.has(rec.id);
+    const intent = rec.limited
+      ? 'limited=no Message Content'
+      : rec.membersLimited
+        ? 'membersLimited=no GuildMembers'
+        : 'full';
+    let wakes = [];
+    try {
+      wakes = interactWakeNames(rec, { guildId }) ?? [];
+    } catch { wakes = []; }
+    const wakeSummary = wakes.length
+      ? truncate(wakes.slice(0, 4).join(', '), 80)
+        + (wakes.length > 4 ? ` (+${wakes.length - 4})` : '')
+      : 'none known';
+    const mine = [...history].reverse().find((d) => {
+      const targets = decisionTargets(d).map((t) => String(t).toLowerCase());
+      const calls = pickField(d, ['nameCalls', 'nameCall', 'calls', 'matches']);
+      const callLabels = (Array.isArray(calls) ? calls : calls ? [calls] : [])
+        .map((c) => String(c?.label ?? c?.targetLabel ?? '').toLowerCase());
+      const wake = pickField(d, ['wake', 'parseWake', 'wakeParse', 'parsedWake']);
+      if (wake && typeof wake === 'object' && wake.label) {
+        callLabels.push(String(wake.label).toLowerCase());
+      }
+      const keys = [rec.label, rec.displayName, rec.id, rec.discordId]
+        .filter(Boolean).map((v) => String(v).toLowerCase());
+      return keys.some((k) => targets.includes(k) || callLabels.includes(k));
+    });
+    lines.push(`bot ${rec.label} — ${online ? 'online' : 'offline'}`
+      + ` · ${intent}${online ? '' : ' (last known)'}`
+      + ` · wakes: ${wakeSummary}`
+      + ` · last name-call: ${mine ? decisionLine(mine) : 'none recorded'}`);
+  }
+  if (lines.length === 1) lines.push('bot — pool empty');
+  return lines;
+}
+
+// Reply with lines chunked under Discord's 2000-char cap; a single
+// over-long line is hard-split so no chunk can exceed the cap.
+async function replyChunked(msg, lines) {
+  const flat = [];
+  for (const line of lines) {
+    const s = String(line);
+    if (s.length <= 1900) flat.push(s);
+    else for (let i = 0; i < s.length; i += 1900) flat.push(s.slice(i, i + 1900));
+  }
+  let chunk = '';
+  for (const line of flat) {
+    if (chunk && chunk.length + line.length + 1 > 1900) {
+      await msg.reply(chunk);
+      chunk = line;
+    } else chunk = chunk ? `${chunk}\n${line}` : line;
+  }
+  if (chunk) await msg.reply(chunk);
+}
+
+
+// --- v3 helpers ---------------------------------------------------
+// Owner commands run anywhere (incl. disallowed channels/DMs);
+// the allowlist only gates where BOTS speak/join. Every bot-action
+// command below checks textGate/voiceGate (+ group restriction)
+// before making a bot talk or join, and explains instead of
+// silently doing nothing.
+
+const botName = (rec) => rec?.displayName ?? rec?.label ?? rec?.id ?? '?';
+
+// Local engine (src/engine.js) is built alongside this file; load
+// it lazily + defensively so commands never crash if it is absent
+// or mid-rewrite. API: ensureEngineState/engineStats/
+// recordOpenLoop/resumeOpenLoop/retentionDecision/forgetEngineUser.
+let engineMod = null;
+async function loadEngine() {
+  if (engineMod) return engineMod;
+  try { engineMod = await import('./engine.js'); }
+  catch { engineMod = null; } // retry next call, never cache failure
+  if (engineMod?.ensureEngineState) {
+    try {
+      callEngine(engineMod.ensureEngineState, { state, opts: { state } });
+    } catch { /* guarded */ }
+  }
+  return engineMod;
+}
+
+function formatStatsObject(obj, depth = 0) {
+  if (!obj || typeof obj !== 'object') return String(obj ?? 'none');
+  const parts = [];
+  for (const [k, v] of Object.entries(obj)) {
+    if (v == null) continue;
+    if (Array.isArray(v)) parts.push(`${k} ${v.length}`);
+    else if (typeof v === 'object') {
+      if (depth < 1) {
+        const inner = formatStatsObject(v, depth + 1);
+        if (inner && inner !== 'none') parts.push(`${k}: ${inner}`);
+      }
+    } else if (typeof v === 'number' || typeof v === 'string'
+      || typeof v === 'boolean') parts.push(`${k} ${v}`);
+    if (parts.length >= 14) break;
+  }
+  return parts.join(' · ') || 'none';
+}
+
+async function engineStatsLine() {
+  const mod = await loadEngine();
+  if (!mod?.engineStats) {
+    const slice = state.engine ?? state.dialogue ?? null;
+    return slice
+      ? `engine — ${formatStatsObject(slice)}`
+      : 'engine — not loaded yet (no stats)';
+  }
+  try {
+    const stats = callEngine(mod.engineStats, { state, opts: { state } });
+    return `engine — ${formatStatsObject(stats)}`;
+  } catch (e) {
+    return `engine — stats unavailable (${e.message})`;
+  }
+}
+
+const guildAccess = (guildId) =>
+  guildId ? guildV3State(state, guildId).channelAccess : null;
+
+const relevantGroups = (guildId) => listGroups(state)
+  .filter((g) => !guildId || !g.guildId || g.guildId === guildId);
+
+// Allowlist conflicts: jtc lobby / welcome / group home+vc+channel
+// restrictions that fall outside the guild allowlist.
+function conflictsFor(guildId) {
+  if (!guildId) return [];
+  const g = guildCfg(guildId);
+  const access = normalizeChannelAccess(g.channelAccess);
+  const groups = relevantGroups(guildId);
+  const warnings = channelAccessConflicts(access, {
+    jtcChannelId: normalizeJtc(g.jtc)?.channelId ?? null,
+    welcomeChannelId: g.welcome?.channelId ?? null,
+    homeChannelIds: groups.map((x) => x.settings?.homeChannelId)
+      .filter(Boolean)
+  });
+  if (access.mode === 'allowlist') {
+    for (const group of groups) {
+      const vcId = group.settings?.vcChannelId;
+      if (vcId && !voiceGate(state, guildId, vcId)) {
+        warnings.push(`group ${group.name} vc <#${vcId}> is not in the voice allowlist — summon/jtc there will refuse`);
+      }
+      for (const kind of ['text', 'voice']) {
+        for (const id of group.settings?.channels?.[kind] ?? []) {
+          const ok = kind === 'text'
+            ? textGate(state, guildId, id) : voiceGate(state, guildId, id);
+          if (!ok) {
+            warnings.push(`group ${group.name} ${kind} channel <#${id}> is outside the guild allowlist — that restriction can never match`);
+          }
+        }
+      }
+    }
+  }
+  return [...new Set(warnings)];
+}
+
+const conflictSuffix = (guildId) => {
+  const warnings = conflictsFor(guildId);
+  return warnings.length
+    ? `\n⚠️ ${warnings.join('\n⚠️ ')}` : '';
+};
+
+// Discord channel type -> allowlist kind. Threads count as text.
+function channelKindOf(channel) {
+  if (!channel) return null;
+  const t = channel.type;
+  if (t === 2 || t === 13) return 'voice'; // GuildVoice/StageVoice
+  if ([0, 5, 10, 11, 12, 15, 16].includes(t)) return 'text';
+  if (channel.isVoiceBased?.()) return 'voice';
+  if (channel.isTextBased?.() && !channel.isDMBased?.()) return 'text';
+  return null; // category etc.
+}
+const isThreadChannel = (channel) =>
+  [10, 11, 12].includes(channel?.type) || Boolean(channel?.isThread?.());
+
+// Parse channel refs from command tokens: <#id>, raw ids,
+// text:<#id>/voice:<#id> (comma lists ok). Bare refs are typed
+// from the guild cache; unknown ids are reported, never guessed.
+// A thread expands to thread + parent (both text) so whichever id
+// a gate checks, the decision matches.
+function parseChannelRefs(tokens, guild) {
+  const refs = [];
+  const unknown = [];
+  const seen = new Set();
+  const push = (id, kind, channel) => {
+    const key = `${kind}:${id}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    refs.push({ id, kind, channel: channel ?? null });
+  };
+  for (const rawToken of tokens ?? []) {
+    for (const token of String(rawToken).split(',').filter(Boolean)) {
+      const prefixed = token.match(/^(text|voice|vc)[:=](.+)$/i);
+      const wantKind = prefixed
+        ? (prefixed[1].toLowerCase() === 'text' ? 'text' : 'voice')
+        : null;
+      const body = prefixed ? prefixed[2] : token;
+      const id = normalizeChannelId(body);
+      if (!id || !/^\d+$/.test(id)) { unknown.push(token); continue; }
+      const channel = guild?.channels?.cache?.get(id) ?? null;
+      if (!channel) {
+        // Prefixed id not in cache: owner typed the kind on
+        // purpose (maybe cache miss) — accept but flag it.
+        if (wantKind) { push(id, wantKind, null); unknown.push(`${token} (not in cache, taken as ${wantKind})`); }
+        else unknown.push(token);
+        continue;
+      }
+      const kind = channelKindOf(channel);
+      if (!kind) { unknown.push(`${token} (not a text/voice channel)`); continue; }
+      // Detected type wins over a wrong prefix.
+      push(id, kind, channel);
+      if (isThreadChannel(channel) && channel.parentId) {
+        push(channel.parentId, 'text',
+          guild?.channels?.cache?.get(channel.parentId) ?? null);
+      }
+    }
+  }
+  return { refs, unknown };
+}
+
+// Text gate for a message/channel, thread-parent aware.
+function textAllowedHere(guildId, channelId, group = null, channel = null) {
+  if (!guildId || !channelId) return true;
+  if (textGate(state, guildId, channelId, group)) return true;
+  if (channel && isThreadChannel(channel) && channel.parentId) {
+    return textGate(state, guildId, channel.parentId, group);
+  }
+  return false;
+}
+
+// Voice gate, JTC-temp aware: a temp vc inherits its lobby's
+// allowance (temps are created under the lobby, never listed).
+function voiceAllowedHere(guildId, channelId, group = null) {
+  if (!guildId || !channelId) return true;
+  if (voiceGate(state, guildId, channelId, group)) return true;
+  if (jtcTemps.has(channelId)) {
+    const lobbyId = normalizeJtc(guildCfg(guildId).jtc)?.channelId;
+    if (lobbyId) return voiceGate(state, guildId, lobbyId, group);
+  }
+  return false;
+}
+
+const blockedText = (channelId, group = null) =>
+  `bots are not allowed to talk in <#${channelId}>`
+  + `${group ? ` for group ${group.name}` : ''} (channel allowlist`
+  + `${group ? '/group restriction' : ''}). allow it with `
+  + `${config.prefix}channels allow <#${channelId}>`
+  + `${group ? ` or fix ${config.prefix}group set ${group.name} channels` : ''}, `
+  + 'or run this in an allowed channel. owner commands still work here.';
+
+const blockedVoice = (channelId, group = null) =>
+  `bots are not allowed in <#${channelId}>`
+  + `${group ? ` for group ${group.name}` : ''} (voice allowlist`
+  + `${group ? '/group restriction' : ''}). allow it first: `
+  + `${config.prefix}channels allow <#${channelId}>`
+  + `${group ? ` / ${config.prefix}group set ${group.name} channels voice:<#${channelId}>` : ''}.`;
+
+// Bots sitting in a now-disallowed VC leave. JTC temps whose
+// lobby is still allowed are left alone.
+export function enforceVoiceAllowlist(guildId = null) {
+  let left = 0;
+  for (const rec of store.all()) {
+    const client = live.get(rec.id);
+    if (!client?.user?.id) continue;
+    const conn = connections.get(client.user.id);
+    const channelId = conn?.joinConfig?.channelId;
+    if (!channelId) continue;
+    const gid = conn.joinConfig.guildId
+      ?? [...client.guilds?.cache?.values?.() ?? []]
+        .find((g) => g.channels?.cache?.has(channelId))?.id
+      ?? null;
+    if (!gid || (guildId && gid !== guildId)) continue;
+    if (!voiceAllowedHere(gid, channelId)) {
+      leave(client);
+      left++;
+    }
+  }
+  return left;
+}
+
+// Resolve a bot from tokens, longest display-name match first
+// ("!personality big friday dry" -> bot "big friday").
+function resolveBotLoose(tokens, start = 0) {
+  const list = (tokens ?? []).slice(start);
+  for (let n = list.length; n >= 1; n--) {
+    const rec = resolveBot(store.all(), list.slice(0, n).join(' '));
+    if (rec) return { rec, used: n };
+  }
+  return { rec: null, used: 0 };
+}
+
+function familiaritySummary(rec) {
+  const rows = Object.values(state.familiarity ?? {})
+    .filter((e) => String(e?.botId) === String(rec.id));
+  if (!rows.length) return 'knows nobody yet';
+  const close = rows.filter((e) => (e.count ?? 0) >= 25).length;
+  const regular = rows.filter((e) => (e.count ?? 0) >= 5
+    && (e.count ?? 0) < 25).length;
+  const top = [...rows].sort((a, b) => (b.count ?? 0) - (a.count ?? 0))[0];
+  return `knows ${rows.length} people (${close} close, ${regular} regular)`
+    + `${top?.name ? `, most with ${top.name} (${top.count}x)` : ''}`;
+}
+
+function relationshipLines(rec, limit = 3) {
+  const { allies, rivals } = rivalsOf(state, rec.id,
+    { limit, records: store.all() });
+  const fmt = (r) => {
+    const other = store.byId(r.botId);
+    return `${other ? botName(other) : r.botId} `
+      + `(affinity ${r.affinity.toFixed(2)}, rivalry ${r.rivalry.toFixed(2)})`;
+  };
+  return {
+    allies: allies.map(fmt),
+    rivals: rivals.map(fmt)
+  };
+}
+
+function personalityDetail(rec) {
+  const profile = effectivePersonality(state, rec);
+  if (syncPersonalityDrift(state, rec)) {
+    store.update(rec.id, { personality: rec.personality });
+  }
+  const mood = moodFor(state, rec.id);
+  const goal = goalFor(state, rec, { timeZone: config.sleepTz });
+  const rel = relationshipLines(rec);
+  const driftBits = Object.entries(profile.drift ?? {})
+    .filter(([, v]) => Math.abs(v) >= 0.01)
+    .map(([k, v]) => `${k} ${v > 0 ? '+' : ''}${v.toFixed(2)}`);
+  return [
+    `${botName(rec)} — ${describePersonality(profile)}`,
+    `drift ${driftBits.length ? driftBits.join(', ') : 'none'} · mood ${mood.mood}`
+      + `${mood.cause ? ` (${mood.cause})` : ''} · today: ${describeGoal(goal)}`
+      + `${goal.done ? ' (done)' : ''}`,
+    `familiarity — ${familiaritySummary(rec)}`,
+    `allies ${rel.allies.join(', ') || 'none'} · rivals ${rel.rivals.join(', ') || 'none'}`
+  ].join('\n');
+}
+
+// Who leads a group right now among live bots. Owner-explicit
+// actions wake sleepers, so asleep only disqualifies when
+// wake=false (status display / non-owner JTC).
+function leaderRecFor(group, { wake = false } = {}) {
+  const awakeIds = new Set(awakeRecords(store.all()).map((r) => r.id));
+  const candidates = groupRecords(group).map((rec) => ({
+    id: rec.id, rec,
+    asleep: !wake && !awakeIds.has(rec.id),
+    offline: !live.has(rec.id)
+  }));
+  const found = groupActingLeader(group, candidates);
+  return found?.rec ?? null;
+}
+
+function markLeader(group, recs, kind = 'banter') {
+  const lead = leaderRecFor(group, { wake: true });
+  markActivityFor(recs, kind, 5 * 60_000);
+  if (lead) markActivity(lead.id, kind, 10 * 60_000);
+  return lead;
+}
+
+const groupPool = (group) => orderByLeader(group,
+  [...live.entries()]
+    .filter(([id]) => group.memberIds.includes(id))
+    .map(([id, client]) => {
+      const rec = store.byId(id) ?? client.jarvis;
+      return { id, label: rec?.label, client, rec };
+    })
+    .filter((e) => e.rec));
+
+function archetypeCounts() {
+  const counts = {};
+  for (const rec of store.all()) {
+    const id = effectivePersonality(state, rec).archetype;
+    counts[id] = (counts[id] ?? 0) + 1;
+  }
+  return Object.entries(counts).sort((a, b) => b[1] - a[1])
+    .map(([k, v]) => `${k} ${v}`).join(', ') || 'none';
+}
+
+function leadersLine(guildId) {
+  const groups = relevantGroups(guildId);
+  if (!groups.length) return 'leaders — no groups';
+  return `leaders — ${groups.map((g) => {
+    const leader = leaderOf(g, store.all());
+    const acting = leaderRecFor(g);
+    const leaderName = leader && typeof leader === 'object'
+      ? botName(leader) : leader ?? 'none';
+    return `${g.name}: ${leaderName}`
+      + `${acting && acting.id !== g.leaderId ? ` (acting ${botName(acting)})` : ''}`;
+  }).join(' · ')}`;
+}
+
+// Start/end an activity event + announce via a live bot when the
+// channel allows bot speech. Returns the event/recap or null.
+async function announceAsBot(guildId, channel, text) {
+  if (!channel || !text) return false;
+  if (guildId && !textAllowedHere(guildId, channel.id, null, channel)) {
+    return false;
+  }
+  const awakeIds = new Set(awakeRecords(store.all()).map((r) => r.id));
+  const entry = [...live.entries()]
+    .map(([id, client]) => ({ id, client, rec: store.byId(id) }))
+    .find((e) => e.rec && awakeIds.has(e.id)
+      && (!guildId || e.client.guilds?.cache?.has(guildId)))
+    ?? [...live.entries()]
+      .map(([id, client]) => ({ id, client, rec: store.byId(id) }))
+      .find((e) => e.rec
+        && (!guildId || e.client.guilds?.cache?.has(guildId)));
+  if (!entry) return false;
+  return Boolean(await sendAsBot(entry.client, entry.rec, channel, text, 'event'));
+}
+
+async function startEventHere(guildId, type, channel = null) {
+  const activity = guildActivity(state, guildId);
+  if (!activity || !EVENT_TYPES[type]) return null;
+  ensureActivityState(activity);
+  if (activity.events.active
+    && activity.events.active.type !== type) {
+    endEvent(activity);
+  }
+  const event = startEvent(activity, type, {
+    force: true, channelId: channel?.id ?? null
+  });
+  saveState();
+  if (event && channel) {
+    await announceAsBot(guildId, channel, event.announcement);
+  }
+  return event;
+}
+
+async function endEventHere(guildId, channel = null) {
+  const activity = guildActivity(state, guildId);
+  if (!activity) return null;
+  ensureActivityState(activity);
+  const done = endEvent(activity);
+  saveState();
+  if (done && channel) {
+    await announceAsBot(guildId, channel, done.recap);
+  }
+  return done;
+}
+
+
+// --- voice profiles -------------------------------------------------
+// src/voice-profile.js (pure, built alongside): VOICE_PRESETS,
+// normalizeVoiceProfile, voiceProfileFor(bot), setVoiceTrait(bot,
+// trait, value), describeVoiceProfile, spokenText(text),
+// createSpeechLock, voiceTestLine. Loaded lazily + defensively so
+// commands degrade to pitch-only TTS if it is absent/mid-rewrite.
+let voiceMod = null;
+async function loadVoiceProfile() {
+  if (voiceMod) return voiceMod;
+  try { voiceMod = await import('./voice-profile.js'); }
+  catch { voiceMod = null; }
+  return voiceMod;
+}
+
+function voiceProfileOf(rec) {
+  try {
+    return voiceMod?.voiceProfileFor?.(rec)
+      ?? voiceProfileForBot(rec);
+  } catch {
+    return { pitch: rec?.pitch ?? 1 };
+  }
+}
+
+function describeVoice(rec) {
+  const profile = voiceProfileOf(rec);
+  try {
+    const described = voiceMod?.describeVoiceProfile?.(profile)
+      ?? voiceMod?.describeVoiceProfile?.(rec);
+    if (described) return String(described);
+  } catch { /* fall through */ }
+  const bits = Object.entries(profile ?? {})
+    .filter(([, v]) => v != null && typeof v !== 'object')
+    .map(([k, v]) => `${k} ${v}`);
+  return bits.join(' · ') || `pitch ${rec?.pitch ?? 1}`;
+}
+
+const spoken = (text) => {
+  try {
+    return String(voiceMod?.spokenText?.(text) ?? text);
+  } catch { return String(text ?? ''); }
+};
+
+// Speak with the bot's individual profile: voice.js speak()
+// takes pitch-or-profile third and {priority, leader, channelId,
+// guildId} fourth (speech lock + queue priority live there).
+function speakWithProfile(client, rec, text, opts = {}) {
+  const profile = voiceProfileOf(rec);
+  return speak(client, truncate(spoken(text), MAX_SAY_CHARS),
+    profile, opts);
+}
+
+// Persist a voice change: rec.voice (normalized) + rec.pitch
+// synced so every pitch-only caller stays correct.
+function persistVoice(rec, rawProfile) {
+  let profile = rawProfile;
+  try {
+    profile = voiceMod?.normalizeVoiceProfile?.(rawProfile, rec)
+      ?? voiceMod?.normalizeVoiceProfile?.(rawProfile)
+      ?? rawProfile;
+  } catch { profile = rawProfile; }
+  if (!profile || typeof profile !== 'object') profile = { ...(rec.voice ?? {}) };
+  const pitch = Number(profile.pitch) || rec.pitch || 1;
+  profile = { ...profile, pitch };
+  store.update(rec.id, {
+    voice: profile,
+    pitch: clamp(pitch, 0.5, 2)
+  });
+  return store.byId(rec.id);
+}
+
+// setVoiceTrait adapter: accept {ok, voice|profile, error},
+// a bare profile object, or in-place mutation of rec.voice.
+function applyVoiceTrait(rec, trait, value) {
+  if (!voiceMod?.setVoiceTrait) {
+    // Pitch-only fallback until the module lands.
+    if (trait === 'pitch') {
+      const n = Number(value);
+      if (!Number.isFinite(n)) return { ok: false, error: 'pitch must be a number' };
+      return { ok: true, rec: persistVoice(rec, { ...(rec.voice ?? {}), pitch: clamp(n, 0.5, 2) }) };
+    }
+    return { ok: false, error: 'voice profiles not loaded yet — try again in a moment' };
+  }
+  let result;
+  try { result = voiceMod.setVoiceTrait(rec, trait, value); }
+  catch (e) { return { ok: false, error: e.message }; }
+  if (result && typeof result === 'object' && result.ok === false) {
+    return { ok: false, error: result.error ?? `could not set ${trait}` };
+  }
+  const profile = result?.voice ?? result?.profile
+    ?? (result && typeof result === 'object' && !('ok' in result)
+      ? result : rec.voice);
+  return { ok: true, rec: persistVoice(rec, profile) };
+}
+
+// One-at-a-time speech for VC pack: module lock when its shape is
+// recognizable, else a local promise chain. Leader lines enqueue
+// first because the cast is leader-ordered.
+let speechChain = Promise.resolve();
+let moduleSpeechLock = null;
+function withSpeechLock(fn) {
+  if (voiceMod?.createSpeechLock && !moduleSpeechLock) {
+    try { moduleSpeechLock = voiceMod.createSpeechLock(); }
+    catch { moduleSpeechLock = null; }
+  }
+  const lock = moduleSpeechLock;
+  if (lock && typeof lock.run === 'function') return lock.run(fn);
+  if (lock && typeof lock.withLock === 'function') return lock.withLock(fn);
+  if (typeof lock === 'function') return lock(fn);
+  const run = speechChain.then(fn, fn);
+  speechChain = run.catch(() => {});
+  return run;
+}
+
+// VC pack sessions run from commands (voice-primary), so target
+// stop/uncle is wired through trackMessage below.
+const vcPackSessions = new Map(); // channelId -> {session, targetId}
+function stopVcPacks() {
+  let n = 0;
+  for (const { session } of vcPackSessions.values()) {
+    session.stop?.();
+    n++;
+  }
+  vcPackSessions.clear();
+  return n;
+}
+
+// Voice pack: bots join the target's VC and roast aloud in turn
+// (leader opens). Text channel gets a dry opener/closer summary
+// only — no double spam. If TTS queueing fails for a line, that
+// line posts as text instead.
+async function runVcPack(msg, pool, target, rounds, {
+  group = null, vc, textAllowed = true
+} = {}) {
+  await loadVoiceProfile();
+  if (vcPackSessions.has(msg.channelId) || packCount() > 0) return 'busy';
+  const castPool = pool.slice(0, 8); // leader-first when grouped
+  const cast = castPool.map((e) => e.rec).filter(Boolean);
+  if (!cast.length) return 'empty';
+  wakeBots(cast);
+  markActivityFor(cast, 'pack', 5 * 60_000);
+  if (cast[0]) markActivity(cast[0].id, 'pack', 10 * 60_000);
+  const brought = await joinBots(vc.id, cast,
+    { guildId: msg.guildId, group });
+  if (!brought) return 'empty';
+  const session = createPackSession({
+    target, bots: cast, rounds,
+    vibe: msg.guildId ? cfg(msg.channelId)?.vibe ?? 'normal' : 'normal'
+  });
+  if (!session) return 'empty';
+  vcPackSessions.set(msg.channelId, { session, targetId: target.id });
+  const byLabel = new Map(castPool.map((e) => [e.rec.label, e]));
+  let spokenLines = 0;
+  let textFallbacks = 0;
+  try {
+    if (textAllowed) {
+      const lead = castPool[0];
+      await sendAsBot(lead.client, lead.rec, msg.channel,
+        `pack in vc. ${target.name} volunteered, apparently`, 'pack')
+        .catch(() => null);
+    }
+    let guard = 0;
+    while (!session.ended && guard++ < 40) {
+      const entry = session.next();
+      if (!entry) break;
+      const found = byLabel.get(entry.label) ?? castPool[0];
+      const queued = await withSpeechLock(async () => {
+        const ok = speakWithProfile(found.client, found.rec, entry.text, {
+          leader: found.rec.id === cast[0]?.id,
+          priority: found.rec.id === cast[0]?.id ? 'leader' : undefined,
+          channelId: vc.id, guildId: msg.guildId
+        });
+        if (ok) {
+          // Hold the lock roughly for the line's spoken length so
+          // bots roast in turn instead of over each other.
+          const profile = voiceProfileOf(found.rec);
+          const rate = Number(profile?.rate) || 1;
+          const ms = clamp(
+            1100 + (entry.text.length * 52) / Math.max(0.5, rate),
+            1500, 7500);
+          await sleep(ms);
+        }
+        return ok;
+      });
+      if (queued) spokenLines++;
+      else {
+        textFallbacks++;
+        if (textAllowed) {
+          await sendAsBot(found.client, found.rec, msg.channel,
+            entry.text, 'pack').catch(() => null);
+        }
+      }
+      if (entry.role === 'closer') break;
+    }
+  } finally {
+    if (vcPackSessions.get(msg.channelId)?.session === session) {
+      vcPackSessions.delete(msg.channelId);
+    }
+  }
+  if (textAllowed && spokenLines > 0) {
+    const lead = castPool[0];
+    await sendAsBot(lead.client, lead.rec, msg.channel,
+      textFallbacks
+        ? `pack done. ${spokenLines} lines in vc, ${textFallbacks} had to type`
+        : 'pack done. vc heard all of it', 'pack').catch(() => null);
+  }
+  return 'done';
+}
 
 // --- Pfp helpers -------------------------------------------------------
 // Discord rate-limits avatar changes to roughly 2/hour per bot, so
@@ -153,20 +1056,46 @@ export async function route(msg) {
   if (!parsed) return;
   const { name: cmd, arg, rest } = parsed;
   const bots = [...live.values()];
+  ensureV3State(state);
 
   switch (cmd) {
     case 'help':
       return msg.reply(helpText());
 
+    case 'whynot': {
+      const debug = /^(debug|raw|full)$/i.test(rest[0] ?? '');
+      await replyChunked(msg, whynotLines(debug));
+      return undefined;
+    }
+
     case 'doctor': {
+      ensureV3State(state);
       const modes = modeCounts();
       const listeners = store.all().filter((b) => b.listener).length;
-      return msg.reply([
+      const analytics = analyticsSummary(state, { guildId: msg.guildId });
+      const adv = analytics.advanced ?? {};
+      const prog = analytics.progression ?? {};
+      const conv = analytics.converse ?? {};
+      const access = msg.guildId
+        ? normalizeChannelAccess(guildCfg(msg.guildId).channelAccess)
+        : null;
+      const conflicts = conflictsFor(msg.guildId);
+      const activity = msg.guildId ? guildActivity(state, msg.guildId) : null;
+      const act = activity ? activityAnalytics(activity) : null;
+      const systemsOff = SYSTEM_KEYS.filter((k) => !systemEnabled(state, k));
+      const jtcCfg = msg.guildId
+        ? normalizeJtc(guildCfg(msg.guildId).jtc) : null;
+      const jtcGroup = jtcCfg?.groupName
+        ? getGroup(state, jtcCfg.groupName) : null;
+      const lastActing = msg.guildId
+        ? guildCfg(msg.guildId).jtcActingLeader : null;
+      const lines = [
         `bots ${live.size}/${store.all().length} online · ${connections.size} in voice · ears ${listeners} set, ${listenerCount()} attached`,
         `sessions ${sessionCount()} · convos ${convoCount()} · followers ${followers.size} · memory contexts ${memoryStats().contexts}`,
         `modes — interact on ${modes.interact} ch, off ${modes.interactOff} ch · reply ${modes.reply} ch · react ${modes.react} ch · banter on ${modes.autoChat} ch, auto ${modes.banterAuto} ch, off ${modes.banterOff} ch · autojoin ${modes.autoJoin} guild(s)`,
         `brain ${brainMode()} · stt ${config.stt ? config.stt.model : 'off (no STT configured)'} · tts ${ttsProvider()} · tokens ${config.tokensKey ? 'encrypted (TOKENS_KEY set)' : 'PLAINTEXT (no TOKENS_KEY)'}`,
         `limited bots ${store.all().filter((b) => b.limited && live.has(b.id)).length} (no Message Content intent — mentions/DMs only) · human-active channels ${interactionStats().activeChannels}`,
+        ...doctorBotLines(msg.guildId),
         `people remembered ${interactionStats().people} · games running ${gamesCount()} · packs running ${packCount()} · live trends ${(state.trends ?? []).length} · context channels ${interactionStats().contextChannels} · threads ${interactionStats().threads}`,
         `vibe — chill ${modes.vibeChill} ch · normal ${modes.vibeNormal} ch · chaotic ${modes.vibeChaotic} ch · bot moods ${moodTracker.summary(store.all().filter((b) => live.has(b.id)))}`,
         `chat speed ${speedLabel(state.chatSpeed)} global · ${modes.speedOverrides} channel override(s) · here ${speedLabel(effectiveSpeed(msg.guildId ? cfg(msg.channelId) : null, state.chatSpeed))}`,
@@ -179,33 +1108,77 @@ export async function route(msg) {
         ...(aliveStats().membersLimited
           ? [`⚠️ ${aliveStats().membersLimited} bot(s) lack the GuildMembers intent — welcome join events rely on mother; enable Server Members Intent in the Developer Portal for every app`]
           : []),
-        (() => { const g = msg.guildId ? guildCfg(msg.guildId) : null; const j = normalizeJtc(g?.jtc); const me = msg.guild?.members?.me; const perms = me?.permissions; const missing = j && perms ? ['ManageChannels', 'MoveMembers'].filter((x) => !perms.has(x)) : []; return `jtc — ${j ? `lobby <#${j.channelId}> group ${j.min}-${j.max}` : 'not set (!jtc #voice)'} · ${jtcTemps.size} temp vc(s) live${missing.length ? ` · ⚠️ mother missing ${missing.join(' + ')} — group joins lobby instead of creating a temp vc` : ''}`; })(),
+        (() => { const me = msg.guild?.members?.me; const perms = me?.permissions; const missing = jtcCfg && perms ? ['ManageChannels', 'MoveMembers'].filter((x) => !perms.has(x)) : []; const leader = jtcGroup ? leaderOf(jtcGroup, store.all()) : null; return `jtc — ${jtcCfg ? `lobby <#${jtcCfg.channelId}> group ${jtcCfg.min}-${jtcCfg.max}${jtcCfg.groupName ? ` · squad ${jtcCfg.groupName}${leader && typeof leader === 'object' ? ` (leader ${botName(leader)})` : ''}` : ' · no squad (random group)'}` : 'not set (!jtc #voice)'} · ${jtcTemps.size} temp vc(s) live${lastActing?.botId ? ` · last acting leader ${botName(store.byId(lastActing.botId) ?? { label: lastActing.botId })}` : ''}${missing.length ? ` · ⚠️ mother missing ${missing.join(' + ')} — group joins lobby instead of creating a temp vc` : ''}`; })(),
         `config — groups ${listGroups(state).length}${listGroups(state).length ? ` (${listGroups(state).map((g) => g.name).join(', ')})` : ''} · presets ${presetNames(state).join(', ')} · auto mode ${state.automation?.autoMode ? 'on' : 'off'} · active hours ${state.automation?.activeHours ? `${state.automation.activeHours.start}:00-${state.automation.activeHours.end}:00` : 'always'}`,
+        access
+          ? `channels — mode ${access.mode} · text allowed ${access.text.length} · voice allowed ${access.voice.length} · ${describeChannelAccess(access)}${access.mode === 'allowlist' && !access.text.length && !access.voice.length ? ' · ⚠️ allowlist empty: bots operate nowhere here' : ''}`
+          : 'channels — DM (no allowlist)',
+        ...(conflicts.length
+          ? conflicts.map((w) => `⚠️ ${w}`) : []),
+        ...wakeNameWarnings(store.all(), { guildId: msg.guildId })
+          .map((w) => `⚠️ wake names — ${w}`),
+        leadersLine(msg.guildId),
+        `personalities — ${archetypeCounts()}`,
+        `advanced — drifted bots ${adv.driftBots ?? 0} · relationships ${adv.relationships ?? 0} · familiarity ${adv.familiarity ?? 0} · active moods ${adv.activeMoods ?? 0} · goals done ${adv.goalsDone ?? 0}/${adv.dailyGoals ?? 0} · channel memories ${adv.channelMemories ?? 0}`,
+        `slang — ${adv.slangReviewable ?? 0} reviewable · ${adv.slangCandidates ?? 0} candidates · ${adv.slangApproved ?? 0} approved · ${adv.slangRejected ?? 0} rejected (never auto-adopted; ${config.prefix}slang list)`,
+        act
+          ? `activity — ${systemEnabled(state, 'activity') && activity.config.enabled ? 'on' : 'off'} · tried ${act.totals.tried} · replies ${act.totals.replies} · reply rate ${Math.round((act.totals.replyRate ?? 0) * 100)}% · best ${act.best ? `${act.best.kind} (${act.best.score})` : '—'} · worst ${act.worst ? `${act.worst.kind} (${act.worst.score})` : '—'}`
+          : 'activity — n/a in DMs',
+        act
+          ? `events — ${systemEnabled(state, 'events') && activity.config.events.enabled ? 'on' : 'off'} · active ${act.events.active ?? 'none'} · run ${act.events.totalRun} total${Object.keys(act.events.run).length ? ` (${Object.entries(act.events.run).map(([k, v]) => `${k} ${v}`).join(', ')})` : ''}`
+          : 'events — n/a in DMs',
+        `progression — ${prog.enabled === false ? 'off' : 'on'} · users ${prog.users ?? 0} · top level ${prog.topLevel ?? 0} · total xp ${prog.totalXp ?? 0} · clout ${prog.totalClout ?? 0} · achievements ${prog.achievementsUnlocked ?? 0} · onboarding ${prog.onboarding ?? 0}`,
+        `converse — debates ${conv.debates ?? 0} · points ${conv.points ?? 0} · follow-ups pending ${conv.followUpsPending ?? 0}`,
+        `lore — ${analytics.lore?.channels ?? 0} channel(s) · ${analytics.lore?.people ?? 0} people`,
+        `systems off — ${systemsOff.length ? systemsOff.join(', ') : 'none (all on)'}`,
+        await engineStatsLine(),
+        (() => { const speakOn = Object.values(state.channels ?? {}).filter((c) => c.speakReplies).length; const presets = {}; for (const r of store.all()) { const k = r.voice?.preset ?? 'seeded'; presets[k] = (presets[k] ?? 0) + 1; } return `voices — ${Object.entries(presets).map(([k, v]) => `${k} ${v}`).join(', ') || 'none'} · speak replies on in ${speakOn} ch`; })(),
         `uptime ${fmtUptime(process.uptime())} · prefix ${config.prefix} · max bots ${config.maxBots}`
-      ].join('\n'));
+      ];
+      // Discord caps messages at 2000 chars; doctor outgrew one.
+      await replyChunked(msg, lines);
+      return undefined;
     }
 
     case 'quiet': {
+      ensureV3State(state);
       const sessions = endAllSessions();
-      const convos = stopAllConvos() + stopGames();
+      const convos = stopAllConvos() + stopGames() + stopVcPacks();
       const following = followers.size;
       followers.clear();
       for (const r of store.all()) if (r.follow) store.update(r.id, { follow: false });
       const modes = clearAllModes();
+      // Silence proactive systems too. Undo is explicit per system
+      // (!systems activity on etc.) — quiet never half-undoes.
+      const silenced = ['activity', 'events', 'converse', 'retention']
+        .filter((k) => systemEnabled(state, k));
+      for (const k of silenced) setSystemEnabled(state, k, false);
+      if (state.automation) state.automation.autoMode = false;
+      // End any live event so nothing keeps running half-silenced.
+      let eventsEnded = 0;
+      for (const gid of Object.keys(state.guilds ?? {})) {
+        const act = guildActivity(state, gid);
+        if (act?.events?.active && endEvent(act)) eventsEnded++;
+      }
+      saveState();
       refresh();
       const inVoice = connections.size;
       bots.forEach(leave);
       return msg.reply(
-        `quiet. stopped ${sessions} session(s), ${convos} convo(s), ${following} follower(s); ` +
-        `interaction off everywhere (was on in ${modes.interact} ch); modes off ` +
-        `(reply ${modes.reply}, react ${modes.react}, autochat ${modes.autoChat}, ` +
-        `autojoin ${modes.autoJoin}); ${inVoice} left voice. bots stay online. ` +
-        `turn interaction back on with ${config.prefix}interact all on.`
-      );
+        `quiet. stopped ${sessions} session(s), ${convos} convo(s)/pack(s), ${following} follower(s)`
+        + `${eventsEnded ? `, ${eventsEnded} event(s)` : ''}; `
+        + `interaction off everywhere (was on in ${modes.interact} ch); modes off `
+        + `(reply ${modes.reply}, react ${modes.react}, autochat ${modes.autoChat}, `
+        + `autojoin ${modes.autoJoin}); automation auto mode off; `
+        + `systems off: ${silenced.length ? silenced.join(', ') : 'already off'}; `
+        + `${inVoice} left voice. bots stay online. `
+        + `undo: ${config.prefix}interact all on, then ${config.prefix}systems <key> on `
+        + `for each system you want back.`);
     }
 
     case 'names':
-      return msg.reply(formatNames(store.all(), new Set(live.keys())));
+      return msg.reply(formatNames(store.all(), new Set(live.keys()),
+        { guildId: msg.guildId }));
 
     case 'rename': {
       const parsedRename = parseRenameArgs(rest);
@@ -411,7 +1384,8 @@ export async function route(msg) {
         return msg.reply(
           `welcome squad ${current.enabled ? 'on' : 'off'} here — channel `
           + `${current.channelId ? `<#${current.channelId}>` : 'server system channel (default)'}. `
-          + `${config.prefix}welcome #channel to pin one, ${config.prefix}welcome test to preview.`);
+          + `${config.prefix}welcome #channel to pin one, ${config.prefix}welcome test to preview.`
+          + conflictSuffix(msg.guildId));
       }
       if (parsedWelcome.action === 'on' || parsedWelcome.action === 'off') {
         g.welcome = { ...current, enabled: parsedWelcome.action === 'on' };
@@ -421,14 +1395,19 @@ export async function route(msg) {
       if (parsedWelcome.action === 'channel') {
         g.welcome = { ...current, enabled: true, channelId: parsedWelcome.channelId };
         saveState();
-        return msg.reply(`welcome squad will greet new members in <#${parsedWelcome.channelId}>.`);
+        return msg.reply(`welcome squad will greet new members in <#${parsedWelcome.channelId}>.`
+          + (textGate(state, msg.guildId, parsedWelcome.channelId)
+            ? '' : ` ⚠️ that channel is not in the text allowlist — welcomes will not post until you ${config.prefix}channels allow <#${parsedWelcome.channelId}>`));
       }
       if (parsedWelcome.action === 'reset') {
         g.welcome = { enabled: true, channelId: null };
         saveState();
         return msg.reply('welcome squad reset — on, using the server system channel.');
       }
-      // test
+      // test — bots speak here, so the allowlist applies.
+      if (!textAllowedHere(msg.guildId, msg.channelId, null, msg.channel)) {
+        return msg.reply(blockedText(msg.channelId));
+      }
       const lead = await previewWelcome(msg.channel, {
         name: msg.member?.displayName ?? msg.author.username,
         mention: `<@${msg.author.id}>`,
@@ -464,16 +1443,24 @@ export async function route(msg) {
     }
 
     case 'pitch': {
-      const [label, raw] = rest;
-      const rec = label ? store.get(label) : null;
-      if (!rec) return msg.reply(`usage: ${config.prefix}pitch <label> <0.7-1.4>`);
+      const { rec, used } = resolveBotLoose(rest);
+      if (!rec) return msg.reply(`usage: ${config.prefix}pitch <bot> <0.7-1.4>`);
+      await loadVoiceProfile();
+      const raw = rest[used];
+      if (raw === undefined) {
+        return msg.reply(`${botName(rec)} pitch ${rec.pitch ?? 1} — ${describeVoice(rec)}`);
+      }
       const value = Number(raw);
       if (!Number.isFinite(value)) return msg.reply('pitch must be a number, 0.7 to 1.4.');
-      store.update(rec.id, { pitch: clamp(value, 0.7, 1.4) });
-      return msg.reply(`${rec.label} pitch ${rec.pitch}.`);
+      const result = applyVoiceTrait(rec, 'pitch', clamp(value, 0.7, 1.4));
+      if (!result.ok) return msg.reply(result.error);
+      return msg.reply(`${botName(result.rec)} pitch ${result.rec.pitch}.`);
     }
 
     case 'react': {
+      if (!textAllowedHere(msg.guildId, msg.channelId, null, msg.channel)) {
+        return msg.reply(blockedText(msg.channelId));
+      }
       const emoji = (rest[0] || '🐰').slice(0, 64);
       const n = await reactAll(msg, live, emoji, 30);
       return msg.reply(`reacted with ${emoji} ×${n}`);
@@ -482,11 +1469,13 @@ export async function route(msg) {
     case 'mock': {
       const text = truncate(arg || lastSaid.get(msg.channelId) || '', MAX_SAY_CHARS);
       if (!text) return msg.reply('nothing to mock yet.');
+      enforceVoiceAllowlist(msg.guildId); // nobody mocks from a disallowed vc
       const awakeIds = new Set(awakeRecords(store.all()).map((r) => r.id));
       const cast = bots.filter((b) => awakeIds.has(b.jarvis.id));
       if (!cast.length) return msg.reply('whole army is asleep.');
+      await loadVoiceProfile();
       for (const b of cast.sort(() => Math.random() - 0.5).slice(0, 8)) {
-        speak(b, text, store.byId(b.jarvis.id)?.pitch ?? 1);
+        speakWithProfile(b, store.byId(b.jarvis.id) ?? b.jarvis, text);
         await sleep(400);
       }
       return msg.react('😂');
@@ -495,10 +1484,14 @@ export async function route(msg) {
     case 'jvc': {
       const ch = msg.member?.voice?.channel;
       if (!ch) return msg.reply('get in a voice channel first.');
+      if (!voiceAllowedHere(msg.guildId, ch.id)) {
+        return msg.reply(blockedVoice(ch.id));
+      }
       await msg.react('⏳');
       const n = Math.round(Number(rest[0]));
       if (Number.isFinite(n) && n > 0) {
-        const { brought } = await joinGroup(ch.id, n, { wake: true });
+        const { brought } = await joinGroup(ch.id, n,
+          { wake: true, guildId: msg.guildId, channelKind: 'voice' });
         return msg.reply(`brought a group of ${brought} into ${ch.name}.`);
       }
       return msg.reply(`brought ${await joinAll(ch.id, { wake: true })} online into ${ch.name}.`);
@@ -507,40 +1500,79 @@ export async function route(msg) {
     case 'jtc': {
       if (!msg.guildId) return msg.reply('join-to-create is per-server — use this in a server.');
       const parsedJtc = parseJtcArgs(arg);
-      const usage = `usage: ${config.prefix}jtc <#voice-channel> [min] [max] · ${config.prefix}jtc off · ${config.prefix}jtc shows config`;
+      const p = config.prefix;
+      const usage = `usage: ${p}jtc <#voice-channel> [min] [max] · ${p}jtc group <name|none> · ${p}jtc off · ${p}jtc shows config`;
       const g = guildCfg(msg.guildId);
       const current = normalizeJtc(g.jtc);
-      if (parsedJtc.action === 'show') {
-        return msg.reply(current
-          ? `join-to-create lobby is <#${current.channelId}> — joining it spawns a temp vc with a group of ${current.min}-${current.max} bots. ${config.prefix}jtc off to disable.`
-          : `join-to-create not set here. ${usage}`);
-      }
+      const describeJtc = (jtc) => {
+        if (!jtc) return `join-to-create not set here. ${usage}`;
+        const group = jtc.groupName ? getGroup(state, jtc.groupName) : null;
+        const leader = group ? leaderOf(group, store.all()) : null;
+        return `join-to-create lobby is <#${jtc.channelId}> — joining it spawns a temp vc with ${jtc.groupName ? `squad ${jtc.groupName}` : 'a random group'} of ${jtc.min}-${jtc.max} bots`
+          + `${leader && typeof leader === 'object' ? `, leader ${botName(leader)} joins first` : ''}. `
+          + `${p}jtc group <name|none> to change squad, ${p}jtc off to disable.`
+          + conflictSuffix(msg.guildId);
+      };
+      const jtcWarnings = (jtc) => {
+        const warnings = [];
+        if (!voiceGate(state, msg.guildId, jtc.channelId)) {
+          warnings.push(`⚠️ lobby <#${jtc.channelId}> is not in the voice allowlist — bots will not join until you ${p}channels allow <#${jtc.channelId}>`);
+        }
+        const group = jtc.groupName ? getGroup(state, jtc.groupName) : null;
+        if (jtc.groupName && !group) {
+          warnings.push(`⚠️ squad ${jtc.groupName} does not exist — random group will be used (${p}group list)`);
+        }
+        if (group && !voiceGate(state, msg.guildId, jtc.channelId, group)) {
+          warnings.push(`⚠️ squad ${group.name} channel restriction excludes the lobby — fix ${p}group set ${group.name} channels or the lobby`);
+        }
+        const me = msg.guild.members.me;
+        const missing = ['ManageChannels', 'MoveMembers']
+          .filter((x) => me && !me.permissions.has(x));
+        if (missing.length) {
+          warnings.push(`⚠️ mother is missing ${missing.join(' + ')} — until granted, the group will just join the lobby instead of a temp vc`);
+        }
+        return warnings.length ? `\n${warnings.join('\n')}` : '';
+      };
+      if (parsedJtc.action === 'show') return msg.reply(describeJtc(current));
       if (parsedJtc.action === 'off') {
         g.jtc = null; saveState();
         return msg.reply('join-to-create off here.');
       }
       if (parsedJtc.action === 'usage') return msg.reply(usage);
+      if (parsedJtc.action === 'group') {
+        if (!current) {
+          return msg.reply(`set a lobby first: ${p}jtc <#voice-channel> [min] [max], then ${p}jtc group <name>.`);
+        }
+        if (parsedJtc.groupName && !getGroup(state, parsedJtc.groupName)) {
+          return msg.reply(`no group ${parsedJtc.groupName} — ${p}group list`);
+        }
+        g.jtc = normalizeJtc({ ...current, groupName: parsedJtc.groupName });
+        saveState();
+        return msg.reply(describeJtc(g.jtc) + jtcWarnings(g.jtc));
+      }
       const lobby = msg.guild.channels.cache.get(parsedJtc.channelId);
-      if (!lobby || lobby.type !== 2) {
+      if (!lobby || channelKindOf(lobby) !== 'voice') {
         return msg.reply('that is not a voice channel in this server.');
       }
-      g.jtc = { channelId: parsedJtc.channelId, min: parsedJtc.min, max: parsedJtc.max };
+      // Preserve the assigned squad when only lobby/min/max change.
+      g.jtc = normalizeJtc({
+        channelId: parsedJtc.channelId, min: parsedJtc.min,
+        max: parsedJtc.max, groupName: current?.groupName ?? null
+      });
       saveState();
-      const me = msg.guild.members.me;
-      const missing = ['ManageChannels', 'MoveMembers']
-        .filter((x) => me && !me.permissions.has(x));
       return msg.reply(
-        `join-to-create set: anyone joining <#${parsedJtc.channelId}> gets a temp vc + a group of ${parsedJtc.min}-${parsedJtc.max} bots.` +
-        (missing.length
-          ? ` ⚠️ mother is missing ${missing.join(' + ')} — until granted, the group will just join the lobby instead.`
-          : ''));
+        `join-to-create set: anyone joining <#${parsedJtc.channelId}> gets a temp vc + ${g.jtc.groupName ? `squad ${g.jtc.groupName}` : 'a group'} of ${parsedJtc.min}-${parsedJtc.max} bots.`
+        + jtcWarnings(g.jtc));
     }
 
     case 'summon': {
-      const rec = store.get(arg);
+      const rec = store.get(arg) ?? resolveBotLoose(rest).rec;
       const ch = msg.member?.voice?.channel;
       if (!rec) return msg.reply('unknown bot.');
       if (!ch) return msg.reply('get in a voice channel first.');
+      if (!voiceAllowedHere(msg.guildId, ch.id)) {
+        return msg.reply(blockedVoice(ch.id));
+      }
       const c = live.get(rec.id);
       if (!c) return msg.reply(`${rec.label} is offline.`);
       wakeBot(rec); // owner explicitly summoned it
@@ -568,7 +1600,14 @@ export async function route(msg) {
         store.update(r.id, { follow: on });
         if (on && live.has(r.id)) followers.add(r.id);
       }
-      return msg.reply(on ? `following you, ${followers.size} strong.` : 'standing down.');
+      const ownerVc = msg.member?.voice?.channel;
+      const vcWarn = on && ownerVc
+        && !voiceAllowedHere(msg.guildId, ownerVc.id)
+        ? ` (not into <#${ownerVc.id}> though — voice allowlist; ${config.prefix}channels allow <#${ownerVc.id}>)`
+        : '';
+      return msg.reply(on
+        ? `following you, ${followers.size} strong.${vcWarn}`
+        : 'standing down.');
     }
 
     case 'leave': {
@@ -674,9 +1713,15 @@ export async function route(msg) {
     case 'pack': {
       const targetUser = msg.mentions.users.first();
       if (!targetUser) {
-        return msg.reply(`usage: ${config.prefix}pack @user [rounds] — anyone can also say jarvis pack me`);
+        return msg.reply(`usage: ${config.prefix}pack @user [rounds] [vc] — anyone can also say jarvis pack me`);
       }
       if (targetUser.bot) return msg.reply('pack is for volunteers, not bots');
+      const wantVc = rest.some((w) => /^vc$/i.test(w));
+      const textAllowed = textAllowedHere(
+        msg.guildId, msg.channelId, null, msg.channel);
+      if (!wantVc && !textAllowed) {
+        return msg.reply(blockedText(msg.channelId));
+      }
       const rounds = Number.parseInt(rest.find((w) => /^\d+$/.test(w)), 10) || 10;
       const pool = [...live.entries()]
         .map(([id, client]) => {
@@ -685,11 +1730,27 @@ export async function route(msg) {
         })
         .filter((e) => e.rec);
       const person = state.people?.[`${msg.guildId}:${targetUser.id}`];
-      const result = await startPack(pool, msg.channel, {
+      const target = {
         id: targetUser.id,
         name: msg.mentions.members?.first()?.displayName ?? targetUser.username,
         likes: (person?.likes ?? []).map((l) => l.value)
-      }, rounds, { wakeSleeping: true });
+      };
+      if (wantVc) {
+        const vc = msg.mentions.members?.first()?.voice?.channel;
+        if (!vc) {
+          return msg.reply(`${target.name} is not in a voice channel — vc pack needs them in vc. drop vc for a text pack.`);
+        }
+        if (!voiceAllowedHere(msg.guildId, vc.id)) {
+          return msg.reply(blockedVoice(vc.id));
+        }
+        const vcResult = await runVcPack(msg, pool, target, rounds,
+          { vc, textAllowed });
+        if (vcResult === 'busy') return msg.reply('a pack is already running here');
+        if (vcResult === 'empty') return msg.reply('no bots online to pack with');
+        return undefined;
+      }
+      const result = await startPack(pool, msg.channel, target,
+        rounds, { wakeSleeping: true });
       if (result === 'busy') return msg.reply('a pack is already running here');
       if (result === 'cooldown') return msg.reply('that target is on pack cooldown, give it a minute');
       if (result === 'empty') return msg.reply('no bots online to pack with');
@@ -740,6 +1801,9 @@ export async function route(msg) {
         ? store.get(label)
         : store.byId(awakeIds[Math.floor(Math.random() * awakeIds.length)]);
       if (!rec || !live.has(rec.id)) return msg.reply('no bot available.');
+      if (!textAllowedHere(msg.guildId, msg.channelId, null, msg.channel)) {
+        return msg.reply(blockedText(msg.channelId));
+      }
       if (label) wakeBot(rec); // owner explicitly pinned this bot
       startSession(msg.channelId, target.id, rec.id, 12);
       return msg.reply(`${rec.label} is talking to ${target.username}. 12 turns or 15 min idle.`);
@@ -766,7 +1830,11 @@ export async function route(msg) {
         const c = live.get(r.id);
         // Already in voice + awake? Ears on now, no rejoin needed.
         const awake = awakeRecords([r]).length > 0;
-        if (c && awake && connections.has(c.user.id) && attachEars(c, r)) attached++;
+        const conn = c ? connections.get(c.user.id) : null;
+        const earsAllowed = !conn
+          || voiceAllowedHere(conn.joinConfig.guildId ?? msg.guildId,
+            conn.joinConfig.channelId);
+        if (c && awake && conn && earsAllowed && attachEars(c, r)) attached++;
       }
       const names = targets.map((x) => x.label).join(', ');
       return msg.reply(attached
@@ -775,6 +1843,9 @@ export async function route(msg) {
     }
 
     case 'convo': {
+      if (!textAllowedHere(msg.guildId, msg.channelId, null, msg.channel)) {
+        return msg.reply(blockedText(msg.channelId));
+      }
       const awakeIds = new Set(awakeRecords(store.all()).map((r) => r.id));
       const cast = bots.filter((b) => awakeIds.has(b.jarvis.id))
         .sort(() => Math.random() - 0.5).slice(0, 2);
@@ -806,22 +1877,62 @@ export async function route(msg) {
       if (!rec) return msg.reply('unknown bot.');
       const c = live.get(rec.id);
       if (!c) return msg.reply(`${rec.label} is offline.`);
+      const conn = connections.get(c.user.id);
+      if (conn && !voiceAllowedHere(
+        conn.joinConfig.guildId ?? msg.guildId, conn.joinConfig.channelId)) {
+        enforceVoiceAllowlist(conn.joinConfig.guildId ?? msg.guildId);
+        return msg.reply(blockedVoice(conn.joinConfig.channelId));
+      }
       wakeBot(rec);
-      const queued = speak(c, truncate(words.join(' '), MAX_SAY_CHARS), rec.pitch);
+      await loadVoiceProfile();
+      const queued = speakWithProfile(c, rec, words.join(' '));
       return queued ? msg.react('✅') : msg.reply(`${rec.label}'s speech queue is full.`);
     }
 
-    case 'status':
+    case 'status': {
+      const access = msg.guildId
+        ? normalizeChannelAccess(guildCfg(msg.guildId).channelAccess) : null;
+      const off = SYSTEM_KEYS.filter((k) => !systemEnabled(state, k));
       return msg.reply(
         `online ${live.size}/${store.all().length} · voice ${connections.size} · ears ` +
         `${store.all().filter((b) => b.listener).length} · sessions ${sessionCount()} · ` +
-        `limited ${store.all().filter((b) => b.limited && live.has(b.id)).length} · brain ${brainMode()}`
+        `limited ${store.all().filter((b) => b.limited && live.has(b.id)).length} · brain ${brainMode()}` +
+        `${access ? `\nchannels mode ${access.mode} (text ${access.text.length}/voice ${access.voice.length})` : ''}` +
+        `\n${leadersLine(msg.guildId)}` +
+        `\nsystems off: ${off.length ? off.join(', ') : 'none'}`
       );
+    }
 
-    case 'reset':
+    case 'reset': {
       reset();
       resetChannelMemory();
-      return msg.reply('memory wiped.');
+      // Engine dialogue/open loops/learning wipe too. People
+      // memory + progression stay (per-person wipe is
+      // "jarvis forget me"); say so plainly.
+      const mod = await loadEngine();
+      let engineNote = 'engine dialogue/open loops wiped';
+      try {
+        if (mod?.resetEngine) {
+          callEngine(mod.resetEngine, { state, opts: { state } });
+        } else {
+          delete state.engine;
+          delete state.openLoops;
+          delete state.dialogue;
+          if (mod?.ensureEngineState) {
+            callEngine(mod.ensureEngineState, { state, opts: { state } });
+          }
+        }
+      } catch { engineNote = 'engine wipe hit an error, check !doctor'; }
+      if (state.converse) {
+        state.converse.debates = {};
+        state.converse.followUps = {};
+      }
+      saveState();
+      return msg.reply(
+        `memory wiped — brain contexts, channel memory, ${engineNote}, `
+        + 'debates/follow-ups cleared. people memory and progression '
+        + 'kept (anyone can wipe their own with "jarvis forget me").');
+    }
 
 
     case 'config': {
@@ -882,7 +1993,7 @@ export async function route(msg) {
 
     case 'group': {
       const p = config.prefix;
-      const usage = `usage: ${p}group create <name> <bot...> · add/remove <name> <bot> · delete <name> · list · <name> · set <name> <key> <value> · summon <name> · convo <name> [topic] · pack <name> @user [rounds] · say <name> [words]`;
+      const usage = `usage: ${p}group create <name> <bot...> · add/remove <name> <bot> · leader <name> <bot> · delete <name> · list · <name> · set <name> <key> <value> · summon <name> · convo <name> [topic] · pack <name> @user [rounds] · say <name> [words]`;
       const sub = (rest[0] || '').toLowerCase();
       if (!sub || sub === 'list') {
         const groups = listGroups(state);
@@ -906,14 +2017,88 @@ export async function route(msg) {
         return msg.reply(gone.ok ? `group ${gone.name} deleted.` : gone.error);
       }
       if (sub === 'add' || sub === 'remove') {
-        const result = groupMembership(state, rest[1], rest[2],
+        // Bot may be a multi-word display name: try the rest joined.
+        let result = groupMembership(state, rest[1], rest[2],
           store.all(), sub === 'add');
+        if (!result.ok && rest.length > 3) {
+          result = groupMembership(state, rest[1],
+            rest.slice(2).join(' '), store.all(), sub === 'add');
+        }
         if (!result.ok) return msg.reply(result.error);
         saveState();
         return msg.reply(
-          `${result.rec.label} ${sub === 'add' ? 'added to' : 'removed from'} ${result.group.name}.`);
+          `${botName(result.rec)} ${sub === 'add' ? 'added to' : 'removed from'} ${result.group.name}.`
+          + `${result.group.leaderId === result.rec.id && sub === 'add' ? ' (leader)' : ''}`);
+      }
+      if (sub === 'leader') {
+        const group = getGroup(state, rest[1]);
+        if (!group) return msg.reply(`no group ${rest[1] ?? ''} — ${p}group list`);
+        if (!rest[2]) {
+          const leader = leaderOf(group, store.all());
+          const acting = leaderRecFor(group);
+          return msg.reply(
+            `${group.name} leader: ${leader && typeof leader === 'object' ? botName(leader) : leader ?? 'none'}`
+            + `${acting && acting.id !== group.leaderId ? ` (acting now: ${botName(acting)})` : ''}. `
+            + `change with ${p}group leader ${group.name} <bot>`);
+        }
+        let result = setGroupLeader(state, rest[1], rest[2], store.all());
+        if (!result.ok && rest.length > 3) {
+          result = setGroupLeader(state, rest[1],
+            rest.slice(2).join(' '), store.all());
+        }
+        if (!result.ok) return msg.reply(result.error);
+        saveState();
+        markActivity(result.rec.id, 'banter', 10 * 60_000);
+        return msg.reply(
+          `${botName(result.rec)} leads ${result.group.name} now — joins/speaks first for the group.`);
       }
       if (sub === 'set') {
+        const key = (rest[2] || '').toLowerCase();
+        // channels: #mentions with optional text:/voice: prefixes,
+        // bare mentions typed from the guild cache.
+        if (key === 'channels') {
+          const group = getGroup(state, rest[1]);
+          if (!group) return msg.reply(`no group ${rest[1] ?? ''} — ${p}group list`);
+          const tokens = rest.slice(3);
+          if (!tokens.length) {
+            const ch = group.settings.channels;
+            return msg.reply(
+              `${group.name} channels — text ${ch.text.length ? ch.text.map((id) => `<#${id}>`).join(' ') : 'unrestricted'} · voice ${ch.voice.length ? ch.voice.map((id) => `<#${id}>`).join(' ') : 'unrestricted'}\n`
+              + `set with ${p}group set ${group.name} channels text:<#ch> voice:<#vc> (bare mentions ok, none clears)`);
+          }
+          if (tokens.length === 1
+            && /^(none|off|clear|all)$/i.test(tokens[0])) {
+            const cleared = setGroupSetting(state, rest[1], 'channels', 'none');
+            if (!cleared.ok) return msg.reply(cleared.error);
+            saveState();
+            return msg.reply(`${group.name} channel restriction cleared — guild allowlist still applies.`);
+          }
+          const { refs, unknown } = parseChannelRefs(tokens, msg.guild);
+          if (!refs.length) {
+            return msg.reply(
+              `no usable channels${unknown.length ? ` (unknown: ${unknown.join(', ')})` : ''}. `
+              + `usage: ${p}group set ${group.name} channels text:<#ch> voice:<#vc>`);
+          }
+          // Only kinds named in this command change; the other
+          // kind keeps its current restriction.
+          const next = {
+            text: [...group.settings.channels.text],
+            voice: [...group.settings.channels.voice]
+          };
+          for (const kind of ['text', 'voice']) {
+            const ids = refs.filter((r) => r.kind === kind).map((r) => r.id);
+            if (ids.length) next[kind] = [...new Set(ids)];
+          }
+          const result = setGroupSetting(state, rest[1], 'channels', next);
+          if (!result.ok) return msg.reply(result.error);
+          saveState();
+          const conflicts = msg.guildId ? conflictsFor(msg.guildId)
+            .filter((w) => w.includes(group.name)) : [];
+          return msg.reply(
+            `${group.name} channels = text ${next.text.length ? next.text.map((id) => `<#${id}>`).join(' ') : 'unrestricted'} · voice ${next.voice.length ? next.voice.map((id) => `<#${id}>`).join(' ') : 'unrestricted'} (intersects guild allowlist).`
+            + `${unknown.length ? `\nunknown/skipped: ${unknown.join(', ')}` : ''}`
+            + `${conflicts.length ? `\n⚠️ ${conflicts.join('\n⚠️ ')}` : ''}`);
+        }
         const result = setGroupSetting(state, rest[1], rest[2],
           rest.slice(3).join(' '));
         if (!result.ok) return msg.reply(result.error);
@@ -921,19 +2106,33 @@ export async function route(msg) {
         if (result.key === 'sleepExempt') {
           setSleepEnabled(state.sleepEnabled !== false);
         }
-        return msg.reply(`${result.group.name} ${result.key} = ${result.value}.`);
+        const shown = result.value && typeof result.value === 'object'
+          ? JSON.stringify(result.value) : result.value;
+        return msg.reply(`${result.group.name} ${result.key} = ${shown}.`
+          + `${msg.guildId ? conflictSuffix(msg.guildId) : ''}`);
       }
       if (sub === 'summon') {
         const group = getGroup(state, rest[1]);
         if (!group) return msg.reply(`no group ${rest[1] ?? ''} — ${p}group list`);
         const vc = msg.member?.voice?.channel;
         if (!vc) return msg.reply('get in a voice channel first.');
-        const brought = await joinBots(vc.id, groupRecords(group));
-        return msg.reply(`group ${group.name}: ${brought} bot(s) pulled up to ${vc.name}.`);
+        if (!voiceAllowedHere(msg.guildId, vc.id, group)) {
+          return msg.reply(blockedVoice(vc.id, group));
+        }
+        const recs = orderByLeader(group, groupRecords(group));
+        const lead = markLeader(group, recs, 'vc');
+        const brought = await joinBots(vc.id, recs,
+          { guildId: msg.guildId, group });
+        return msg.reply(
+          `group ${group.name}: ${brought} bot(s) pulled up to ${vc.name}`
+          + `${lead ? `, ${botName(lead)} first` : ''}.`);
       }
       if (sub === 'convo') {
         const group = getGroup(state, rest[1]);
         if (!group) return msg.reply(`no group ${rest[1] ?? ''} — ${p}group list`);
+        if (!textAllowedHere(msg.guildId, msg.channelId, group, msg.channel)) {
+          return msg.reply(blockedText(msg.channelId, group));
+        }
         const topic = truncate(rest.slice(2).join(' '), 200) || null;
         const n = await runGroupConvo(msg.channel, group, topic);
         return n ? undefined
@@ -944,25 +2143,41 @@ export async function route(msg) {
         if (!group) return msg.reply(`no group ${rest[1] ?? ''} — ${p}group list`);
         const targetUser = msg.mentions.users.first();
         if (!targetUser || targetUser.bot) {
-          return msg.reply(`usage: ${p}group pack <name> @user [rounds]`);
+          return msg.reply(`usage: ${p}group pack <name> @user [rounds] [vc]`);
+        }
+        const wantVc = rest.some((w) => /^vc$/i.test(w));
+        const textAllowed = textAllowedHere(
+          msg.guildId, msg.channelId, group, msg.channel);
+        if (!wantVc && !textAllowed) {
+          return msg.reply(blockedText(msg.channelId, group));
         }
         const rounds = Number.parseInt(
           rest.find((w) => /^\d+$/.test(w)), 10) || 10;
-        const memberIds = new Set(group.memberIds);
-        const pool = [...live.entries()]
-          .filter(([id]) => memberIds.has(id))
-          .map(([id, client]) => {
-            const rec = store.byId(id) ?? client.jarvis;
-            return { id, label: rec?.label, client, rec };
-          })
-          .filter((e) => e.rec);
+        const pool = groupPool(group); // leader first
+        markLeader(group, pool.map((e) => e.rec), 'pack');
         const person = state.people?.[`${msg.guildId}:${targetUser.id}`];
-        const result = await startPack(pool, msg.channel, {
+        const target = {
           id: targetUser.id,
           name: msg.mentions.members?.first()?.displayName
             ?? targetUser.username,
           likes: (person?.likes ?? []).map((l) => l.value)
-        }, rounds, { wakeSleeping: true });
+        };
+        if (wantVc) {
+          const vc = msg.mentions.members?.first()?.voice?.channel;
+          if (!vc) {
+            return msg.reply(`${target.name} is not in a voice channel — vc pack needs them in vc. drop vc for a text pack.`);
+          }
+          if (!voiceAllowedHere(msg.guildId, vc.id, group)) {
+            return msg.reply(blockedVoice(vc.id, group));
+          }
+          const vcResult = await runVcPack(msg, pool, target, rounds,
+            { group, vc, textAllowed });
+          if (vcResult === 'busy') return msg.reply('a pack is already running here');
+          if (vcResult === 'empty') return msg.reply('no group bots online to pack with');
+          return undefined;
+        }
+        const result = await startPack(pool, msg.channel, target,
+          rounds, { wakeSleeping: true });
         if (result === 'busy') return msg.reply('a pack is already running here');
         if (result === 'cooldown') return msg.reply('that target is on pack cooldown, give it a minute');
         if (result === 'empty') return msg.reply('no group bots online to pack with');
@@ -971,9 +2186,14 @@ export async function route(msg) {
       if (sub === 'say') {
         const group = getGroup(state, rest[1]);
         if (!group) return msg.reply(`no group ${rest[1] ?? ''} — ${p}group list`);
+        if (!textAllowedHere(msg.guildId, msg.channelId, group, msg.channel)) {
+          return msg.reply(blockedText(msg.channelId, group));
+        }
         const words = truncate(rest.slice(2).join(' '), MAX_SAY_CHARS);
-        const cast = groupRecords(group).filter((r) => live.has(r.id));
+        const cast = orderByLeader(group,
+          groupRecords(group).filter((r) => live.has(r.id)));
         if (!cast.length) return msg.reply('no group bots online.');
+        markLeader(group, cast, 'banter');
         for (const rec of cast.slice(0, 8)) {
           wakeBot(rec);
           const text = words || voiceFor(rec).line('smalltalk', {
@@ -987,14 +2207,456 @@ export async function route(msg) {
       const group = getGroup(state, sub);
       if (group) {
         const s = group.settings;
+        const leader = leaderOf(group, store.all());
+        const acting = leaderRecFor(group);
+        const ch = s.channels ?? { text: [], voice: [] };
         return msg.reply([
           describeGroup(group, store.all()),
+          `leader ${leader && typeof leader === 'object' ? botName(leader) : leader ?? 'none'}`
+            + `${acting && acting.id !== group.leaderId ? ` · acting ${botName(acting)}` : ''}`
+            + ` · channels text ${ch.text.length ? ch.text.map((id) => `<#${id}>`).join(' ') : 'unrestricted'}`
+            + ` · voice ${ch.voice.length ? ch.voice.map((id) => `<#${id}>`).join(' ') : 'unrestricted'}`,
           `settings — vibe ${s.vibe ?? 'inherit'} · speed ${s.speed != null ? speedLabel(s.speed) : 'inherit'} · niche ${s.niche ?? '—'} · sleep exempt ${s.sleepExempt ? 'on' : 'off'} · home ${s.homeChannelId ? `<#${s.homeChannelId}>` : '—'} · vc ${s.vcChannelId ? `<#${s.vcChannelId}>` : '—'} · min humans ${s.minHumans ?? 1}`,
           `automation — ${Object.entries(group.automation).map(([k, v]) => `${k} ${v ? 'on' : 'off'}`).join(' · ')}`,
-          `change with ${p}group set ${group.name} <key> <value> or ${p}config`
+          `change with ${p}group set ${group.name} <key> <value>, ${p}group leader ${group.name} <bot>, or ${p}config`
         ].join('\n'));
       }
       return msg.reply(usage);
+    }
+
+    case 'channels': {
+      const p = config.prefix;
+      const usage = `usage: ${p}channels [list] · allow <#ch...> · deny <#ch...> · mode all|allowlist · clear`;
+      if (!msg.guildId) {
+        return msg.reply('channel allowlist is per-server — use this in a server. DMs are never restricted.');
+      }
+      const g = guildV3State(state, msg.guildId);
+      const access = normalizeChannelAccess(g.channelAccess);
+      g.channelAccess = access;
+      const sub = (rest[0] || 'list').toLowerCase();
+      const summary = () => `channels here — mode ${access.mode} · text ${access.text.length} allowed · voice ${access.voice.length} allowed\n${describeChannelAccess(access)}`
+        + `${access.mode === 'allowlist' && !access.text.length && !access.voice.length ? '\n⚠️ allowlist is empty: bots operate nowhere in this server until you allow channels (or mode all)' : ''}`
+        + conflictSuffix(msg.guildId);
+      if (sub === 'list' || sub === 'show') {
+        return msg.reply(`${summary()}\n${usage}`);
+      }
+      if (sub === 'allow' || sub === 'add' || sub === 'deny'
+        || sub === 'remove') {
+        const allow = sub === 'allow' || sub === 'add';
+        const { refs, unknown } = parseChannelRefs(rest.slice(1), msg.guild);
+        if (!refs.length) {
+          return msg.reply(`${usage}${unknown.length ? `\nunknown: ${unknown.join(', ')}` : ''}`);
+        }
+        for (const ref of refs) {
+          if (allow) allowChannel(access, ref.id, ref.kind);
+          else denyChannel(access, ref.id, ref.kind);
+        }
+        g.channelAccess = access;
+        saveState();
+        refresh();
+        const left = allow ? 0 : enforceVoiceAllowlist(msg.guildId);
+        return msg.reply(
+          `${allow ? 'allowed' : 'denied'} ${refs.map((r) => `<#${r.id}> (${r.kind})`).join(' ')}.`
+          + `${access.mode === 'all' ? ` mode is still all — everything is allowed anyway; ${p}channels mode allowlist to enforce this list.` : ''}`
+          + `${left ? ` ${left} bot(s) left now-disallowed voice.` : ''}`
+          + `${unknown.length ? `\nunknown/skipped: ${unknown.join(', ')}` : ''}`
+          + `\n${summary()}`);
+      }
+      if (sub === 'mode') {
+        const wanted = (rest[1] || '').toLowerCase();
+        if (!['all', 'allowlist'].includes(wanted)) {
+          return msg.reply(`usage: ${p}channels mode all|allowlist`);
+        }
+        setChannelMode(access, wanted);
+        g.channelAccess = access;
+        saveState();
+        refresh();
+        const left = wanted === 'allowlist'
+          ? enforceVoiceAllowlist(msg.guildId) : 0;
+        return msg.reply(
+          `channel mode ${wanted} here.${left ? ` ${left} bot(s) left now-disallowed voice.` : ''}`
+          + `\n${summary()}`);
+      }
+      if (sub === 'clear') {
+        clearChannelAccess(access);
+        g.channelAccess = access;
+        saveState();
+        refresh();
+        const left = enforceVoiceAllowlist(msg.guildId);
+        return msg.reply(
+          `allowlist cleared (mode kept: ${access.mode}).`
+          + `${access.mode === 'allowlist' ? ' ⚠️ mode is allowlist with an empty list — bots operate nowhere here until you allow channels or switch mode all.' : ''}`
+          + `${left ? ` ${left} bot(s) left voice.` : ''}`
+          + `\n${summary()}`);
+      }
+      return msg.reply(usage);
+    }
+
+    case 'personality': {
+      const p = config.prefix;
+      const usage = `usage: ${p}personality list · ${p}personality <bot> · ${p}personality <bot> <archetype> · ${p}personality <bot> set <trait> <value> · ${p}personality <bot> reroll\narchetypes: ${ARCHETYPE_IDS.join(', ')}`;
+      const sub = (rest[0] || 'list').toLowerCase();
+      if (!rest.length || sub === 'list') {
+        const lines = store.all().map((rec) => {
+          const profile = effectivePersonality(state, rec);
+          const mood = moodFor(state, rec.id);
+          return `${botName(rec)} — ${profile.archetypeLabel} · slang ${Math.round(profile.slang * 100)}% mean ${Math.round(profile.mean * 100)}% energy ${Math.round(profile.energy * 100)}% · mood ${mood.mood}${live.has(rec.id) ? '' : ' · offline'}`;
+        });
+        return msg.reply((lines.join('\n') || 'no bots in the pool.').slice(0, 1900));
+      }
+      if (sub === 'archetypes') return msg.reply(usage);
+      const { rec, used } = resolveBotLoose(rest);
+      if (!rec) return msg.reply(`unknown bot.\n${usage}`);
+      const tail = rest.slice(used);
+      if (!tail.length) return msg.reply(personalityDetail(rec));
+      if (/^reroll$/i.test(tail[0])) {
+        const next = rerollPersonality(rec);
+        if (state.personalityDrift) delete state.personalityDrift[rec.id];
+        store.update(rec.id, { personality: next });
+        saveState();
+        return msg.reply(`rerolled. drift cleared.\n${personalityDetail(store.byId(rec.id))}`);
+      }
+      // Sync advanced drift into the record first so trait/archetype
+      // changes preserve it instead of silently dropping evolution.
+      effectivePersonality(state, rec);
+      if (/^set$/i.test(tail[0])) {
+        const trait = tail[1];
+        const value = tail.slice(2).join(' ');
+        if (!trait || !value) return msg.reply(usage);
+        const result = setPersonalityTrait(rec, trait, value);
+        if (!result.ok) return msg.reply(result.error);
+        store.update(rec.id, { personality: result.personality });
+        return msg.reply(`${botName(rec)} ${canonicalTrait(trait) ?? trait} set. drift kept.\n${personalityDetail(store.byId(rec.id))}`);
+      }
+      const result = setPersonalityTrait(rec, 'archetype', tail.join(' '));
+      if (!result.ok) return msg.reply(`${result.error}\n${usage}`);
+      store.update(rec.id, { personality: result.personality });
+      return msg.reply(`${botName(rec)} is ${tail.join(' ')} now. drift kept.\n${personalityDetail(store.byId(rec.id))}`);
+    }
+
+    case 'relationships': {
+      if (!rest.length) {
+        const lines = store.all().map((rec) => {
+          const rel = relationshipLines(rec, 1);
+          return `${botName(rec)} — allies ${rel.allies.join(', ') || 'none'} · rivals ${rel.rivals.join(', ') || 'none'}`;
+        });
+        return msg.reply((lines.join('\n') || 'no bots in the pool.').slice(0, 1900));
+      }
+      const { rec } = resolveBotLoose(rest);
+      if (!rec) return msg.reply(`unknown bot — ${config.prefix}names lists labels.`);
+      const rel = relationshipLines(rec, 5);
+      return msg.reply([
+        `${botName(rec)} relationships`,
+        `allies: ${rel.allies.join('\n  ') || 'none'}`,
+        `rivals: ${rel.rivals.join('\n  ') || 'none'}`
+      ].join('\n'));
+    }
+
+    case 'slang': {
+      const p = config.prefix;
+      const usage = `usage: ${p}slang list · approve <phrase> · reject <phrase> · add <phrase> (owner add approves directly). slang is never auto-adopted.`;
+      const sub = (rest[0] || 'list').toLowerCase();
+      if (!rest.length || sub === 'list') {
+        const reviewable = slangCandidates(state, { limit: 15 });
+        const approved = approvedSlang(state);
+        return msg.reply([
+          reviewable.length
+            ? `reviewable (5+ uses, 3+ people):\n${reviewable.map((c) => `  ${c.phrase} — ${c.count}x from ${c.speakerCount} people`).join('\n')}`
+            : 'nothing reviewable yet (needs 5+ uses from 3+ people).',
+          `approved: ${approved.length ? approved.join(', ') : 'none'}`,
+          usage
+        ].join('\n').slice(0, 1900));
+      }
+      const phrase = rest.slice(1).join(' ').trim();
+      if (!phrase) return msg.reply(usage);
+      if (sub === 'approve' || sub === 'add') {
+        const botNames = store.all()
+          .flatMap((r) => [r.label, r.displayName].filter(Boolean));
+        const result = approveSlang(state, phrase, { botNames });
+        if (!result.ok) {
+          return msg.reply(`"${phrase}" filtered — slang must be 1-3 plain words, not blocked, not just known slang or a bot name.`);
+        }
+        saveState();
+        return msg.reply(`approved: ${result.phrase}. bots may work it in now.`);
+      }
+      if (sub === 'reject' || sub === 'remove') {
+        const result = rejectSlang(state, phrase);
+        if (!result.ok) return msg.reply(usage);
+        saveState();
+        return msg.reply(`rejected: ${result.phrase}. it will not be suggested again.`);
+      }
+      return msg.reply(usage);
+    }
+
+    case 'profile': {
+      if (!msg.guildId) return msg.reply('profiles are per-server — use this in a server.');
+      const target = msg.mentions.users.first() ?? msg.author;
+      const name = msg.mentions.members?.first()?.displayName
+        ?? msg.member?.displayName ?? target.username;
+      const famRows = Object.values(state.familiarity ?? {})
+        .filter((e) => String(e?.userId) === String(target.id)
+          && String(e?.guildId) === String(msg.guildId));
+      const famCount = famRows.reduce((n, e) => Math.max(n, e.count ?? 0), 0);
+      const familiarity = famCount >= 25 ? 'known well'
+        : famCount >= 5 ? 'known' : famCount > 0 ? 'seen around' : 'new';
+      const card = profileCard(state, {
+        guildId: msg.guildId, userId: target.id, name, familiarity
+      });
+      return msg.reply(card.text);
+    }
+
+    case 'leaderboard': {
+      if (!msg.guildId) return msg.reply('leaderboard is per-server — use this in a server.');
+      const by = (rest[0] || 'xp').toLowerCase();
+      if (!['xp', 'clout', 'streak'].includes(by)) {
+        return msg.reply(`usage: ${config.prefix}leaderboard [xp|clout|streak]`);
+      }
+      const rows = leaderboard(state, msg.guildId, { by, limit: 10 });
+      if (!rows.length) return msg.reply('nobody on the board yet.');
+      return msg.reply(rows.map((r) =>
+        `${r.rank}. <@${r.userId}> — ${r[by]} ${by} · level ${r.level} · ${r.title}`
+      ).join('\n'));
+    }
+
+    case 'checkin': {
+      if (!msg.guildId) return msg.reply('check-in is per-server — use this in a server.');
+      const result = checkIn(state, {
+        guildId: msg.guildId, userId: msg.author.id,
+        timeZone: config.sleepTz
+      });
+      saveState();
+      if (result.disabled) {
+        return msg.reply(`progression is off — ${config.prefix}systems progression on to enable check-ins.`);
+      }
+      return msg.reply(result.alreadyCheckedIn
+        ? `already checked in today. streak ${result.streak} day(s).`
+        : `checked in. streak ${result.streak} day(s)${result.milestone ? ` · +${result.milestone.clout} clout milestone` : ''}${result.levelUp ? ` · level ${result.toLevel}` : ''}.`);
+    }
+
+    case 'events': {
+      const p = config.prefix;
+      const usage = `usage: ${p}events list · on|off [type] · start <type> · end\ntypes: ${EVENT_TYPE_LIST.join(', ')}`;
+      if (!msg.guildId) return msg.reply('events are per-server — use this in a server.');
+      const activity = guildActivity(state, msg.guildId);
+      ensureActivityState(activity);
+      const aliases = {
+        daily: 'daily-question', trivia: 'trivia-night',
+        roast: 'roast-tournament', debate: 'debate-league',
+        wyr: 'wyr-marathon', bot: 'bot-of-week', chaos: 'chaos-hour'
+      };
+      const typeOf = (raw) => {
+        const key = String(raw ?? '').toLowerCase().replace(/[\s_]+/g, '-');
+        return EVENT_TYPES[key] ? key : aliases[key] ?? null;
+      };
+      const sub = (rest[0] || 'list').toLowerCase();
+      if (!rest.length || sub === 'list') {
+        const active = activity.events.active;
+        return msg.reply([
+          `events ${systemEnabled(state, 'events') && activity.config.events.enabled ? 'on' : 'off'} here · active: ${active ? `${active.type} (ends <t:${Math.floor(active.endsAt / 1000)}:R>)` : 'none'} · run ${activity.events.history.length} total`,
+          ...EVENT_TYPE_LIST.map((type) => {
+            const cfgEv = activity.events.config[type];
+            const sched = cfgEv.schedule;
+            return `${type} — ${cfgEv.enabled ? 'on' : 'off'} · ${sched.kind} ${String(sched.hour).padStart(2, '0')}:${String(sched.minute).padStart(2, '0')}`;
+          }),
+          usage
+        ].join('\n'));
+      }
+      if (sub === 'on' || sub === 'off') {
+        const on = sub === 'on';
+        if (rest[1]) {
+          const type = typeOf(rest.slice(1).join(' '));
+          if (!type) return msg.reply(usage);
+          setEventEnabled(activity, type, on);
+          saveState();
+          return msg.reply(`${type} ${on ? 'on' : 'off'} here.`);
+        }
+        setSystemEnabled(state, 'events', on);
+        activity.config.events.enabled = on;
+        saveState();
+        refresh();
+        return msg.reply(`events ${on ? 'on' : 'off'}${on ? ' — scheduled events will run here' : ' — no scheduled events; manual start still works'}.`);
+      }
+      if (sub === 'start') {
+        const type = typeOf(rest.slice(1).join(' '));
+        if (!type) return msg.reply(usage);
+        const canAnnounce = textAllowedHere(
+          msg.guildId, msg.channelId, null, msg.channel);
+        const event = await startEventHere(msg.guildId, type, msg.channel);
+        if (!event) return msg.reply(`could not start ${type}.`);
+        return msg.reply(
+          `${type} started, ends <t:${Math.floor(event.endsAt / 1000)}:R>.`
+          + `${canAnnounce ? '' : ' bots cannot announce in this channel (allowlist) — started anyway.'}`
+          + `${systemEnabled(state, 'events') ? '' : ' note: events system is off, so nothing else will auto-start.'}`);
+      }
+      if (sub === 'end' || sub === 'stop') {
+        const done = await endEventHere(msg.guildId, msg.channel);
+        return msg.reply(done
+          ? `${done.event.type} ended. ${done.recap}`
+          : 'no event running here.');
+      }
+      return msg.reply(usage);
+    }
+
+    case 'activity': {
+      const p = config.prefix;
+      const sub = (rest[0] || 'status').toLowerCase();
+      const activity = msg.guildId ? guildActivity(state, msg.guildId) : null;
+      if (activity) ensureActivityState(activity);
+      if (sub === 'on' || sub === 'off') {
+        const on = sub === 'on';
+        setSystemEnabled(state, 'activity', on);
+        if (activity) activity.config.enabled = on;
+        saveState();
+        refresh();
+        return msg.reply(`activity engine ${on ? 'on — bots will work dead chat here' : 'off — no proactive interventions'}.`);
+      }
+      if (sub !== 'status' && rest.length) {
+        return msg.reply(`usage: ${p}activity [on|off|status]`);
+      }
+      if (!activity) {
+        return msg.reply(`activity system ${systemEnabled(state, 'activity') ? 'on' : 'off'} (per-server stats need a server channel).`);
+      }
+      const act = activityAnalytics(activity);
+      return msg.reply(
+        `activity ${systemEnabled(state, 'activity') && activity.config.enabled ? 'on' : 'off'} here · tried ${act.totals.tried} · replies ${act.totals.replies} · reply rate ${Math.round((act.totals.replyRate ?? 0) * 100)}%`
+        + ` · best ${act.best ? `${act.best.kind} (${act.best.score}, ${act.best.tried} tried)` : '—'}`
+        + ` · worst ${act.worst ? `${act.worst.kind} (${act.worst.score}, ${act.worst.tried} tried)` : '—'}`
+        + `\n${p}activity on|off · ${p}events list`);
+    }
+
+    case 'systems': {
+      const p = config.prefix;
+      const sub = (rest[0] || 'list').toLowerCase();
+      if (!rest.length || sub === 'list') {
+        return msg.reply(
+          `systems — ${SYSTEM_KEYS.map((k) => `${k} ${systemEnabled(state, k) ? 'on' : 'off'}`).join(' · ')}\n`
+          + `usage: ${p}systems <key> on|off`);
+      }
+      const aliases = { slang: 'slangLearning', voice: 'voiceLife' };
+      const wanted = aliases[sub]
+        ?? SYSTEM_KEYS.find((k) => k.toLowerCase() === sub);
+      const onOff = (rest[1] || '').toLowerCase();
+      if (!wanted || !['on', 'off'].includes(onOff)) {
+        return msg.reply(`usage: ${p}systems <${SYSTEM_KEYS.join('|')}> on|off`);
+      }
+      const on = onOff === 'on';
+      setSystemEnabled(state, wanted, on);
+      // Keep per-guild activity/event config in step with the
+      // global kill switch for this guild.
+      if (msg.guildId && (wanted === 'activity' || wanted === 'events')) {
+        const activity = guildActivity(state, msg.guildId);
+        if (wanted === 'activity') activity.config.enabled = on;
+        else activity.config.events.enabled = on;
+      }
+      saveState();
+      refresh();
+      return msg.reply(`${wanted} ${on ? 'on' : 'off'}.`);
+    }
+
+    case 'engine': {
+      const sub = (rest[0] || 'status').toLowerCase();
+      if (sub !== 'status') {
+        return msg.reply(`usage: ${config.prefix}engine status`);
+      }
+      const mod = await loadEngine();
+      return msg.reply([
+        await engineStatsLine(),
+        `retention ${systemEnabled(state, 'retention') ? 'on' : 'off'} · converse ${systemEnabled(state, 'converse') ? 'on' : 'off'} · slang learning ${systemEnabled(state, 'slangLearning') ? 'on' : 'off'}`,
+        mod ? 'local engine loaded. no AI calls unless free stack is on.'
+          : 'local engine module not loaded.'
+      ].join('\n'));
+    }
+
+    case 'voice': {
+      const p = config.prefix;
+      const presets = 'deep|normal|high|robot-ish|chill|hyper|dry|warm';
+      const usage = `usage: ${p}voice list · ${p}voice <bot> · ${p}voice <bot> pitch|rate|lang|variant|energy|pause <value> · ${p}voice <bot> preset <${presets}> · ${p}voice <bot> test [words]`;
+      await loadVoiceProfile();
+      const sub = (rest[0] || 'list').toLowerCase();
+      if (!rest.length || sub === 'list') {
+        const lines = store.all().map((rec) =>
+          `${botName(rec)} — ${describeVoice(rec)}${live.has(rec.id) ? '' : ' · offline'}`);
+        return msg.reply((lines.join('\n') || 'no bots in the pool.').slice(0, 1900));
+      }
+      const { rec, used } = resolveBotLoose(rest);
+      if (!rec) return msg.reply(`unknown bot.\n${usage}`);
+      const tail = rest.slice(used);
+      if (!tail.length) {
+        return msg.reply(`${botName(rec)} voice — ${describeVoice(rec)}`);
+      }
+      const action = tail[0].toLowerCase();
+      if (action === 'test') {
+        const vc = msg.member?.voice?.channel;
+        if (!vc) return msg.reply('get in a voice channel first — test joins you there.');
+        if (!voiceAllowedHere(msg.guildId, vc.id)) {
+          return msg.reply(blockedVoice(vc.id));
+        }
+        const client = live.get(rec.id);
+        if (!client) return msg.reply(`${botName(rec)} is offline.`);
+        wakeBot(rec);
+        const brought = await joinBots(vc.id, [rec], { guildId: msg.guildId });
+        if (!brought) return msg.reply(`${botName(rec)} could not join ${vc.name}.`);
+        let line = truncate(tail.slice(1).join(' '), MAX_SAY_CHARS);
+        if (!line) {
+          try {
+            line = voiceMod?.voiceTestLine?.(voiceProfileOf(rec))
+              ?? voiceMod?.voiceTestLine?.(rec)
+              ?? voiceMod?.voiceTestLine?.();
+          } catch { line = null; }
+          line = typeof line === 'string' && line.trim()
+            ? line : `yo, its ${botName(rec)}. this is my voice now`;
+        }
+        const queued = speakWithProfile(client, rec, line,
+          { priority: 'owner', channelId: vc.id, guildId: msg.guildId });
+        return queued
+          ? msg.reply(`${botName(rec)} testing in ${vc.name}: "${spoken(line)}"`)
+          : msg.reply(`${botName(rec)} joined but speech queue is full — try again in a sec.`);
+      }
+      if (action === 'preset') {
+        const name = tail.slice(1).join('-').toLowerCase();
+        if (!name) return msg.reply(usage);
+        const result = applyVoiceTrait(rec, 'preset', name);
+        if (!result.ok) return msg.reply(`${result.error}\npresets: ${presets}`);
+        return msg.reply(`${botName(result.rec)} voice preset ${name} — ${describeVoice(result.rec)}`);
+      }
+      const traits = ['pitch', 'rate', 'lang', 'variant', 'energy', 'pause'];
+      if (traits.includes(action)) {
+        const rawValue = tail.slice(1).join(' ').trim();
+        if (!rawValue) return msg.reply(usage);
+        const value = ['pitch', 'rate', 'energy', 'pause'].includes(action)
+          ? Number(rawValue) : rawValue;
+        if (typeof value === 'number' && !Number.isFinite(value)) {
+          return msg.reply(`${action} must be a number.`);
+        }
+        const result = applyVoiceTrait(rec, action, value);
+        if (!result.ok) return msg.reply(result.error);
+        return msg.reply(`${botName(result.rec)} voice ${action} = ${rawValue} — ${describeVoice(result.rec)}`);
+      }
+      return msg.reply(usage);
+    }
+
+    case 'speak': {
+      const p = config.prefix;
+      if (!msg.guildId) {
+        return msg.reply('speak replies are per server channel — use this in a server.');
+      }
+      const c = cfg(msg.channelId);
+      const sub = (rest[0] || '').toLowerCase();
+      if (!sub || sub === 'show' || sub === 'status') {
+        return msg.reply(
+          `speak replies ${c.speakReplies ? 'on' : 'off'} here — `
+          + `${c.speakReplies ? 'bots read replies aloud when in vc with you' : 'bots type only'}. `
+          + `${p}speak on|off`);
+      }
+      if (sub !== 'on' && sub !== 'off') {
+        return msg.reply(`usage: ${p}speak on|off`);
+      }
+      c.speakReplies = sub === 'on';
+      saveState();
+      refresh();
+      return msg.reply(c.speakReplies
+        ? 'speak replies on here. bots in vc will say their replies out loud (voice allowlist still applies).'
+        : 'speak replies off here. typing only.');
     }
 
     default:
@@ -1009,39 +2671,81 @@ export const jtcTemps = new Map();
 const jtcBusy = new Set(); // userIds mid-creation (dedupe rapid joins)
 
 // Bring a group of n bots into a voice channel, staggered.
-export async function joinGroup(channelId, n, { wake = false, isOwner = false } = {}) {
+// opts (backward compatible): { wake, isOwner, group, guildId,
+// channelKind, greetName, greet } — group = config group object
+// (leader joins first, followers in member order; group channel
+// restriction intersects the guild allowlist). guildId enables
+// the voice allowlist gate; without it the guild is inferred
+// from a live bot's cache when possible.
+export async function joinGroup(channelId, n, {
+  wake = false, isOwner = false, group = null, guildId = null,
+  channelKind = 'voice', greetName = null, greet = true
+} = {}) {
+  await loadVoiceProfile();
+  const gid = guildId ?? [...live.values()]
+    .find((c) => c.guilds?.cache?.some?.(
+      (g) => g.channels?.cache?.has(channelId)))
+    ?.guilds?.cache?.find?.((g) => g.channels?.cache?.has(channelId))?.id
+    ?? null;
+  if (gid && channelKind === 'voice'
+    && !voiceAllowedHere(gid, channelId, group)) {
+    log.warn('jtc', `voice gate refused <#${channelId}> in guild ${gid}`
+      + `${group ? ` for group ${group.name}` : ''} (allowlist)`);
+    return { brought: 0, botIds: [], leaderId: null, actingLeaderId: null, blocked: true };
+  }
   const awakeIds = new Set(awakeRecords(store.all()).map((r) => r.id));
-  const candidates = [...live.entries()].map(([id, client]) => ({
+  let candidates = [...live.entries()].map(([id, client]) => ({
     id, client, rec: store.byId(id),
     asleep: !awakeIds.has(id),
     inVoice: Boolean(client.user?.id && connections.has(client.user.id)
       && connections.get(client.user.id).joinConfig.channelId !== channelId)
   })).filter((c) => c.rec?.enabled);
+  if (group) {
+    const members = new Set(group.memberIds);
+    candidates = candidates.filter((c) => members.has(c.id));
+  }
   const picked = selectGroup(candidates, {
-    min: n, max: n, isOwner: isOwner || wake
+    min: n, max: n, isOwner: isOwner || wake,
+    leaderId: group?.leaderId ?? null,
+    memberOrder: group?.memberIds ?? []
   });
+  // Cumulative stagger: sleep only the gap between successive
+  // offsets so join order always matches selectGroup order.
   const delays = staggerDelays(picked.length);
   let brought = 0;
+  const broughtIds = [];
   for (let i = 0; i < picked.length; i++) {
     const { client, rec, asleep } = picked[i];
     if (asleep && wake) wakeBot(rec);
-    await sleep(delays[i]);
+    await sleep(i === 0 ? delays[0] : delays[i] - delays[i - 1]);
     try {
       await join(client, channelId);
       if (rec.listener) attachEars(client, rec);
       brought++;
-      if (brought === 1) {
-        // One light voice greeting, no text spam.
-        setTimeout(() => speak(client, 'yo, we pulled up', rec.pitch ?? 1), 1200);
+      broughtIds.push(rec.id);
+      markActivity(rec.id, 'vc', i === 0 ? 10 * 60_000 : 5 * 60_000);
+      if (brought === 1 && greet) {
+        // Leader/acting leader greets, dry, no text spam.
+        const profile = effectivePersonality(state, rec);
+        const line = greetName
+          ? vcGreeting(greetName, profile)
+          : 'yo, we pulled up';
+        setTimeout(() => speakWithProfile(client, rec, line,
+          { leader: true, priority: 'leader', channelId, guildId: gid }), 1200);
       }
     } catch { /* bot may lack access to that vc; group continues */ }
   }
-  return { brought, botIds: picked.map((c) => c.id) };
+  return {
+    brought, botIds: broughtIds,
+    leaderId: group?.leaderId ?? null,
+    actingLeaderId: broughtIds[0] ?? null
+  };
 }
 
 async function handleJtc(oldS, newS) {
   const guild = newS.guild ?? oldS.guild;
   if (!guild) return;
+  ensureV3State(state);
   const g = guildCfg(guild.id);
   const jtc = normalizeJtc(g.jtc);
   // Humans left in the old channel (for temp cleanup decision).
@@ -1075,6 +2779,19 @@ async function handleJtc(oldS, newS) {
   }
   if (decision.action !== 'create') return;
   if (jtcBusy.has(newS.id)) return;
+  const group = jtc.groupName ? getGroup(state, jtc.groupName) : null;
+  // Allowlist: lobby must be voice-allowed (and inside the squad
+  // restriction). Temp inherits the lobby. Refuse before creating
+  // anything; doctor/!jtc show the conflict.
+  if (!voiceGate(state, guild.id, jtc.channelId, group)) {
+    log.warn('jtc',
+      `lobby <#${jtc.channelId}> not voice-allowlisted`
+      + `${group ? ` for squad ${group.name}` : ''} — bots not joining. `
+      + `allow it with ${config.prefix}channels allow <#${jtc.channelId}>`);
+    g.jtcLastBlockedAt = Date.now();
+    saveState();
+    return;
+  }
   jtcBusy.add(newS.id);
   try {
     const lobby = guild.channels.cache.get(jtc.channelId);
@@ -1098,19 +2815,47 @@ async function handleJtc(oldS, newS) {
       });
       await member.voice.setChannel(temp.id);
       targetId = temp.id;
+      // Register before bots join so the temp inherits the
+      // lobby's allowlist allowance everywhere.
+      jtcTemps.set(temp.id, {
+        channelId: temp.id, guildId: guild.id,
+        ownerId: newS.id, botIds: []
+      });
     } catch {
       // Missing Manage Channels / Move Members: never crash, the
       // group simply joins the lobby VC instead (!doctor explains).
-      if (temp) await temp.delete().catch(() => {});
+      if (temp) {
+        jtcTemps.delete(temp.id);
+        await temp.delete().catch(() => {});
+      }
       temp = null;
       targetId = lobby.id;
     }
-    const { botIds } = await joinGroup(targetId, count, { isOwner });
+    const { botIds, actingLeaderId } = await joinGroup(targetId, count, {
+      isOwner, group, guildId: guild.id, channelKind: 'voice',
+      greetName: member.displayName ?? member.user.username
+    });
     if (temp) {
-      jtcTemps.set(temp.id, {
+      const entry = jtcTemps.get(temp.id);
+      if (entry) entry.botIds = botIds;
+      else jtcTemps.set(temp.id, {
         channelId: temp.id, guildId: guild.id,
         ownerId: newS.id, botIds
       });
+    }
+    if (actingLeaderId) {
+      const acting = store.byId(actingLeaderId);
+      const isActing = group && actingLeaderId !== group.leaderId;
+      if (isActing) {
+        log.info('jtc',
+          `leader ${botName(store.byId(group.leaderId) ?? {})} unavailable, `
+          + `${botName(acting)} acting leader for ${group.name}`);
+      }
+      g.jtcActingLeader = {
+        botId: actingLeaderId, groupName: group?.name ?? null,
+        acting: Boolean(isActing), at: Date.now()
+      };
+      saveState();
     }
   } finally {
     jtcBusy.delete(newS.id);
@@ -1121,6 +2866,12 @@ export async function onVoiceState(oldS, newS) {
   // Join-to-create first (any human), then owner vcfollow.
   await handleJtc(oldS, newS).catch(() => {});
   if (newS.id !== config.ownerId || !newS.channelId) return;
+  const guildId = newS.guild?.id ?? oldS.guild?.id ?? null;
+  if (guildId && !voiceAllowedHere(guildId, newS.channelId)) {
+    log.warn('vcfollow',
+      `owner in disallowed vc <#${newS.channelId}> — followers staying out`);
+    return;
+  }
   for (const id of followers) {
     const c = live.get(id);
     if (!c) continue;
@@ -1130,6 +2881,7 @@ export async function onVoiceState(oldS, newS) {
     const joined = await join(c, newS.channelId).then(() => true).catch(() => false);
     const rec = store.byId(id);
     if (joined && rec?.listener) attachEars(c, rec);
+    if (joined) markActivity(id, 'vc', 5 * 60_000);
     await sleep(900);
   }
 }
@@ -1145,7 +2897,32 @@ const PANEL_BUILDERS = {
 };
 
 export function panelCtx({ channelId = null, guildId = null, page = 'main' } = {}) {
+  ensureV3State(state);
   const alive = aliveStats();
+  const access = guildId
+    ? normalizeChannelAccess(guildCfg(guildId).channelAccess) : null;
+  const activity = guildId ? guildActivity(state, guildId) : null;
+  if (activity) ensureActivityState(activity);
+  const analytics = analyticsSummary(state, { guildId });
+  const leaders = {};
+  for (const group of listGroups(state)) {
+    const leader = leaderOf(group, store.all());
+    const acting = leaderRecFor(group);
+    leaders[group.name] = {
+      leaderId: group.leaderId,
+      leaderName: leader && typeof leader === 'object'
+        ? botName(leader) : leader,
+      actingLeaderId: acting?.id ?? null,
+      actingLeaderName: acting ? botName(acting) : null
+    };
+  }
+  let engineStats = null;
+  if (engineMod?.engineStats) {
+    try {
+      engineStats = callEngine(engineMod.engineStats,
+        { state, opts: { state } });
+    } catch { engineStats = null; }
+  }
   return {
     state,
     channelId,
@@ -1161,7 +2938,41 @@ export function panelCtx({ channelId = null, guildId = null, page = 'main' } = {
       convos: convoCount(),
       brain: brainMode(),
       awake: alive.awake,
-      aliveSummary: `presence ${alive.presenceEnabled ? 'on' : 'off'} · sleep ${alive.sleepEnabled ? 'on' : 'off'} (${alive.tz}) · ${alive.awake} awake, ${alive.asleep} asleep`
+      aliveSummary: `presence ${alive.presenceEnabled ? 'on' : 'off'} · sleep ${alive.sleepEnabled ? 'on' : 'off'} (${alive.tz}) · ${alive.awake} awake, ${alive.asleep} asleep`,
+      // v3 extras for the panel agent (additive; panelPayload
+      // shape unchanged).
+      analytics,
+      leaders,
+      channelAccess: access,
+      channelAccessConflicts: conflictsFor(guildId),
+      channelConflicts: conflictsFor(guildId),
+      slangCandidates: slangCandidates(state, { limit: 20 }),
+      approvedSlang: approvedSlang(state),
+      activity: activity ? {
+        config: activity.config,
+        bestKind: activityAnalytics(activity).best?.kind ?? null,
+        stats: activityAnalytics(activity),
+        activeEvent: activity.events.active,
+        eventHistory: activity.events.history.slice(-10)
+      } : null,
+      events: activity ? {
+        enabled: systemEnabled(state, 'events')
+          && activity.config.events.enabled,
+        active: activity.events.active,
+        config: activity.events.config
+      } : null,
+      systems: Object.fromEntries(
+        SYSTEM_KEYS.map((k) => [k, systemEnabled(state, k)])),
+      engine: engineStats ? formatStatsObject(engineStats) : null,
+      engineStats,
+      personalities: Object.fromEntries(store.all().map((rec) => [
+        rec.id, effectivePersonality(state, rec)
+      ])),
+      voices: Object.fromEntries(store.all().map((rec) => [
+        rec.id, voiceProfileOf(rec)
+      ])),
+      speakReplies: channelId
+        ? Boolean(state.channels?.[channelId]?.speakReplies) : false
     }
   };
 }
@@ -1170,10 +2981,19 @@ export const panelPayload = (ctx, page = 'main') =>
   toPayload(buildPanelView(ctx, page), PANEL_BUILDERS);
 
 // Bring specific bots into a voice channel, staggered (group
-// summon / panel). Owner-explicit, so sleepers wake.
-export async function joinBots(channelId, recs, { wake = true } = {}) {
+// summon / panel). Owner-explicit, so sleepers wake. Refuses a
+// disallowed VC (allowlist/group restriction) instead of joining.
+export async function joinBots(channelId, recs, {
+  wake = true, guildId = null, group = null
+} = {}) {
+  const gid = guildId ?? group?.guildId ?? null;
+  if (gid && !voiceAllowedHere(gid, channelId, group)) {
+    log.warn('summon', `voice gate refused <#${channelId}> (allowlist)`);
+    return 0;
+  }
+  const ordered = group ? orderByLeader(group, recs) : recs;
   let brought = 0;
-  for (const rec of recs) {
+  for (const rec of ordered) {
     const client = live.get(rec.id);
     if (!client) continue;
     if (wake) wakeBot(rec);
@@ -1181,6 +3001,8 @@ export async function joinBots(channelId, recs, { wake = true } = {}) {
     if (ok) {
       brought++;
       if (rec.listener) attachEars(client, rec);
+      markActivity(rec.id, 'vc',
+        brought === 1 ? 10 * 60_000 : 5 * 60_000);
     }
     await sleep(700);
   }
@@ -1193,8 +3015,15 @@ export function groupRecords(group) {
 }
 
 async function runGroupConvo(channel, group, topic = null) {
-  const cast = groupRecords(group).filter((r) => live.has(r.id));
+  const guildId = channel?.guildId ?? group.guildId ?? null;
+  if (guildId && !textAllowedHere(guildId, channel.id, group, channel)) {
+    return 0;
+  }
+  // Leader-first cast: leader opens, then member order.
+  const cast = orderByLeader(group,
+    groupRecords(group).filter((r) => live.has(r.id)));
   if (cast.length < 2) return 0;
+  markLeader(group, cast.slice(0, 3), 'banter');
   return runConvo(channel, cast[0], cast[1],
     4 + Math.floor(Math.random() * 4), {
       clients: live, cast: cast.slice(0, 3),
@@ -1209,6 +3038,7 @@ async function runGroupConvo(channel, group, topic = null) {
 // Runtime side effects panel actions ask for. ctx carries the
 // interaction/message context (channel, member voice, author).
 export async function runPanelEffects(effects, ctx) {
+  ensureV3State(state);
   for (const effect of effects ?? []) {
     try {
       if (effect === 'refresh') refresh();
@@ -1217,11 +3047,16 @@ export async function runPanelEffects(effects, ctx) {
       else if (effect === 'shufflePresence') await shufflePresence();
       else if (effect === 'wakeAll') wakeBots(store.all());
       else if (effect === 'welcomeTest' && ctx.channel) {
-        await previewWelcome(ctx.channel, {
-          name: ctx.member?.displayName ?? ctx.user?.username ?? 'owner',
-          mention: `<@${ctx.user.id}>`,
-          guildName: ctx.guild?.name
-        });
+        if (ctx.guildId && !textAllowedHere(
+          ctx.guildId, ctx.channel.id, null, ctx.channel)) {
+          log.warn('panel', 'welcomeTest skipped: channel not allowlisted');
+        } else {
+          await previewWelcome(ctx.channel, {
+            name: ctx.member?.displayName ?? ctx.user?.username ?? 'owner',
+            mention: `<@${ctx.user.id}>`,
+            guildName: ctx.guild?.name
+          });
+        }
       } else if (effect === 'stopConvo') stopConvo(ctx.channelId);
       else if (effect === 'stopGames') stopGames();
       else if (effect === 'listenAll' || effect === 'listenOff') {
@@ -1231,17 +3066,71 @@ export async function runPanelEffects(effects, ctx) {
           const c = live.get(r.id);
           if (!c) continue;
           if (!on) detachEars(c);
-          else if (connections.has(c.user.id)) attachEars(c, r);
+          else {
+            const conn = connections.get(c.user.id);
+            if (conn && voiceAllowedHere(
+              conn.joinConfig.guildId ?? ctx.guildId,
+              conn.joinConfig.channelId)) attachEars(c, r);
+          }
         }
+      } else if (effect === 'channelsChanged') {
+        enforceVoiceAllowlist(ctx.guildId ?? null);
+        saveState();
+        refresh();
+      } else if (effect.startsWith('personalityChanged:')) {
+        // Panel mutated rec.personality in place; persist it.
+        const botId = effect.slice('personalityChanged:'.length);
+        const rec = store.all().find((r) => String(r.id) === botId)
+          ?? store.byId(botId);
+        if (rec) {
+          syncPersonalityDrift(state, rec);
+          store.update(rec.id, { personality: rec.personality });
+        }
+        refresh();
+      } else if (effect.startsWith('voiceChanged:')) {
+        await loadVoiceProfile();
+        const botId = effect.slice('voiceChanged:'.length);
+        const rec = store.all().find((r) => String(r.id) === botId)
+          ?? store.byId(botId);
+        if (rec) persistVoice(rec, rec.voice);
+        refresh();
+      } else if (effect === 'slangChanged'
+        || effect === 'systemsChanged'
+        || effect === 'activityChanged'
+        || effect === 'progressionChanged') {
+        saveState();
+        refresh();
+      } else if (effect.startsWith('eventStart:')) {
+        const type = effect.slice('eventStart:'.length);
+        if (ctx.guildId && EVENT_TYPES[type]) {
+          await startEventHere(ctx.guildId, type, ctx.channel ?? null);
+        }
+        refresh();
+      } else if (effect === 'eventEnd') {
+        if (ctx.guildId) {
+          await endEventHere(ctx.guildId, ctx.channel ?? null);
+        }
+        refresh();
       } else if (effect.startsWith('group:')) {
         const [, kind, name] = effect.split(':');
         const group = getGroup(state, name);
         if (!group) continue;
         if (kind === 'summon') {
           const vc = ctx.member?.voice?.channel;
-          if (vc) await joinBots(vc.id, groupRecords(group));
+          if (vc && voiceAllowedHere(ctx.guildId, vc.id, group)) {
+            const recs = orderByLeader(group, groupRecords(group));
+            markLeader(group, recs, 'vc');
+            await joinBots(vc.id, recs,
+              { guildId: ctx.guildId, group });
+          } else if (vc) {
+            log.warn('panel',
+              `group summon refused: <#${vc.id}> not allowlisted for ${group.name}`);
+          }
         } else if (kind === 'convo' && ctx.channel) {
-          await runGroupConvo(ctx.channel, group);
+          if (textAllowedHere(
+            ctx.guildId, ctx.channel.id, group, ctx.channel)) {
+            await runGroupConvo(ctx.channel, group);
+          }
         }
       }
     } catch (e) {

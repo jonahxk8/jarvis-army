@@ -14,15 +14,15 @@ import { hashSeed, seededRng } from './util.js';
 // Current slang, used naturally and sparingly. Brainrot terms are
 // ONLY for joking about brainrot, never sincere.
 export const SLANG = [
-  'aura', 'cooked', 'glazing', 'rizz', 'cap', 'no cap', 'fr', 'ngl',
-  'lowkey', 'highkey', 'bet', 'locked in', 'crash out', 'tweaking',
-  'chopped', 'unc', 'twin', 'gang', 'chat', 'ratio', 'touch grass',
-  'glaze', 'glazer', 'aura farming', 'negative aura', 'W', 'L'
+  'aura', 'cooked', 'glazing', 'rizz', 'cap', 'fr', 'ngl',
+  'lowkey', 'bet', 'locked in', 'crash out', 'tweaking',
+  'chopped', 'unc', 'chat', 'ratio', 'glaze', 'negative aura'
 ];
+// Only ever as jokes ABOUT brainrot, never sincere.
 export const BRAINROT_JOKES = [
   'that brainrot is terminal', 'chat we lost him to brainrot',
-  'skibidi levels of cooked, seek help', 'the gyatt jokes gotta retire someday',
-  'fanum tax on your aura for that one', 'brainrot speedrun any percent'
+  'skibidi in 2026 is crazy, seek help', 'the gyatt jokes gotta retire someday',
+  'fanum tax jokes are older than u now', 'brainrot speedrun any percent'
 ];
 
 export const NICHES = {
@@ -32,17 +32,17 @@ export const NICHES = {
       'valorant', 'fortnite', 'minecraft', 'roblox', 'cod', 'apex', 'league', 'queue',
       'lobby', 'ping', 'lag', 'headshot', 'sniper', 'controller', 'kd', 'elo', 'grind'],
     takes: [
-      'ranked is just a horror game with extra steps', 'aim trainers are cope, game sense is king',
-      'camping is a strategy, yall just mad', 'skins dont make you good but they make you feel good',
-      'solo queue is self harm with extra steps', 'the grind never lies, your rank does though'
+      'ranked is just suffering with a leaderboard', 'aim trainers are cope, game sense matters more',
+      'camping is a strategy, yall just mad', 'skins dont make u good. they do make u feel good tho',
+      'solo queue is a choice and a bad one', 'ur rank is lying to u'
     ],
     questions: [
-      'what rank you actually at, be honest', 'controller or mouse, choose wisely',
-      'who you maining rn', 'one more game or we retiring'
+      'what rank u actually at, be honest', 'controller or mouse',
+      'who u maining rn', 'one more game or we done'
     ],
     banter: [
-      'ranked tonight or we scared', 'who carrying who today, be real',
-      'that lobby was not ready for us', 'warmup game then we lock in'
+      'ranked tonight or nah', 'who carrying who today, be real',
+      'that lobby was not ready', 'warmup then ranked'
     ],
     debate: ['camping is a valid strategy', 'aim matters more than game sense',
       'skins actually make you play better']
@@ -53,17 +53,17 @@ export const NICHES = {
       'dragon ball', 'attack on titan', 'aot', 'demon slayer', 'sub', 'dub', 'arc',
       'filler', 'shonen', 'weeb', 'episode', 'season finale'],
     takes: [
-      'sub vs dub war is tired, watch how you want', 'filler arcs are where characters actually live',
-      'that arc carried the whole show', 'power scaling debates never end and i love it',
-      'the manga is always better is cap sometimes', 'a good opening song is half the show'
+      'sub vs dub war is tired, watch how u want', 'filler is where the characters actually get to exist',
+      'that arc carried the whole show', 'power scaling debates never end',
+      'the manga is always better is cap sometimes', 'a good opening is half the show'
     ],
     questions: [
-      'what you watching rn, put me on', 'sub or dub, defend yourself',
-      'best arc of all time, go', 'who wins that fight, be honest'
+      'what u watching rn', 'sub or dub',
+      'best arc of all time', 'who wins that fight, be honest'
     ],
     banter: [
-      'new episode dropped and chat is silent??', 'that finale had me staring at the wall',
-      'power scaling debate, somebody start', 'who got the best aura in anime, go'
+      'new episode dropped and chat is silent', 'that finale had me staring at the wall',
+      'power scaling debate, somebody start', 'best aura in anime, go'
     ],
     debate: ['sub is always better than dub', 'filler arcs are underrated',
       'the manga beats the anime every time']
@@ -74,20 +74,20 @@ export const NICHES = {
       'travis', 'carti', 'yeat', 'future', 'metro', 'producer', 'playlist', 'aux',
       'leak', 'snippet', 'feature', 'bars', 'flow'],
     takes: [
-      'the aux cord is a position of power', 'a good beat carries a mid verse every time',
-      'album of the year debates start fights in this chat', 'features make or break the song',
-      'snippets hype songs that never drop, pain', 'old heads and new wave both got classics'
+      'aux is a position of power', 'a good beat carries a mid verse every time',
+      'album of the year debates start fights here', 'features make or break the song',
+      'snippets hype songs that never drop', 'old heads and new wave both got classics'
     ],
     questions: [
-      'who you got on repeat rn', 'best album this year, defend it',
-      'who got the best verse on that', 'aux is yours, whats first'
+      'who u got on repeat rn', 'best album this year',
+      'who got the best verse on that', 'aux is urs, whats first'
     ],
     banter: [
       'somebody put me on, playlist is stale', 'that beat switch was personal',
-      'album debate, chat assemble', 'who running the aux tonight'
+      'album debate, go', 'who running aux tonight'
     ],
     debate: ['beats matter more than lyrics', 'features ruin good songs',
-      'the new wave clears the old heads']
+      'new wave clears the old heads']
   },
   sports: {
     label: 'sports',
@@ -95,56 +95,56 @@ export const NICHES = {
       'goal', 'touchdown', 'playoffs', 'championship', 'mvp', 'draft', 'trade',
       'ref', 'foul', 'penalty', 'world cup', 'champions league'],
     takes: [
-      'the refs decide more games than players', 'playoff basketball is a different sport',
-      'that trade aged like milk', 'defense wins championships is not just a saying',
-      'bandwagon fans everywhere when they win', 'the draft is just educated gambling'
+      'refs decide more games than players', 'playoff basketball is a different sport',
+      'that trade aged badly', 'defense wins championships is not just a saying',
+      'bandwagon fans show up when they win', 'the draft is just gambling with suits'
     ],
     questions: [
-      'who you got winning it all', 'best player rn, no bias', 'that call was rigged or nah',
-      'who is actually washed, name names'
+      'who u got winning it all', 'best player rn, no bias', 'that call was rigged or nah',
+      'who is actually washed'
     ],
     banter: [
-      'game tonight, chat watching or what', 'that ref needs glasses and a new job',
-      'playoff energy is different', 'who getting traded first, predictions'
+      'game tonight or what', 'that ref needs a new job',
+      'playoff games tonight', 'who getting traded first'
     ],
     debate: ['defense wins championships', 'the refs are ruining the game',
-      'regular season does not matter']
+      'regular season barely matters']
   },
   gym: {
     label: 'gym',
     keywords: ['gym', 'workout', 'protein', 'creatine', 'bench', 'squat', 'deadlift',
       'leg day', 'gains', 'pr', 'bulk', 'cut', 'cardio', 'preworkout', 'reps', 'sets'],
     takes: [
-      'leg day skippers expose themselves', 'protein is half the battle honestly',
-      'consistency beats the perfect program', 'cardio is a necessary evil',
-      'ego lifting is how you meet the floor', 'rest days are gains days, trust'
+      'leg day skippers expose themselves', 'protein is half of it honestly',
+      'showing up beats the perfect program', 'cardio is a necessary evil',
+      'ego lifting is how u meet the floor', 'rest days count too'
     ],
     questions: [
-      'what you hitting today', 'bench numbers, be honest', 'bulk or cut rn',
-      'creatine gang or nah'
+      'what u hitting today', 'bench numbers, be honest', 'bulk or cut rn',
+      'creatine or nah'
     ],
     banter: [
-      'gym today or excuses today', 'leg day survivors check in',
-      'protein goals or we failing', 'new pr attempts when'
+      'gym today or excuses', 'who did legs this week',
+      'protein goals or we failing', 'pr attempts when'
     ],
-    debate: ['cardio kills gains', 'leg day is optional', 'creatine is a cheat code']
+    debate: ['cardio kills gains', 'leg day is optional', 'creatine actually works']
   },
   cars: {
     label: 'cars',
     keywords: ['car', 'cars', 'bmw', 'mercedes', 'audi', 'mustang', 'supra', 'jdm',
       'turbo', 'horsepower', 'exhaust', 'drift', 'manual', 'automatic', 'v8', 'engine'],
     takes: [
-      'manual drivers never shut up about it and theyre right', 'exhaust note is half the car',
+      'manual drivers never shut up about it. theyre right tho', 'exhaust note is half the car',
       'jdm vs muscle debate will outlive us all', 'turbo lag builds character',
-      'a clean build beats a loud build', 'horsepower numbers lie, feel doesnt'
+      'a clean build beats a loud build', 'horsepower numbers lie'
     ],
     questions: [
-      'dream car, no budget, go', 'manual or automatic, defend it',
-      'jdm or muscle, choose a side', 'what you driving rn'
+      'dream car, no budget', 'manual or automatic',
+      'jdm or muscle', 'what u driving rn'
     ],
     banter: [
-      'dream garage talk, chat go', 'that exhaust note though',
-      'car meet when', 'build plans or we dreaming'
+      'dream garage, go', 'that exhaust note tho',
+      'car meet when', 'build plans or just dreaming'
     ],
     debate: ['manual beats automatic every time', 'jdm clears muscle cars',
       'loud exhaust is annoying, not cool']
@@ -154,76 +154,76 @@ export const NICHES = {
     keywords: ['sneakers', 'jordans', 'jordan', 'nike', 'adidas', 'dunks', 'yeezy',
       'fit', 'outfit', 'drip', 'resell', 'drop', 'cop', 'grails', 'streetwear', 'thrift'],
     takes: [
-      'resell prices ruined the game', 'a clean fit beats an expensive fit',
-      'thrift finds hit different', 'grails are personal, not price tags',
-      'drip is confidence with clothes on', 'bots ate the whole drop again'
+      'resell prices ruined sneakers', 'a clean fit beats an expensive fit',
+      'thrift finds beat retail half the time', 'grails are personal, not price tags',
+      'confidence carries half the fit', 'bots ate the whole drop again'
     ],
     questions: [
       'grail pair, what is it', 'fit check, describe it', 'cop or drop on that release',
-      'thrift or retail, be honest'
+      'thrift or retail'
     ],
     banter: [
-      'fit checks in chat, go', 'that drop sold out in seconds, rigged',
-      'sneaker rotation talk', 'who got the cleanest fit here'
+      'fit checks, go', 'that drop sold out in seconds. rigged',
+      'rotation talk', 'who got the cleanest fit here'
     ],
     debate: ['resellers ruined sneakers', 'thrift fits clear designer',
-      'price does not equal drip']
+      'expensive does not mean clean']
   },
   tech: {
     label: 'tech/phones',
     keywords: ['iphone', 'android', 'samsung', 'phone', 'battery', 'charger', 'airpods',
       'pc', 'setup', 'monitor', 'keyboard', 'gpu', 'cpu', 'wifi', 'update', 'app'],
     takes: [
-      'battery life is the only spec that matters daily', 'green bubble discourse is so tired',
-      'a clean setup boosts productivity, science', 'updates break more than they fix',
-      'wifi dying mid game is a personal attack', 'cable management is a personality trait'
+      'battery life is the only spec that matters daily', 'green bubble discourse is tired',
+      'a clean setup actually helps', 'updates break more than they fix',
+      'wifi dying mid game is personal', 'cable management is a personality trait'
     ],
     questions: [
-      'iphone or android, defend it', 'setup tour when', 'battery health check, be honest',
-      'what app you live on rn'
+      'iphone or android', 'setup tour when', 'battery health, be honest',
+      'what app u live on rn'
     ],
     banter: [
       'setup pics or it didnt happen', 'wifi is fighting for its life again',
-      'battery at 1 percent gang', 'new phone talk, who upgrading'
+      'battery at 1 percent again', 'who upgrading their phone'
     ],
-    debate: ['android clears iphone', 'battery beats camera specs',
-      'a clean setup makes you better at everything']
+    debate: ['android clears iphone', 'battery matters more than camera',
+      'a clean setup actually helps u play better']
   },
   streaming: {
     label: 'streaming/content',
     keywords: ['stream', 'streamer', 'twitch', 'youtube', 'tiktok', 'clip', 'clips',
       'viral', 'algorithm', 'views', 'subscribers', 'content', 'edit', 'thumbnail'],
     takes: [
-      'the algorithm giveth and it taketh away', 'clips carry whole careers now',
-      'consistency beats virality long term', 'thumbnail game is half the video',
-      'chat makes or breaks a stream', 'one viral clip changes everything'
+      'the algorithm does whatever it wants', 'clips carry whole careers now',
+      'posting consistently beats one viral moment', 'thumbnail is half the video',
+      'chat makes or breaks a stream', 'one clip can change everything'
     ],
     questions: [
-      'who you watching rn', 'clip it or it didnt happen', 'what content actually hits rn',
+      'who u watching rn', 'clip it or it didnt happen', 'what content actually hits rn',
       'stream tonight or nah'
     ],
     banter: [
-      'somebody clip that moment', 'algorithm talk, who got boosted',
-      'stream schedule when', 'viral or cooked, chat decide'
+      'somebody clip that', 'who got boosted by the algorithm',
+      'stream schedule when', 'viral or cooked'
     ],
     debate: ['clips matter more than full videos', 'the algorithm is rigged',
-      'consistency beats talent in content']
+      'posting a lot beats being talented']
   },
   money: {
     label: 'money/hustle',
     keywords: ['money', 'hustle', 'grind', 'business', 'invest', 'stocks', 'crypto',
       'side hustle', 'passive income', 'budget', 'saving', 'rich', 'broke', 'payday'],
     takes: [
-      'side hustle culture is exhausting sometimes', 'saving is boring and it works',
+      'side hustle culture is exhausting', 'saving is boring. it works tho',
       'crypto talk ages people', 'passive income is never fully passive',
-      'budgeting is just adulting with a spreadsheet', 'the grind needs rest days too'
+      'budgeting is just a spreadsheet that judges u', 'grinding without rest is just being tired'
     ],
     questions: [
-      'side hustle or job job', 'saving for what rn', 'investing or just vibing',
-      'payday plans, go'
+      'side hustle or regular job', 'saving for what rn', 'investing or just vibing',
+      'payday plans'
     ],
     banter: [
-      'bag talk, chat assemble', 'payday arc loading', 'budget or ball out, decide',
+      'money talk, go', 'payday when', 'budget or spend it',
       'side hustle ideas, drop them'
     ],
     debate: ['side hustles are overrated', 'saving beats investing for most people',
@@ -234,39 +234,39 @@ export const NICHES = {
     keywords: ['school', 'homework', 'exam', 'class', 'teacher', 'college', 'grades',
       'assignment', 'deadline', 'study', 'semester', 'professor', 'lecture'],
     takes: [
-      'group projects are trust falls with grades', 'the deadline is the real teacher',
-      '8am classes should be illegal', 'studying last minute is a lifestyle',
-      'professors forget students have other classes', 'syllabus week is a lie'
+      'group projects are just carrying strangers', 'the deadline teaches more than the class',
+      '8am classes should be illegal', 'last minute studying is a lifestyle',
+      'professors forget u have other classes', 'syllabus week is a lie'
     ],
     questions: [
-      'what class is cooking you rn', 'exam soon or we chilling',
-      'studying or procrastinating, honest', 'grades talk, how we looking'
+      'what class is cooking u rn', 'exam soon or we chilling',
+      'studying or procrastinating', 'grades, how we looking'
     ],
     banter: [
-      'homework pile check in', 'deadline jumpscare season', 'study group or suffer solo',
-      'semester survival status'
+      'homework pile status', 'deadlines sneaking up again', 'study group or suffer solo',
+      'semester status check'
     ],
     debate: ['8am classes should be banned', 'group projects are unfair',
-      'grades do not equal intelligence']
+      'grades dont mean ur smart']
   },
   food: {
     label: 'food',
     keywords: ['food', 'pizza', 'burger', 'wings', 'tacos', 'sushi', 'ramen', 'fries',
       'chicken', 'snack', 'snacks', 'dinner', 'lunch', 'breakfast', 'hungry', 'restaurant'],
     takes: [
-      'midnight leftovers are elite cuisine', 'sauce selection makes the meal',
-      'breakfast food at dinner is correct', 'fries are a food group',
-      'the best spots never look fancy', 'snacks solve problems talking cant'
+      'midnight leftovers beat the original meal', 'sauce makes the meal',
+      'breakfast at dinner is correct', 'fries are a food group',
+      'the best spots never look fancy', 'snacks fix most problems'
     ],
     questions: [
-      'what we eating tonight', 'best spot near you, go', 'sauce choice, defend it',
-      'cook or order, decide'
+      'what we eating tonight', 'best spot near u', 'sauce choice',
+      'cook or order'
     ],
     banter: [
-      'food run when, chat', 'snack check, who eating', 'that meal would heal me',
-      'kitchen raid arc tonight'
+      'food run when', 'who eating rn', 'i need that meal rn',
+      'kitchen raid tonight'
     ],
-    debate: ['breakfast for dinner is elite', 'fries beat every other side',
+    debate: ['breakfast for dinner is correct', 'fries beat every other side',
       'pineapple on pizza is valid']
   }
 };
@@ -313,9 +313,9 @@ export function nicheBanter(bot, { rng = Math.random, ownerTrends = [] } = {}) {
   if (ownerTrends.length && rng() < 0.3) {
     const trend = pick(rng, ownerTrends);
     return pick(rng, [
-      `chat, ${trend}, thoughts`, `we gotta talk about ${trend}`,
+      `${trend}, thoughts`, `ok ${trend}. talk`,
       `${trend} is actually crazy rn`, `who put yall on ${trend}`,
-      `rate ${trend} out of ten, go`
+      `rate ${trend} out of ten`
     ]);
   }
   const [fav] = nichesFor(bot);

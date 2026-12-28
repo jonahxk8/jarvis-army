@@ -25,17 +25,158 @@ export const AMBIENT_STATEMENT_CHANCE = 0.25;
 
 const WAKE_FILLER = /^(?:hey|hi|hello|yo|ok|okay)\b[\s,!:;-]*/i;
 
+// ---- bot identity: every name a bot answers to -------------------
+// `labels` entries may be plain label strings or bot records / pool
+// entries. A pool entry may nest its record as `rec`; identity fields
+// are read from the entry first, then `rec`. Supported fields:
+//   label                                  internal slug (routes replies)
+//   displayName                            !rename display name
+//   aliases []                             previous labels
+//   discordUsername | username             real Discord username ("xo")
+//   discordDisplayName | globalName |
+//     globalDisplayName                    Discord global display name
+//   nickname | guildNickname               guild nickname, supplied by
+//                                          the caller for the CURRENT
+//                                          guild (caller-scoped)
+//   nicknamesByGuild { guildId: nickname } guild nickname, only used
+//                                          when opts.guildId matches
+//   wakeNames []                           extra explicit wake phrases
+// So a bot whose Discord name is XO wakes on "Xo hi" even though its
+// internal label is something else entirely.
+const IDENTITY_FIELDS = [
+  'label', 'displayName', 'aliases', 'discordUsername', 'username',
+  'discordDisplayName', 'globalName', 'globalDisplayName', 'nickname',
+  'guildNickname', 'nicknamesByGuild', 'wakeNames', 'discordId'
+];
+
+function identityView(bot) {
+  if (!bot) return {};
+  if (typeof bot === 'string') return { label: bot };
+  const view = {};
+  for (const src of [bot.rec, bot]) {
+    if (!src || typeof src !== 'object') continue;
+    for (const field of IDENTITY_FIELDS) {
+      if (src[field] !== undefined && src[field] !== null) view[field] = src[field];
+    }
+  }
+  return view;
+}
+
+const cleanName = (v) => {
+  if (v === undefined || v === null) return null;
+  const s = String(v).replace(/\s+/g, ' ').trim().replace(/^@/, '');
+  return s || null;
+};
+const asNameList = (v) => (Array.isArray(v) ? v : v ? [v] : [])
+  .map(cleanName).filter(Boolean);
+
+// Normalized identity for display/diagnostics (names.js). Display
+// fields keep their original case; wakeNames are the deduped
+// lowercase phrases that actually trigger this bot.
+export function botIdentity(bot, { guildId = null } = {}) {
+  const v = identityView(bot);
+  const username = cleanName(v.discordUsername) ?? cleanName(v.username);
+  const globalDisplayName = cleanName(v.discordDisplayName)
+    ?? cleanName(v.globalName) ?? cleanName(v.globalDisplayName);
+  const nicknamesByGuild = (v.nicknamesByGuild
+    && typeof v.nicknamesByGuild === 'object') ? v.nicknamesByGuild : {};
+  const guildNickname = guildId != null
+    ? cleanName(nicknamesByGuild[guildId] ?? nicknamesByGuild[String(guildId)])
+    : null;
+  const nickname = guildNickname ?? cleanName(v.nickname)
+    ?? cleanName(v.guildNickname);
+  const label = cleanName(v.label)?.toLowerCase()
+    ?? username?.toLowerCase() ?? null;
+  return {
+    label,
+    displayName: cleanName(v.displayName),
+    aliases: asNameList(v.aliases),
+    username,
+    globalDisplayName,
+    nickname,
+    guildNickname,
+    nicknamesByGuild,
+    discordId: v.discordId != null ? String(v.discordId) : null,
+    wakeNames: wakeNamesFor(bot, { guildId })
+  };
+}
+
+// Every phrase that wakes this bot, deduped lowercase, in identity
+// order (label first). Guild nicknames from nicknamesByGuild are
+// included only for the matching guild; a plain nickname field is
+// caller-scoped to the current guild and always included.
+export function wakeNamesFor(bot, { guildId = null } = {}) {
+  const v = identityView(bot);
+  const nicknamesByGuild = (v.nicknamesByGuild
+    && typeof v.nicknamesByGuild === 'object') ? v.nicknamesByGuild : {};
+  const raw = [
+    v.label, v.displayName, ...asNameList(v.aliases),
+    v.discordUsername, v.username,
+    v.discordDisplayName, v.globalName, v.globalDisplayName,
+    v.nickname, v.guildNickname,
+    guildId != null
+      ? (nicknamesByGuild[guildId] ?? nicknamesByGuild[String(guildId)])
+      : null,
+    ...asNameList(v.wakeNames)
+  ];
+  const seen = new Set();
+  const names = [];
+  for (const item of raw) {
+    const name = cleanName(item)?.toLowerCase();
+    if (!name || seen.has(name)) continue;
+    seen.add(name);
+    names.push(name);
+  }
+  return names;
+}
+
+// Doctor diagnostics: wake phrases claimed by more than one bot,
+// common-word names, and very short names (which only wake when
+// clearly addressed). Returns human-readable warning strings.
+export function wakeNameWarnings(records, { guildId = null } = {}) {
+  const warnings = [];
+  const claimedBy = new Map(); // normalized phrase -> Map(label -> phrase)
+  for (const bot of records ?? []) {
+    const { label } = botIdentity(bot, { guildId });
+    if (!label) continue;
+    for (const phrase of wakeNamesFor(bot, { guildId })) {
+      const toks = phraseTokens(phrase);
+      if (!toks.length) {
+        warnings.push(`wake name "${phrase}" (${label}) has no letters/numbers — it can never trigger`);
+        continue;
+      }
+      const key = toks.join(' ');
+      if (!claimedBy.has(key)) claimedBy.set(key, new Map());
+      claimedBy.get(key).set(label, phrase);
+      if (toks.length === 1 && toks[0].length <= 2) {
+        warnings.push(`wake name "${phrase}" (${label}) is only ${toks[0].length} character${toks[0].length === 1 ? '' : 's'} — it wakes only when clearly addressed (start/end of message, comma-adjacent, "yo ${phrase}"), not mid-sentence`);
+      } else if (isCommonWordName(phrase)) {
+        warnings.push(`wake name "${phrase}" (${label}) is a common word — it wakes only when clearly addressed, casual use stays quiet`);
+      }
+    }
+  }
+  for (const owners of claimedBy.values()) {
+    if (owners.size > 1) {
+      const phrase = [...owners.values()][0];
+      warnings.push(`wake name "${phrase}" is claimed by ${[...owners.keys()].join(', ')} — only the first matching bot answers; rename one or drop the duplicate name`);
+    } else if ([...owners.values()][0] === 'jarvis') {
+      warnings.push(`wake name "jarvis" belongs to ${[...owners.keys()][0]} — saying "jarvis" calls that bot specifically, generic election is off`);
+    }
+  }
+  return warnings;
+}
+
 // "jarvis what do you think", "hey jarvis, status?", "jarvis2 hi",
-// "yo, friday — thoughts?", "big jarvis prime thoughts?" ->
-// { kind, label, text }
+// "yo, friday — thoughts?", "big jarvis prime thoughts?", "Xo hi" ->
+// { kind, label, text } (+ phrase/wakeName when the name said was not
+// the internal label itself). label is always the internal label, so
+// chat routes by label no matter which real name was used.
 // Mid-sentence names never wake: "I told jarvis yesterday" -> null.
-// The name must be whole: "jarvison" -> null. A bot literally labelled
-// "jarvis" is reached by generic election, not label wake.
-// `labels` entries may be plain label strings or bot-ish objects
-// ({ label, displayName, aliases }) — renamed bots wake by their
-// display name (multi-word included) and by old labels too. Longest
-// name wins, so "jarvis prime hi" wakes Jarvis Prime, not generic.
-export function parseWake(content, labels = []) {
+// The name must be whole: "jarvison" / "xoxo" -> null. A bot actually
+// named "jarvis" (label, username, nickname...) is called
+// specifically; generic election only happens when no bot owns it.
+// Longest name wins, so "jarvis prime hi" wakes Jarvis Prime.
+export function parseWake(content, labels = [], { guildId = null } = {}) {
   if (typeof content !== 'string') return null;
   let text = content.trim();
   if (!text) return null;
@@ -45,27 +186,25 @@ export function parseWake(content, labels = []) {
   const candidates = [];
   for (const entry of labels ?? []) {
     if (!entry) continue;
-    if (typeof entry === 'string') {
-      candidates.push({ phrase: entry.toLowerCase(), label: entry.toLowerCase() });
-    } else if (entry.label) {
-      const label = String(entry.label).toLowerCase();
-      candidates.push({ phrase: label, label });
-      if (entry.displayName) {
-        candidates.push({ phrase: String(entry.displayName).toLowerCase(), label });
-      }
-      for (const alias of entry.aliases ?? []) {
-        candidates.push({ phrase: String(alias).toLowerCase(), label });
-      }
+    const { label } = botIdentity(entry, { guildId });
+    if (!label) continue;
+    for (const phrase of wakeNamesFor(entry, { guildId })) {
+      candidates.push({ phrase, label });
     }
   }
   const lower = text.toLowerCase();
   candidates.sort((a, b) => b.phrase.length - a.phrase.length);
   for (const { phrase, label } of candidates) {
-    if (!phrase || phrase === 'jarvis') continue; // generic wake below
+    if (!phrase) continue;
     if (!lower.startsWith(phrase)) continue;
     const after = text.slice(phrase.length);
-    if (after && !/^[\s,!:;.—–-]/.test(after)) continue; // whole name only
-    return { kind: 'label', label, text: after.replace(/^[\s,!:;.—–-]+/, '').trim() };
+    if (after && !/^[\s,!:;?.—–\-)\]"]/.test(after)) continue; // whole name only
+    const wake = {
+      kind: 'label', label,
+      text: after.replace(/^[\s,!:;?.—–\-)\]"]+/, '').trim()
+    };
+    if (phrase !== label) { wake.phrase = phrase; wake.wakeName = phrase; }
+    return wake;
   }
 
   const m = text.match(/^([a-z][a-z0-9_-]*|j\.a\.r\.v\.i\.s\.?)\b[\s,!:;.—–-]*/i);
@@ -151,8 +290,16 @@ export const isCommonWordName = (phrase) => {
     && (toks[0].length <= 2 || COMMON_WORD_NAMES.has(toks[0]));
 };
 
-// Strong vocative signal for a common-word name at tokens[i..j).
-function hasVocativeSignal(content, tokens, i, j) {
+// Strong vocative signal for a common-word / short name at
+// tokens[i..j). Short names (2 chars, "xo") count as common-word
+// names, so they need this signal — but every clearly-addressed
+// position qualifies: start ("Xo hi"), after a greeting/address word
+// ("yo xo", "hi xo", "ask xo"), comma-adjacent, "xo?", or closing
+// the message ("that was crazy xo"). Whole-token matching keeps
+// "xoxo" from ever triggering "xo". Single-char names are stricter:
+// closing the message or a following address word alone is not
+// enough ("that was crazy x" stays quiet).
+function hasVocativeSignal(content, tokens, i, j, { singleChar = false } = {}) {
   const prev = tokens[i - 1]?.norm;
   const prev2 = tokens[i - 2]?.norm;
   const next = tokens[j]?.norm;
@@ -176,12 +323,13 @@ function hasVocativeSignal(content, tokens, i, j) {
   if (tokens.slice(0, i).every((t) => FILLER_TOKENS.has(t.norm))) return true;
   if (i === tokens.length - 1 && j === tokens.length && tokens.length === 1) return true;
   if (commaBefore || commaAfter) return true; // "that was crazy, chat"
-  if (ADDRESS_PREV.has(prev)) return true; // "yo chat", "ask love"
-  if (ADDRESS_NEXT.has(next)) return true; // "chat you seeing this"
+  if (ADDRESS_PREV.has(prev)) return true; // "yo chat", "ask love", "hi xo"
+  if (!singleChar && ADDRESS_NEXT.has(next)) return true; // "chat you seeing this"
   // Name closing the message is vocative: "that was crazy friday",
-  // "goodnight chat", "is that real chat?" — unless it's a predicate
-  // ("this is chat", "it was friday" handled by temporal guard too).
-  if (j === tokens.length
+  // "goodnight chat", "is that real chat?", "that was crazy xo" —
+  // unless it's a predicate ("this is chat", "it was friday" handled
+  // by temporal guard too). Not for single-char names.
+  if (!singleChar && j === tokens.length
     && !['is', 'was', 'are', 'were', 'be', 'been', 'the', 'a', 'an']
       .includes(prev)) return true;
   return false;
@@ -195,7 +343,7 @@ function hasVocativeSignal(content, tokens, i, j) {
 // Longest names win their span: "big jarvis prime" calls that bot,
 // not generic jarvis. Bot-authored messages never reach this —
 // chat.js only runs it for humans, so banter name-drops can't loop.
-export function parseNameCalls(content, labels = []) {
+export function parseNameCalls(content, labels = [], { guildId = null } = {}) {
   if (typeof content !== 'string' || !content.trim()) return [];
   const tokens = tokenize(content);
   if (!tokens.length) return [];
@@ -213,18 +361,13 @@ export function parseNameCalls(content, labels = []) {
   let hasJarvisBot = false;
   for (const entry of labels ?? []) {
     if (!entry) continue;
-    if (typeof entry === 'string') {
-      add(entry, entry.toLowerCase(), 'label');
-      if (entry.toLowerCase() === 'jarvis') hasJarvisBot = true;
-    } else if (entry.label) {
-      const label = String(entry.label).toLowerCase();
-      add(label, label, 'label');
-      if (entry.displayName) add(entry.displayName, label, 'label');
-      for (const alias of entry.aliases ?? []) add(alias, label, 'label');
-      if (label === 'jarvis'
-        || String(entry.displayName ?? '').toLowerCase() === 'jarvis') {
-        hasJarvisBot = true;
-      }
+    const { label } = botIdentity(entry, { guildId });
+    if (!label) continue;
+    for (const phrase of wakeNamesFor(entry, { guildId })) {
+      add(phrase, label, 'label');
+      // A bot owning "jarvis" by ANY real name (username, nickname,
+      // display...) is called specifically; no generic election.
+      if (phraseTokens(phrase).join(' ') === 'jarvis') hasJarvisBot = true;
     }
   }
   if (!hasJarvisBot) add('jarvis', null, 'generic');
@@ -240,7 +383,8 @@ export function parseNameCalls(content, labels = []) {
       if (claimed.slice(i, i + n).some(Boolean)) continue;
       if (!cand.toks.every((t, k) => tokens[i + k].norm === t)) continue;
       if (isCommonWordName(cand.phrase)
-        && !hasVocativeSignal(content, tokens, i, i + n)) continue;
+        && !hasVocativeSignal(content, tokens, i, i + n,
+          { singleChar: cand.toks.length === 1 && cand.toks[0].length === 1 })) continue;
       for (let k = i; k < i + n; k++) claimed[k] = true;
       matches.push({
         kind: cand.kind, label: cand.label, phrase: cand.phrase,
@@ -265,7 +409,9 @@ export function parseNameCalls(content, labels = []) {
     const key = m.kind === 'generic' ? 'generic' : m.label;
     if (called.has(key)) continue;
     called.add(key);
-    calls.push({ kind: m.kind, label: m.label, phrase: m.phrase, text });
+    calls.push({
+      kind: m.kind, label: m.label, phrase: m.phrase, wakeName: m.phrase, text
+    });
   }
   return calls;
 }

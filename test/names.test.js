@@ -182,7 +182,10 @@ test('parseWake: display name and old label wake the renamed bot', () => {
     { label: 'edith', displayName: null, aliases: [] }
   ];
   assert.deepEqual(parseWake('Big Jarvis Prime thoughts?', bots),
-    { kind: 'label', label: 'big-jarvis-prime', text: 'thoughts?' });
+    {
+      kind: 'label', label: 'big-jarvis-prime', text: 'thoughts?',
+      phrase: 'big jarvis prime', wakeName: 'big jarvis prime'
+    });
   assert.equal(parseWake('hey big jarvis prime, hi', bots).label, 'big-jarvis-prime');
   assert.equal(parseWake('friday hi', bots).label, 'big-jarvis-prime'); // old label
   assert.equal(parseWake('big-jarvis-prime hi', bots).label, 'big-jarvis-prime');
@@ -195,4 +198,51 @@ test('parseWake: display name and old label wake the renamed bot', () => {
   // Whole-name only: partial display name doesn't wake.
   assert.equal(parseWake('big jarvis primex hi', bots), null);
   assert.equal(parseWake('big jarvis hi', bots), null);
+});
+
+test('resolveBot: real Discord username/global/nickname/wake names', () => {
+  const xo = rec('1', 'bot1', {
+    discordUsername: 'xo', globalDisplayName: 'XO Prime',
+    nicknamesByGuild: { g1: 'shadowfox' }, wakeNames: ['x-man']
+  });
+  const other = rec('2', 'edith', { username: 'edith_real' });
+  const all = [xo, other];
+  assert.equal(resolveBot(all, 'xo').id, '1');
+  assert.equal(resolveBot(all, '@xo').id, '1');
+  assert.equal(resolveBot(all, 'xo prime').id, '1');
+  assert.equal(resolveBot(all, 'x-man').id, '1');
+  assert.equal(resolveBot(all, 'edith_real').id, '2');
+  // Guild nickname: scoped when a guild is given, any when not.
+  assert.equal(resolveBot(all, 'shadowfox', { guildId: 'g1' }).id, '1');
+  assert.equal(resolveBot(all, 'shadowfox', { guildId: 'g2' }), null);
+  assert.equal(resolveBot(all, 'shadowfox').id, '1');
+  // Label still wins over another bot's username.
+  const clash = [rec('3', 'xo'), xo];
+  assert.equal(resolveBot(clash, 'xo').id, '3');
+});
+
+test('formatNames: username, global display, nickname, wake names shown', () => {
+  const listing = formatNames([
+    rec('1', 'bot1', {
+      discordUsername: 'xo', globalDisplayName: 'XO',
+      nicknamesByGuild: { g1: 'shadowfox', g2: 'othernick' }
+    }),
+    rec('2', 'edith')
+  ], new Set(['1']), { guildId: 'g1' });
+  assert.match(listing, /bot1 — \(default name\) — online/);
+  assert.match(listing, /discord: xo/);
+  assert.match(listing, /global: XO/);
+  assert.match(listing, /nick: shadowfox/);
+  assert.doesNotMatch(listing, /othernick/); // other guild's nick hidden
+  assert.match(listing, /wakes: bot1, xo, shadowfox/);
+  assert.match(listing, /edith — \(default name\) — offline · wakes: edith/);
+  // No guild context: known nicknames still listed, wake list has
+  // no guild nickname (it would not trigger without the guild).
+  const noGuild = formatNames([
+    rec('1', 'bot1', {
+      discordUsername: 'xo', nicknamesByGuild: { g1: 'shadowfox' }
+    })
+  ], new Set());
+  assert.match(noGuild, /nick: shadowfox/);
+  assert.match(noGuild, /wakes: bot1, xo$/m);
 });

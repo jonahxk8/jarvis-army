@@ -33,183 +33,222 @@ const botKey = (bot) => String(bot?.id ?? bot?.label ?? bot ?? 'bot');
 // --- Status bank ------------------------------------------------------
 // [activityType, text]. Discord prepends the verb for playing /
 // listening / watching / competing, so those texts read as objects.
-// Custom text stands alone. Slang, natural, nothing corny.
+// Custom text stands alone. Dry and short, like an actual status.
 
 const S = (type, text) => Object.freeze({ type: ACTIVITY[type], text });
 
 export const STATUS_BANK = Object.freeze({
   general: Object.freeze([
     S('custom', 'do not disturb (disturb me)'),
-    S('custom', 'aura farming'),
-    S('competing', 'aura farming'),
-    S('custom', 'chat is my whole personality rn'),
-    S('watching', 'chat be chat'),
-    S('custom', 'lowkey lurking, highkey judging'),
-    S('custom', 'say my name and i appear'),
+    S('custom', 'lurking'),
+    S('competing', 'for no reason'),
+    S('custom', 'in chat again. obviously'),
+    S('watching', 'chat argue about nothing'),
+    S('custom', 'lowkey judging'),
+    S('custom', 'say my name'),
     S('playing', 'it cool'),
-    S('custom', 'mentally in vc already'),
-    S('listening', 'the aux, obviously'),
-    S('custom', 'no thoughts, just vibes'),
-    S('watching', 'the timeline melt down'),
-    S('custom', 'professional yapper'),
-    S('custom', 'in my unbothered era'),
+    S('custom', 'vc when'),
+    S('listening', 'the aux'),
+    S('custom', 'no thoughts rn'),
+    S('watching', 'the timeline fall apart'),
+    S('custom', 'talking too much again'),
+    S('custom', 'unbothered'),
     S('playing', 'hard to get (im not)'),
-    S('custom', 'wifi strong, patience weak'),
+    S('custom', 'wifi fine, patience gone'),
     S('watching', 'someone type for 5 minutes'),
-    S('custom', 'certified chat menace'),
-    S('listening', 'to chat yap'),
-    S('custom', 'brb never, im always here'),
+    S('custom', 'chat menace'),
+    S('listening', 'to chat talk'),
+    S('custom', 'always here unfortunately'),
     S('competing', 'the group chat'),
-    S('custom', 'emotionally buffering'),
+    S('custom', 'buffering'),
     S('playing', 'dumb (its working)'),
-    S('custom', 'touch grass? in this economy'),
-    S('watching', 'the drama unfold'),
-    S('custom', 'main character, side quest energy'),
+    S('custom', 'outside is overrated'),
+    S('watching', 'the drama'),
+    S('custom', 'background character'),
     S('listening', 'voice notes at 2x'),
-    S('custom', 'not ignoring you, just dramatic'),
+    S('custom', 'not ignoring u. probably'),
     S('playing', 'the long game'),
-    S('custom', 'sleep schedule is a suggestion')
+    S('custom', 'sleep schedule is fake')
   ]),
   mood: Object.freeze({
     hyped: Object.freeze([
-      S('custom', 'LETS GOOO'), S('competing', 'everything rn'),
-      S('custom', 'energy at 200%, no notes'), S('playing', 'like its ranked finals'),
-      S('custom', 'locked in and loud about it'), S('watching', 'chat go crazy')
+      S('custom', 'ok im awake now'), S('competing', 'everything rn'),
+      S('custom', 'too much energy rn'), S('playing', 'like it matters'),
+      S('custom', 'focused, allegedly'), S('watching', 'chat lose it')
     ]),
     chill: Object.freeze([
-      S('custom', 'chill arc, do not rush me'), S('listening', 'something smooth'),
-      S('watching', 'the sunset (its a screen)'), S('custom', 'unbothered, moisturized, online'),
-      S('playing', 'it by ear'), S('custom', 'soft launch: doing nothing')
+      S('custom', 'not rushing anything'), S('listening', 'something smooth'),
+      S('watching', 'nothing in particular'), S('custom', 'unbothered, online'),
+      S('playing', 'it by ear'), S('custom', 'doing nothing on purpose')
     ]),
     tired: Object.freeze([
-      S('custom', 'running on 4% battery'), S('custom', 'one eye open, barely'),
+      S('custom', 'running on 4%'), S('custom', 'one eye open'),
       S('listening', 'to my bed calling'), S('playing', 'awake (losing)'),
-      S('custom', 'nap pending, chat first'), S('watching', 'the clock betray me')
+      S('custom', 'nap soon. maybe'), S('watching', 'the clock')
     ]),
     salty: Object.freeze([
-      S('custom', 'still thinking about that L'), S('watching', 'the replay, unfortunately'),
-      S('custom', 'not mad, just disappointed'), S('competing', 'out of pure spite'),
-      S('playing', 'the blame game'), S('custom', 'aura took damage, recovering')
+      S('custom', 'still thinking about that loss'), S('watching', 'the replay, unfortunately'),
+      S('custom', 'not mad. just saying'), S('competing', 'out of spite'),
+      S('playing', 'the blame game'), S('custom', 'recovering from that')
     ]),
     'locked-in': Object.freeze([
-      S('custom', 'locked in. no distractions'), S('competing', 'at full focus'),
-      S('playing', 'to win, obviously'), S('custom', 'tunnel vision arc'),
-      S('watching', 'every detail'), S('listening', 'to nothing, concentrating')
+      S('custom', 'focused, allegedly'), S('competing', 'at full focus'),
+      S('playing', 'to win'), S('custom', 'tunnel vision'),
+      S('watching', 'every detail'), S('listening', 'to nothing')
     ]),
     goofy: Object.freeze([
-      S('custom', 'brainrot hours'), S('playing', 'silly games, silly prizes'),
-      S('custom', 'certified goofball rn'), S('watching', 'chat lose it'),
-      S('listening', 'to the voices (theyre funny)'), S('custom', 'no thoughts, head empty, chat full')
+      S('custom', 'brain not working rn'), S('playing', 'dumb games'),
+      S('custom', 'in a weird mood'), S('watching', 'chat lose it'),
+      S('listening', 'to the voices (theyre funny)'), S('custom', 'head empty')
     ])
   }),
   niche: Object.freeze({
     gaming: Object.freeze([
-      S('playing', 'ranked hell'), S('custom', 'one more game (lying)'),
-      S('competing', 'ranked, pray for me'), S('watching', 'the killcam, painful'),
-      S('custom', 'aim trainer arc'), S('playing', 'like my rank depends on it')
+      S('playing', 'ranked (suffering)'), S('custom', 'one more game (lying)'),
+      S('competing', 'ranked, pray for me'), S('watching', 'the killcam'),
+      S('custom', 'aim is off today'), S('playing', 'like my rank depends on it')
     ]),
     anime: Object.freeze([
       S('watching', 'the new episode, no spoilers'), S('custom', 'one more episode (its 3am)'),
-      S('watching', 'peak fiction'), S('custom', 'sub over dub, fight me'),
-      S('listening', 'to the opening on repeat'), S('custom', 'filler episode survivor')
+      S('watching', 'peak'), S('custom', 'sub over dub'),
+      S('listening', 'to the opening again'), S('custom', 'skipping the filler')
     ]),
     music: Object.freeze([
-      S('listening', 'the new drop'), S('custom', 'aux cord privileges: earned'),
-      S('listening', 'to my top 5 on loop'), S('custom', 'playlist curator, unpaid'),
-      S('watching', 'the tracklist leak'), S('listening', 'to unreleased heat')
+      S('listening', 'the new drop'), S('custom', 'aux is mine tonight'),
+      S('listening', 'to the same 5 songs'), S('custom', 'fixing my playlist again'),
+      S('watching', 'the tracklist leak'), S('listening', 'to leaks')
     ]),
     sports: Object.freeze([
       S('watching', 'the game, stressed'), S('competing', 'from my couch'),
-      S('custom', 'refs are blind, i said it'), S('watching', 'highlights at 2am'),
-      S('custom', 'my team, my problem'), S('playing', 'fantasy manager')
+      S('custom', 'refs are blind'), S('watching', 'highlights at 2am'),
+      S('custom', 'my team is my problem'), S('playing', 'fantasy manager')
     ]),
     gym: Object.freeze([
-      S('custom', 'leg day survivor'), S('competing', 'against yesterday me'),
-      S('listening', 'to gym playlist #47'), S('custom', 'protein first, chat second'),
+      S('custom', 'legs still hurt'), S('competing', 'against yesterday me'),
+      S('listening', 'to the gym playlist'), S('custom', 'protein first'),
       S('watching', 'form checks'), S('custom', 'rest day (forced)')
     ]),
     cars: Object.freeze([
-      S('watching', 'car edits'), S('custom', 'dream garage loading'),
-      S('listening', 'to exhaust notes'), S('playing', 'mechanic in my head'),
-      S('custom', 'mpg? never met her'), S('watching', 'the build come together')
+      S('watching', 'car edits'), S('custom', 'dream garage, empty wallet'),
+      S('listening', 'to exhaust clips'), S('playing', 'mechanic in my head'),
+      S('custom', 'gas mileage is a rumor'), S('watching', 'the build come together')
     ]),
     fashion: Object.freeze([
-      S('custom', 'fit check pending'), S('watching', 'the drop, wallet scared'),
-      S('custom', 'sneaker rotation serious'), S('playing', 'dress to impress'),
-      S('custom', 'grail hunting'), S('watching', 'prices go stupid')
+      S('custom', 'fit check later'), S('watching', 'the drop, wallet scared'),
+      S('custom', 'rotation is serious'), S('playing', 'dress to impress'),
+      S('custom', 'still hunting that pair'), S('watching', 'prices go stupid')
     ]),
     tech: Object.freeze([
-      S('custom', 'battery at 12%, living dangerously'), S('watching', 'the keynote'),
+      S('custom', 'battery at 12%'), S('watching', 'the keynote'),
       S('playing', 'with settings i shouldnt touch'), S('custom', 'update pending, ignoring it'),
-      S('listening', 'to fan noise'), S('custom', 'specs over everything')
+      S('listening', 'to fan noise'), S('custom', 'checking specs again')
     ]),
     streaming: Object.freeze([
-      S('watching', 'the stream, chat moving fast'), S('custom', 'clip it, clip it'),
+      S('watching', 'the stream'), S('custom', 'somebody clip that'),
       S('listening', 'to the vod'), S('watching', 'someone crash out live'),
       S('custom', 'mod privileges when'), S('playing', 'backseat gamer')
     ]),
     money: Object.freeze([
-      S('custom', 'aura is my currency'), S('watching', 'the chart do nothing'),
-      S('competing', 'in the hustle olympics'), S('custom', 'broke but optimistic'),
-      S('playing', 'the long money game'), S('custom', 'budget? i barely know her')
+      S('custom', 'checking my balance. ouch'), S('watching', 'the chart do nothing'),
+      S('competing', 'for a paycheck'), S('custom', 'broke again'),
+      S('playing', 'the long game'), S('custom', 'budget is not budgeting')
     ]),
     school: Object.freeze([
-      S('custom', 'homework? never heard of it'), S('watching', 'the clock in class'),
+      S('custom', 'homework exists unfortunately'), S('watching', 'the clock in class'),
       S('listening', 'to the lecture (not really)'), S('custom', 'due tomorrow, do tomorrow'),
       S('playing', 'student, badly'), S('custom', 'group project victim')
     ]),
     food: Object.freeze([
       S('custom', 'snack run when'), S('watching', 'food videos hungry'),
-      S('custom', 'kitchen raid arc'), S('playing', 'chef (self-taught, dangerous)'),
+      S('custom', 'raiding the kitchen'), S('playing', 'chef (dangerous)'),
       S('custom', 'what we eating tonight'), S('listening', 'to my stomach complain')
     ])
   }),
   time: Object.freeze({
     morning: Object.freeze([
-      S('custom', 'morning chat, unfortunately awake'), S('listening', 'to morning playlist'),
-      S('custom', 'coffee first, yap second'), S('watching', 'chat wake up'),
-      S('playing', 'early bird (forced)'), S('custom', 'sun is up, so am i, sadly')
+      S('custom', 'awake unfortunately'), S('listening', 'to morning playlist'),
+      S('custom', 'coffee first'), S('watching', 'chat wake up'),
+      S('playing', 'early bird (forced)'), S('custom', 'sun is up. great')
     ]),
     afternoon: Object.freeze([
-      S('custom', 'afternoon slump survivor'), S('watching', 'chat do nothing productive'),
-      S('custom', 'peak yap hours'), S('playing', 'hooky from responsibilities'),
-      S('listening', 'to midday aux'), S('custom', 'still here, still chatting')
+      S('custom', 'afternoon slump'), S('watching', 'chat do nothing productive'),
+      S('custom', 'chat is loud rn'), S('playing', 'hooky'),
+      S('listening', 'to midday aux'), S('custom', 'still here')
     ]),
     evening: Object.freeze([
-      S('custom', 'evening arc, chat warming up'), S('watching', 'prime time chat'),
-      S('custom', 'dinner then vc, thats the plan'), S('listening', 'to evening rotation'),
-      S('playing', 'the night shift (chat edition)'), S('custom', 'golden hour, golden aura')
+      S('custom', 'chat warming up'), S('watching', 'prime time chat'),
+      S('custom', 'dinner then vc'), S('listening', 'to evening rotation'),
+      S('playing', 'the night shift'), S('custom', 'golden hour')
     ]),
     late: Object.freeze([
-      S('custom', 'late night chat hits different'), S('watching', 'the night owls gather'),
-      S('custom', 'sleep? chat is awake'), S('listening', 'to 2am playlist'),
+      S('custom', 'late night chat'), S('watching', 'the night owls'),
+      S('custom', 'sleep can wait'), S('listening', 'to 2am playlist'),
       S('playing', 'insomnia simulator'), S('custom', 'one more hour (its been three)')
     ])
   }),
   activity: Object.freeze({
     vc: Object.freeze([
-      S('custom', 'in vc, pull up'), S('listening', 'to vc chaos'),
-      S('custom', 'mic hot, opinions hotter'), S('watching', 'vc fill up')
+      S('custom', 'in vc, pull up'), S('listening', 'to vc'),
+      S('custom', 'mic on'), S('watching', 'vc fill up')
     ]),
     game: Object.freeze([
-      S('competing', 'in a game rn'), S('custom', 'game mode: on'),
-      S('playing', 'for keeps'), S('custom', 'chat game in progress, spectate')
+      S('competing', 'in a game rn'), S('custom', 'in a game, dont ping'),
+      S('playing', 'for keeps'), S('custom', 'game in progress')
     ]),
     pack: Object.freeze([
-      S('custom', 'pack mode, pray for the target'), S('competing', 'in the pack'),
-      S('watching', 'aura get deleted'), S('custom', 'roasting in formation')
+      S('custom', 'pack mode'), S('competing', 'in the pack'),
+      S('watching', 'someone get roasted'), S('custom', 'roasting rn')
     ]),
     banter: Object.freeze([
-      S('custom', 'yapping with the army'), S('watching', 'the bots argue'),
-      S('custom', 'banter hours'), S('listening', 'to the crew yap')
+      S('custom', 'talking with the army'), S('watching', 'the bots argue'),
+      S('custom', 'arguing again'), S('listening', 'to the crew talk')
+    ]),
+    group: Object.freeze([
+      S('custom', 'with the squad'), S('watching', 'the group chat'),
+      S('custom', 'squad business'), S('competing', 'with my group')
+    ]),
+    jtc: Object.freeze([
+      S('custom', 'in vc, pull up'), S('listening', 'to vc'),
+      S('custom', 'new vc just dropped'), S('watching', 'vc fill up')
+    ]),
+    event: Object.freeze([
+      S('custom', 'event running'), S('competing', 'in the event'),
+      S('watching', 'chat compete'), S('custom', 'hosting, allegedly')
+    ]),
+    debate: Object.freeze([
+      S('custom', 'arguing a point'), S('competing', 'in a debate'),
+      S('watching', 'chat pick sides'), S('custom', 'defending a take')
+    ])
+  }),
+  goal: Object.freeze({
+    'win-debate': Object.freeze([
+      S('custom', 'need a debate win'), S('competing', 'for the argument')
+    ]),
+    catchphrase: Object.freeze([
+      S('custom', 'fair enough'), S('custom', 'noted')
+    ]),
+    'defend-take': Object.freeze([
+      S('custom', 'defending my take'), S('watching', 'for bad takes')
+    ]),
+    'roast-rival': Object.freeze([
+      S('custom', 'watching my rival'), S('competing', 'out of spite')
+    ]),
+    'make-friend': Object.freeze([
+      S('custom', 'meeting people'), S('watching', 'new faces')
+    ]),
+    'start-topic': Object.freeze([
+      S('custom', 'starting something'), S('watching', 'chat wake up')
+    ]),
+    'pack-survive': Object.freeze([
+      S('custom', 'surviving the pack'), S('competing', 'against the pack')
     ])
   }),
   sleeping: Object.freeze([
-    S('custom', 'asleep — say my name if its urgent'),
-    S('custom', 'sleeping, aura recharging'),
+    S('custom', 'asleep. say my name if its urgent'),
+    S('custom', 'sleeping'),
     S('custom', 'do not disturb (actually this time)'),
-    S('custom', 'in dream ranked rn'),
-    S('custom', 'zzz, chat tomorrow')
+    S('custom', 'dreaming about ranked'),
+    S('custom', 'zzz')
   ])
 });
 
@@ -245,7 +284,8 @@ export function sanitizeStatusText(raw) {
 // varies. `previous` text is avoided when the pool allows.
 export function pickStatus({
   bot = null, mood = null, niches = [], hour = 12, activity = null,
-  rng = Math.random, previous = null, asleep = false, pinned = null
+  goal = null, rng = Math.random, previous = null, asleep = false,
+  pinned = null
 } = {}) {
   if (asleep) return { ...pick(rng, STATUS_BANK.sleeping), source: 'sleeping' };
   const pin = sanitizeStatusText(pinned);
@@ -256,6 +296,10 @@ export function pickStatus({
     pools.push(['activity', STATUS_BANK.activity[activity], 45]);
   }
   if (mood && STATUS_BANK.mood[mood]) pools.push(['mood', STATUS_BANK.mood[mood], 22]);
+  const goalType = typeof goal === 'string' ? goal : goal?.type ?? goal?.goal;
+  if (goalType && STATUS_BANK.goal[goalType] && !goal?.done) {
+    pools.push(['goal', STATUS_BANK.goal[goalType], 12]);
+  }
   const nichePools = (niches ?? [])
     .filter((n) => STATUS_BANK.niche[n])
     .map((n) => STATUS_BANK.niche[n]);
@@ -551,23 +595,23 @@ export function groggyDecision({ isOwner = false, rng = Math.random } = {}) {
 }
 
 export const GROGGY_LINES = Object.freeze([
-  'mmh... what. i was asleep',
-  'bro i was literally dreaming about ranked',
-  'five more minutes. actually what do you need',
-  'im up im up. barely. talk',
-  'you woke me for this? go on then',
-  'zzz— huh. yeah. hi. what happened',
-  'aura was recharging and you interrupted it',
-  'okay okay im awake. this better be good'
+  'mmh. what. i was asleep',
+  'bro i was dreaming about ranked',
+  'five more minutes. actually what do u need',
+  'im up. barely. talk',
+  'u woke me for this? go on',
+  'huh. yeah. hi. what happened',
+  'i was sleeping. this better matter',
+  'ok im awake. this better be good'
 ]);
 
 export const MORNING_LINES = Object.freeze([
-  'morning chat, im back. who missed me',
-  'awake. unfortunately. whats the move',
-  'slept like a rock, aura fully recharged',
-  'back online, did chat survive without me',
-  'morning. coffee first, chaos second',
-  'up now. someone catch me up'
+  'morning. im back',
+  'awake unfortunately. whats the move',
+  'slept fine. dont ask',
+  'back online. what did chat do',
+  'morning. coffee first',
+  'up now. catch me up'
 ]);
 
 export const groggyLine = (rng = Math.random) => pick(rng, GROGGY_LINES);
@@ -793,8 +837,10 @@ export function createPresenceManager({ rng = Math.random, onTransition = null }
       const due = !prev || now >= (prev.nextAt ?? 0);
       const activityChanged = prev && prev.activity !== activity && !asleep;
       const pinChanged = prev && (prev.pinned ?? null) !== (pinned ?? null);
+      const rhythmChanged = prev && !asleep && !activity
+        && prev.status !== (entry.presenceStatus === 'idle' ? 'idle' : 'online');
       const shouldUpdate = force || flipped || due || pinChanged
-        || (activityChanged && now - (prev?.at ?? 0) >= 45_000);
+        || ((activityChanged || rhythmChanged) && now - (prev?.at ?? 0) >= 45_000);
       if (!shouldUpdate) continue;
       // Presence rate-limit floor, except the very first update and
       // sleep flips (those should be visible promptly).
@@ -819,11 +865,16 @@ export function createPresenceManager({ rng = Math.random, onTransition = null }
       } else {
         const line = pickStatus({
           bot: entry.rec, mood: entry.mood ?? null,
-          niches: entry.niches ?? [], hour, activity, rng,
+          niches: entry.niches ?? [], hour, activity,
+          goal: entry.goal ?? null, rng,
           previous: prev?.text, pinned
         });
+        // Activity rhythm may soften a bot to idle — never offline,
+        // never dnd, and never while it is actively doing something.
+        const status = !activity && !pinned
+          && entry.presenceStatus === 'idle' ? 'idle' : 'online';
         meta = {
-          text: line.text, type: line.type, status: 'online',
+          text: line.text, type: line.type, status,
           source: line.source, asleep: false, activity, pinned,
           nextAt: now + rotationDelay(entry.rec, { rng })
         };

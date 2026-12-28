@@ -294,7 +294,7 @@ test('toPayload builds components with injected builders', () => {
   assert.ok(ids.includes('cfg:set:vibe'));
 });
 
-test('v5 migration adds config state without touching settings', async () => {
+test('v5/v6 migration adds config state without touching settings', async () => {
   const fs = await import('node:fs');
   const os = await import('node:os');
   const path = await import('node:path');
@@ -309,7 +309,9 @@ test('v5 migration adds config state without touching settings', async () => {
     presenceEnabled: false
   };
   assert.equal(migrateState(target), true);
-  assert.equal(target.stateVersion, 5);
+  assert.equal(target.stateVersion, 7);
+  assert.deepEqual(target.guilds.g1.channelAccess,
+    { mode: 'all', text: [], voice: [] });
   assert.deepEqual(target.groups, {});
   assert.deepEqual(target.customPresets, {});
   assert.equal(target.automation.autoMode, false);

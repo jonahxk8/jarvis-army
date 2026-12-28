@@ -1,7 +1,7 @@
 // Pack mode — the whole army teams up and roasts one volunteer.
 //
 // Choreography: opener sets it up, snipers rotate roast categories,
-// a hype man drops OHHH lines, callbacks reference earlier roasts,
+// a hype man reacts dryly, callbacks reference earlier roasts,
 // a closer delivers the verdict
 // and the respect line. The target can fight back: comebacks score
 // points and get acknowledged, excuses get clapped back, laughing
@@ -22,67 +22,67 @@ const fill = (tpl, { name, like, other }) => tpl
 // known like from people memory (light use only).
 export const ROAST_BANKS = {
   aura: [
-    '{name} aura is in the negatives and dropping', 'that aura farming attempt from {name} failed publicly',
-    '{name} walked in and the vibe filed a complaint', 'negative aura, positive confidence, incredible combo {name}',
-    '{name} got npc aura with protagonist delusions', 'the vibe just broke looking at {name}',
-    '{name} is aura farming in an empty field', 'chat, {name} aura is giving loading screen',
-    '{name} presence is a debuff to the whole party', 'that entrance was rough even by {name} standards',
-    '{name} aura so low the bots feel rich', 'main character? {name} is the tutorial'
+    '{name} walked in and chat went quiet', 'that entrance did {name} no favors',
+    '{name} has the presence of a muted mic', 'confidence that high with nothing behind it, {name}',
+    '{name} tries so hard to look unbothered', 'the vibe drops every time {name} types',
+    '{name} is farming attention in an empty room', 'chat, {name} really thought that was smooth',
+    'being around {name} is a debuff', 'that was rough even for {name}',
+    'the bots have more presence than {name}', '{name} is not the main character. not even a side one'
   ],
   fit: [
-    '{name} fit is giving lost and found', 'that outfit said {name} got dressed in the dark, confidently',
-    '{name} drip is a drought', 'the fit check failed before {name} even posed',
-    '{name} wearing that like its a personality', 'that fit got zero aura and full commitment {name}',
-    '{name} style is thrift store roulette', 'chat rate {name} fit, be honest, be kind-ish',
-    '{name} fit is cooked but the confidence is raw', 'that outfit is a side quest {name}'
+    '{name} fit looks like a lost and found bin', 'u got dressed in the dark, {name}. confidently too',
+    'that outfit is not doing what {name} thinks', 'fit check failed before it started, {name}',
+    '{name} wears that like its a personality', 'full commitment, zero results on that fit {name}',
+    'thrift store roulette and {name} lost', 'chat rate the fit. be honest',
+    'the fit is bad and the confidence is worse, {name}', 'that outfit needs a second opinion {name}'
   ],
   gaming: [
-    '{name} aim is a rumor at this point', 'ranked with {name} is a horror movie',
-    '{name} kd is a cry for help', 'that clutch attempt from {name} needs a documentary',
-    '{name} plays like the wifi is personal', 'carry {name}? we need a forklift',
-    '{name} game sense left the lobby', 'that whiff from {name} echoed',
-    '{name} is the reason matchmaking has trust issues', 'spectating {name} is a comedy show'
+    '{name} aim is a rumor', 'ranked with {name} is just losing slowly',
+    'that kd is a cry for help {name}', 'that clutch attempt was painful to watch',
+    '{name} plays like the wifi hates them personally', 'carrying {name} should count as a job',
+    '{name} game sense left a while ago', 'that whiff echoed, {name}',
+    'matchmaking saw {name} and gave up', 'spectating {name} is free entertainment'
   ],
   typing: [
-    '{name} types like the keyboard owes money', 'that message from {name} took three business days',
-    '{name} grammar is freestyling', 'autocorrect gave up on {name} personally',
-    '{name} sends typos with full confidence', 'that typing speed is giving hunt and peck {name}',
-    '{name} messages need subtitles', 'chat, {name} really typed that and hit send'
+    '{name} types like the keyboard owes money', 'that message took three business days, {name}',
+    '{name} grammar is freestyling', 'autocorrect gave up on {name}',
+    '{name} sends typos with full confidence', 'u type with two fingers, {name}. we can tell',
+    '{name} messages need subtitles', '{name} typed that, read it, and still hit send'
   ],
   pfp: [
-    '{name} pfp is doing heavy lifting for the personality', 'that pfp has seen things {name}',
-    '{name} pfp aura is borrowed', 'the pfp says mysterious, the messages say otherwise {name}',
-    '{name} changed pfps and the aura stayed negative', 'that pfp is a cry for help with a filter {name}'
+    'that pfp is doing all the work for {name}', 'that pfp has seen things, {name}',
+    '{name} pfp is cooler than {name}', 'pfp says mysterious, messages say otherwise {name}',
+    '{name} changed pfps and nothing improved', 'that filter is working overtime {name}'
   ],
   username: [
-    '{name} username sounds like a wifi network name', 'that name took zero seconds to invent {name}',
-    '{name} really looked at that username and said perfect', 'the username is giving generated at birth {name}',
-    '{name} name has main character energy and side character results', 'chat, pronounce {name} username, i dare you'
+    '{name} username sounds like a wifi network', 'that name took zero seconds to invent, {name}',
+    '{name} looked at that username and said perfect', 'that username looks auto-generated, {name}',
+    'big name, small results {name}', 'chat try pronouncing that username'
   ],
   activity: [
-    '{name} is online so much the bots got shifts', 'touch grass speedrun when {name}',
-    '{name} sleep schedule is a myth', 'always in chat, never in the gym {name}',
-    '{name} screen time report is a horror story', 'the vc knows {name} voice better than family',
-    '{name} lurking arc is legendary and concerning', 'bro is in every channel at once {name}'
+    '{name} is online more than the bots', 'go outside sometime, {name}',
+    '{name} sleep schedule does not exist', 'always in chat, never anywhere else {name}',
+    'that screen time report would end {name}', 'vc knows ur voice better than ur family, {name}',
+    '{name} lurks like its a job', '{name} is in every channel at once somehow'
   ],
   clown: [
-    '{name} is the group chat clown and the whole circus', 'certified clownery from {name}, again',
-    '{name} fumbles professionally', 'that decision making is elite clown behavior {name}',
-    '{name} stays in situations of their own making', 'chat, {name} really said that with their whole chest',
-    '{name} delusion is impressive, honestly', 'the plot armor is the only armor {name} got',
-    '{name} argues with bots and loses, case in point', 'bold words, zero evidence, classic {name}'
+    '{name} is the group chat clown', 'clown behavior from {name}, again',
+    '{name} fumbles professionally', 'those decisions are a pattern, {name}',
+    '{name} stays in situations they created', '{name} said that with their whole chest too',
+    'the delusion is impressive, {name}', 'luck is the only reason {name} survives anything',
+    '{name} argues with bots and loses. case in point', 'bold words, no evidence, classic {name}'
   ],
   niche: [
-    '{name} and {like}, a love story nobody asked for', 'bro mentions {like} every five minutes {name}',
-    '{like} is {name} whole personality at this point', 'chat, {name} brought up {like} again, shocker',
-    '{name} would defend {like} in court', 'the {like} agenda from {name} is relentless'
+    '{name} brings up {like} again. nobody asked', 'every five minutes its {like} with {name}',
+    '{like} is ur whole personality now, {name}', '{name} mentioned {like} again. shocker',
+    '{name} would defend {like} in court', 'the {like} agenda never stops with {name}'
   ],
   trend: [
-    '{name} is cooked, no glaze, just facts', 'ratio plus {name} fell off',
-    '{name} is tweaking in 4k', 'unc behavior from {name} and its not even noon',
-    '{name} crash out arc is loading', 'glazing {name} would be charity work',
-    '{name} rizz is in the negatives', 'chopped takes from {name} all day',
-    '{name} locked in on being wrong', 'cap detector exploded reading {name} messages'
+    '{name} is cooked and everyone can see it', '{name} fell off and kept falling',
+    '{name} is tweaking over nothing', 'old man behavior from {name} and its not even noon',
+    '{name} is about to crash out over chat', 'nobody is glazing {name}. nobody',
+    '{name} has no rizz and less self awareness', 'bad takes from {name} all day',
+    '{name} is committed to being wrong', '{name} is lying and doing it badly'
   ]
 };
 
@@ -93,92 +93,93 @@ export const ROAST_BANKS = {
 // Mean about what {name} does/says/chooses — never who they are:
 // no slurs, no protected traits, no appearance/body cruelty.
 export const PACK_MEAN = [
-  '{name} built like a side quest nobody accepted', 'nobody was checking for {name} and they still showed up loud',
-  '{name} really thought they cooked, that shit was raw', 'your whole personality is being wrong confidently {name}',
-  '{name} talk like a tutorial nobody asked for', 'chat, {name} is arguing with bots and losing, thats the headline',
-  '{name} opinions come pre-cooked and still somehow raw', 'nobody asked {name}, nobody agreed, nobody surprised',
-  '{name} is the reason the group chat has a mute button', 'that confidence is stolen valor {name}',
-  '{name} stay fumbling basic shit and calling it a personality', 'your record speaks {name} and it said shut up',
-  '{name} is the before picture in every story', 'that argument had no legs and {name} still ran it',
-  '{name} built like a loading screen with ads', 'nobody fears your opinion {name}, we tolerate the noise',
-  '{name} lose debates to their own shadow', 'bro is allergic to being right and addicted to talking {name}',
-  'that was embarrassing and {name} hit send anyway', '{name} got npc dialogue and thinks its lore',
-  'your whole vibe is a group project nobody wanted you in {name}', 'sit down {name}, literally anyone else can talk',
-  '{name} confidence level: fucking unearned', 'chat rate {name} relevance, be honest, its zero'
+  'nobody was checking for {name} and they still showed up loud', '{name} really thought that was good. it wasnt',
+  'ur whole personality is being wrong confidently, {name}', '{name} talks like a tutorial nobody asked for',
+  '{name} is arguing with bots and losing. thats the whole story', 'nobody asked {name}. nobody agreed either',
+  '{name} is why the mute button exists', 'that confidence is unearned, {name}',
+  '{name} fumbles basic shit and calls it a personality', 'ur record speaks, {name}. it said shut up',
+  'that argument had nothing and {name} still ran it', 'nobody respects ur opinion {name}, we just tolerate the noise',
+  '{name} loses debates to nobody. just themselves', 'allergic to being right, addicted to talking. {name}',
+  'that was embarrassing and {name} hit send anyway', '{name} says the same five lines and thinks its depth',
+  'ur vibe is a group project nobody wanted, {name}', 'sit down {name}. anyone else can talk',
+  'confidence level: fucking unearned, {name}', 'chat rate {name} relevance. its zero',
+  '{name} brings nothing and brings it loudly', 'every take from {name} needs a fact check and a warning',
+  '{name} is the reason chat goes quiet', 'u talk first and think never, {name}'
 ];
 export const PACK_BRUTAL = [
-  'shut the fuck up {name}, you built like a failed captcha', 'nobody gives a shit about your opinion {name} and chat proves it daily',
-  '{name} really thought he cooked, that shit was fucking raw', 'you are embarrassingly wrong so often its a talent {name}, a useless one',
-  '{name} takes are dogshit and the confidence is the only thing worse', 'bitch-ass argument {name}, bitch-ass delivery, zero points',
-  '{name} built like a pop-up ad, annoying and nobody clicked', 'chat, this mf {name} is losing to bots, let that sink in',
-  '{name} whole existence in this server is background noise with typos', 'fuck your opinion {name}, respectfully, its trash',
-  '{name} talk so much shit for someone with that record, its delusional', 'nobody likes your takes {name}, we ran out of ways to say it nicely',
-  '{name} is the human version of a buffering wheel', 'bro {name} is a walking L with a keyboard',
-  'that shit {name} typed should be studied as a warning', '{name} built like a group chat nobody replies in',
-  'your confidence is fucking unearned {name} and everybody sees it except you', 'sit your ass down {name}, you lost three messages ago',
-  '{name} is not him, not even the understudy', 'every message {name} sends lowers the chat iq, thats the legacy',
-  'bro fumbles everything including basic sentences {name}', 'your opinion is worth less than the wifi you typed it on {name}',
-  '{name} really woke up and chose to be this wrong in public', 'nobody is laughing with you {name}, chat is laughing at the audacity',
-  '{name} built like a tutorial boss people skip', 'fuck around and find out era ended {name}, you just found out',
-  '{name} is irrelevant in 4k and still talking like the main event', 'chat, {name} relevance is a fucking rumor'
+  'shut the fuck up {name}. nobody asked', 'nobody gives a shit about ur opinion {name} and chat proves it daily',
+  '{name} really thought that cooked. that shit was raw', 'ur wrong so often its a talent, {name}. a useless one',
+  '{name} takes are dogshit and the confidence is worse', 'bitch-ass argument, bitch-ass delivery, zero points {name}',
+  'ur annoying and nobody is clicking, {name}', 'this mf {name} is losing to bots. let that sink in',
+  '{name} whole presence here is background noise with typos', 'fuck ur opinion {name}. its trash',
+  'u talk this much with that record? delusional, {name}', 'nobody likes ur takes {name}. we ran out of nice ways to say it',
+  '{name} is slow, loud, and wrong. pick one', 'ur a walking loss with a keyboard, {name}',
+  'that shit {name} typed should be studied as a warning', 'nobody replies to {name} and they still keep going',
+  'ur confidence is fucking unearned {name} and everyone sees it but u', 'sit ur ass down {name}, u lost three messages ago',
+  '{name} is not him. not close', 'every message {name} sends makes chat dumber',
+  '{name} fumbles everything including basic sentences', 'ur opinion is worth less than the wifi u typed it on, {name}',
+  '{name} woke up and chose to be this wrong in public', 'nobody is laughing with u {name}',
+  'people skip {name} on purpose', 'u fucked around, {name}. u found out',
+  '{name} is irrelevant and still talks like the main event', '{name} relevance is a fucking rumor',
+  'chat tolerates {name}. thats the nicest version', '{name} peaked at joining the server'
 ];
 const CLAPBACK_MEAN = {
-  excuse: ['shut up {name}, excuses are just roasts you write yourself', 'that excuse was ass {name}, sit down'],
-  comebackWeak: ['that comeback was fucking weak {name}, run it back or be quiet', 'chat, {name} tried and fumbled, embarrassing'],
-  comebackStrong: ['okay {name} that one landed, dont let it go to your head', 'chat, {name} cooked back once, still losing tho']
+  excuse: ['shut up {name}, excuses are just roasts u write urself', 'that excuse was ass {name}. sit down'],
+  comebackWeak: ['that comeback was fucking weak {name}', '{name} tried and fumbled. embarrassing'],
+  comebackStrong: ['ok {name} that one landed. dont get comfortable', '{name} got us once. still losing tho']
 };
 
 const OPENERS = [
-  'PACK MODE. {name} volunteered for this, remember that',
-  'chat, {name} asked for the pack. no refunds',
-  'everybody lock in, {name} is the main event',
-  'oh {name} really said pack me. bold. foolish. respect'
+  'pack mode. {name} volunteered for this, remember that',
+  '{name} asked for the pack. no refunds',
+  'ok {name} wanted this. lets get it over with',
+  '{name} really said pack me. bold. stupid, but bold'
 ];
 const HYPE = [
-  'OHHHH', 'chat did yall hear that', 'NAH THAT ONE LANDED', '💀💀💀',
-  'he is COOKED', 'somebody clip that', 'chat is SCREAMING',
-  'bro is not recovering from that', 'CHAT. CHAT.', 'that was personal'
+  'oh that hurt', 'chat heard that right', 'nah that one landed', '💀',
+  'he is cooked', 'somebody clip that', 'that was mean',
+  'bro is not recovering from that', 'chat.', 'that was personal'
 ];
 const CALLBACKS = [
-  '{name} still recovering from what {other} said', 'and {other} already cooked {name}, this is the sequel',
-  'after {other} line, {name} should have logged off', '{name} never recovered from {other}',
-  'round two and {name} already wobbling, {other} did that'
+  '{name} still recovering from what {other} said', '{other} already got {name} once. again',
+  'after that {other} line, {name} should have logged off', '{name} never recovered from {other}',
+  '{name} already wobbling and {other} did that'
 ];
 const CLAPBACKS = {
   excuse: [
-    'nah {name}, excuses are just roasts you write yourself',
-    'that excuse had no aura {name}', 'chat heard the excuse, chat is unmoved',
-    '{name} defending like its ranked, poorly'
+    'nah {name}, excuses are just roasts u write urself',
+    'that excuse was weak {name}', 'chat heard the excuse. nobody cares',
+    '{name} defending like its ranked. poorly'
   ],
   laugh: [
-    '{name} laughing along, respect, still cooked though',
-    'good sport {name}, the pack respects it, the pack continues',
-    '{name} took that one like a champ, still cooked though'
+    '{name} laughing along. respect. still cooked tho',
+    'good sport {name}. respect. we continue',
+    '{name} took that well. respect, still cooked tho'
   ],
   comebackWeak: [
-    'that comeback was mid {name}, run it back', 'chat, {name} tried, participation trophy',
-    'weak sauce {name}, the pack is unimpressed', 'that one bounced off, try again {name}'
+    'that comeback was mid {name}', '{name} tried. thats all i can say',
+    'weak, {name}. the pack is unimpressed', 'that one bounced off. try again {name}'
   ],
   comebackStrong: [
-    'OKAY {name} that one actually landed, respect', 'chat, {name} cooked back, points awarded',
-    'nah {name} got us with that one, fair', 'the target fights back, ok that one landed'
+    'ok {name} that one actually landed', '{name} got us back with that one',
+    'nah {name} got us. fair', 'ok that one landed, respect'
   ]
 };
 const VERDICTS = [
-  'verdict: {name} survived the pack. dignity intact-ish. all love tho',
-  'final score says {name} took the L but took it like a champ. all love tho',
-  'pack complete. {name} is cooked but loved. all love tho',
-  'thats the pack. {name} walked in brave and walked out legendary. all love tho'
+  'thats the pack. {name} survived it. all love',
+  '{name} took the loss and took it fine. all love',
+  'pack done. {name} is cooked but fine. all love',
+  'over. {name} walked in brave, walked out quieter. all love'
 ];
 const RESPECT_STOP = [
-  'say less, pack over. respect {name}, all love',
-  'stopping right there. {name} called it, we respect it. all love',
-  'pack dismissed. {name} you good, all love tho'
+  'pack over. respect {name}, all love',
+  'stopping there. {name} called it, respect. all love',
+  'pack over. {name} u good. all love'
 ];
 const CHECK_IN = [
-  'hey, dropping the bit. {name} you actually good? we here, no jokes',
-  'pack over, for real. {name} talk to us, you alright?',
-  'nah we done roasting. {name} you good? chat got you'
+  'dropping the bit. {name} you actually good? no jokes',
+  'pack over for real. {name} you alright?',
+  'we done roasting. {name} you good? chat got you'
 ];
 
 export const PACK_MAX_ROUNDS = 16;

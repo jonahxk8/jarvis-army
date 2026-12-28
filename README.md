@@ -1,63 +1,260 @@
 # jarvis-army
 
-One "mother" Discord bot that commands a pool of other bots — the army.
-Every army bot runs the JARVIS persona (`persona/jarvis.md`) — normal
-group-chat slang, not a butler — each with its own label, voice pitch,
-personality trait, and seeded slang voice, so they feel like people
-rather than clones. They reply to users, banter with each other on
-their own, join voice, listen, talk back, react, and follow you
-between channels. You control all of it; nobody else can.
+**v3.0.0** — one "mother" Discord bot that commands a pool of other
+bots: the army. Every army bot runs the JARVIS persona
+(`persona/jarvis.md`) — normal group-chat voice, not a butler — with
+its own label, voice pitch, and a real personality (one of 10
+archetypes, jittered per bot), so they read as different people
+rather than clones with different tails. They reply to users, join
+conversations already happening, banter with each other, join voice,
+listen, talk back, react, and follow you between channels. You
+control all of it; nobody else can.
 
 **Runs 100% free. No AI keys needed — AI is OFF by default.**
-The built-in slang brain (`src/lines.js`) is THE brain: a
-combinatorial bank — 54 categories, 1,255 cores, 34 openers, 30 tails —
-**1.16 million+ reachable unique replies** (honest count in
-`combinatorialSpace()`, proven by test), plus an accuracy layer that
-reads intent, sentiment, negation ("i dont like X" ≠ "i like X"),
-question type, topic, slang abbreviations (wyd/hbu/ngl/omw…), and
-niche/trend vocabulary before answering. Even if AI keys happen to be
-set, **zero AI calls happen** unless you explicitly opt in with
-`AI_MODE=free` and configure a free-tier provider (see below). Voice
-ears (STT) follow the same rule; TTS is free Google by default.
+The built-in local engine (below) is THE brain: a combinatorial
+line bank — 60 categories, 2,079 cores, 47 openers, 34 tails —
+**~2.93 million reachable unique replies per personality agent**
+(2,927,644 by `combinatorialSpace()` in `src/lines.js`, proven by
+test; each archetype styles that space differently), plus an
+accuracy layer that reads intent, sentiment, negation ("i dont
+like X" ≠ "i like X"), question type, topic, slang abbreviations
+(wyd/hbu/ngl/omw…), and niche/trend vocabulary before answering.
+Even if AI keys happen to be set, **zero AI calls happen** unless
+you explicitly opt in with `AI_MODE=free` and configure a
+free-tier provider (see below). Voice ears (STT) follow the same
+rule; TTS is free Google by default.
 
-## The six-phase chat overhaul (v2.0.0)
+Voice rule, hard: dry, short, lowercase-ish, a little mean, funny
+because understated and specific. No brand-account energy, no
+motivational poster lines, no forced meme-speak, no emoji spam.
+`test/corny.test.js` audits every line bank against that rule.
 
-1. **Human conversation engine** — per-channel rolling context (last
-   30 messages, decaying topic tracking), per-user thread continuity,
-   sentiment reads (venting gets support, never roasts; hype gets
-   matched), human delivery: sometimes two short messages, typing
-   delays, fitting reactions.
-2. **Social awareness** — shallow people memory (name, likes/dislikes
-   they mention, topics, inside jokes; never sensitive info),
-   welcome-backs and new-person greetings (rate-limited), channel
-   vibe tracking. Anyone can say `jarvis forget me` to wipe theirs.
-3. **Bot society** — per-bot moods that drift, persistent opinions
-   they stay consistent on, seeded rivalries/alliances, and games
-   anyone can start: `jarvis would you rather`, `jarvis debate
-   <topic>`, `jarvis roast battle`, `jarvis story`, `jarvis rate
-   <thing>`, `jarvis poll <a> or <b>`.
-4. **Proactive interaction** — dead-chat revival (quiet ~25 min after
-   an active day, capped per day), reactions to links/images/caps/
-   long messages, delayed answers to questions asked to the room
-   (only if no human answers first), occasional VC-awareness lines.
-5. **Advanced language** — deeper intents (advice, venting, bragging,
-   fact questions, stories, apologies, flirt deflection), topic and
-   reference resolution, callbacks to things people are known for.
-   The optional free-AI prompt gets context, people snippets, mood,
-   opinions, and vibe — and still falls back to slang on failure.
-6. **Controls & safety** — `!vibe chill|normal|chaotic` per channel,
-   adaptive anti-spam (fast human chat = bots back off; wake-word
-   spam = growing cooldown; hard per-channel bot message budget),
-   expanded `!doctor`.
+## What's new in v3.0.0
 
-### Optional free AI (`AI_MODE=free`) — a stack, not one provider
+Twelve phases on top of the v2 chat overhaul, each with its own
+kill switch (`!systems`, panel **Systems** page):
+
+1. **Realism** — per-personality typing speed/splits, occasional
+   self-corrected typos, read delays, react-then-reply, rare
+   self-edits, a social battery that drains and recharges, and
+   night-owl/early-bird activity rhythms.
+2. **Deep conversation** — a bounded topic/lore graph per channel
+   and person: who holds which take, running jokes, notable
+   events, days-later callbacks, follow-up question chains, story
+   continuity.
+3. **Personality & emotion** — 10 archetypes with numeric traits
+   (slang/profanity/mean/energy/emoji/opinion), typing styles,
+   humor styles, banter roles, catchphrases; decaying moods with
+   causes; drift from experience, clamped so a bot stays itself.
+4. **Social graph** — bot-to-bot relationships (affinity/rivalry
+   from actual interactions), per-bot familiarity with people
+   (stranger/regular/close), defend/roast-target choices that
+   follow the graph.
+5. **Activity engine** — reads the room (dead/quiet/active/
+   popping/vc-live) and, only when chat is actually quiet, drops
+   one intervention: a question, debate, poll, story, roast,
+   trend topic, hot take, VC invite, would-you-rather, trivia,
+   or welcome-back. Global + per-kind cooldowns, and it learns
+   which kinds wake *this* server up. Humans talking = bots
+   mostly shut up.
+6. **Events** — scheduled, toggleable, min-humans-gated: daily
+   question, trivia night, roast tournament, debate league,
+   would-you-rather marathon, bot-of-the-week vote, chaos hour.
+   Dry announcements and recaps, never a hype routine.
+7. **Progression** — XP, levels, titles, **clout** (the only
+   points currency), daily streaks with milestone bonuses,
+   achievements/badges, profile cards, leaderboards. Anti-farm
+   daily caps per source; one toggle turns it all into a no-op.
+8. **Conversation joining & debate participation** — bots read an
+   ongoing human thread and join only when it helps: referencing
+   the actual topic or a real person's point, holding a consistent
+   side, rebutting specific points, conceding small ones, dropping
+   it when it gets personal or the humans leave. Bots back off
+   when they'd be more than ~40% of recent messages.
+9. **Voice life** — VC greetings/farewells/silence-breakers,
+   soundboard bits for TTS, group join-to-create with a leader
+   (below), presence/sleep that matches what a bot is doing.
+10. **Content & trends** — meme-of-the-day formats, per-niche hot
+    takes, discussion prompts (trend/niche/season aware),
+    seasonal lines, owner-added trends the bots weave in.
+11. **Retention & onboarding, in-server only** — new-member stages
+    (day 1 / day 3 / week 1), welcome-backs, member/message
+    milestones, quiet-member re-engagement lines in channel.
+    Bots reply to DMs; they never start one.
+12. **Control, safety & analytics** — channel allowlist, group
+    leaders, per-system kill switches, presets, `!engine` /
+    `!activity` / `!systems` readouts, and the anti-corny audit
+    over every bank.
+
+Plus the **advanced layer** underneath: personality drift,
+relationships, familiarity, server slang learning (candidates
+only — the owner approves before a phrase is adopted), moods,
+deterministic daily bot goals, and compressed per-channel memory.
+Everything is bounded and pruned so `state.json` can't grow
+without limit.
+
+## The built-in brain (honest version)
+
+It is **not an LLM** and doesn't pretend to be. It's a local
+engine — deterministic, testable, zero network calls — that
+perceives, decides, generates candidates, ranks them, and
+delivers like a person:
+
+1. **Perception** — intent, sentiment, negation, question type,
+   topic and reference resolution, slang/abbreviation expansion,
+   niche vocabulary, who is being addressed, venting vs bragging
+   vs advice vs a fact question it shouldn't bluff on.
+2. **Dialogue state** — per-channel rolling context with decaying
+   topics, per-user threads, open loops (unanswered questions,
+   live debates, story beats, follow-ups due), channel vibe,
+   who spoke last, message budget and cooldowns.
+3. **Candidate generation** — several possible replies, not one:
+   line-bank cores for the read intent, topic/niche takes,
+   callbacks from channel/people memory, debate/entry lines,
+   personality-styled variants. The bank is combinatorial
+   (opener × core × tail × styling), which is where the ~2.93M
+   reachable replies per personality agent come from.
+4. **Ranking** — candidates are scored on intent/sentiment fit
+   (venting gets support, never a roast), topic relevance,
+   personality fit, novelty (no-repeat windows), relationship/
+   familiarity tone, and hard filters: anti-corny blocklist,
+   safety lines, budget. Best candidate wins; ties break seeded,
+   so behavior is reproducible in tests.
+5. **Delivery** — typing delay scaled by personality and
+   `!speed`, sometimes two short messages, an occasional fitting
+   reaction first, split/typo/self-edit realism. Pacing only —
+   budget and cooldowns always apply.
+
+**Retrieval** over memory is TF-IDF-ish keyword weighting over
+bounded stores (channel topics/takes/jokes/events, people
+snippets, lore) — no embeddings, no vector DB, nothing leaves
+the box. It exists so a bot can say "u still on that ranked
+take?" three days later, not to build a dossier: sensitive info
+is refused at the door (see Privacy).
+
+**Learning loop** is small, bounded, and local: intervention
+outcomes (did humans reply?), relationship/familiarity updates,
+personality drift (each trait clamped to ±0.25, decaying with a
+~14-day half-life), mood causes, and slang candidates that sit
+unadopted until the owner approves them with `!slang`. No
+training on chat logs, no external calls in the default mode,
+and `jarvis forget me` wipes a person's slice of all of it.
+
+**Open loops & retention:** unanswered room questions get one
+delayed answer if no human beats the bots to it; follow-ups,
+debate threads, and story beats persist across messages;
+onboarding stages and welcome-backs happen in server channels
+only. If `AI_MODE=free` is on, the free stack is tried inside
+this same frame (context, mood, opinions, vibe in the prompt)
+and any failure falls back to the local engine seamlessly.
+
+## Channel allowlist
+
+Per guild, bots act either everywhere (default) or only where
+you list them — separately for text and voice:
+
+- `!channels` — show mode + lists for this server
+- `!channels mode allowlist` / `!channels mode all` — switch mode
+- `!channels allow #general` · `!channels allow #vc voice` —
+  add a text (default) or voice channel
+- `!channels deny #general` — remove one
+- `!channels clear` — empty both lists
+
+Semantics: mode `all` ignores the lists. Mode `allowlist` means
+chat, banter, interventions, events, welcomes, and voice joins
+only happen in listed channels of that kind — an empty list for
+a kind means nowhere for that kind, so list channels before
+flipping the mode. DMs are never restricted (bots still only
+reply, never initiate). A group's own channel restriction
+(`!group set <name> channels text:<#id> voice:<#id>`) intersects
+with the guild allowlist — both must allow the channel. Owner
+commands still work anywhere, so you can always fix the list.
+The panel **Channels** page edits the same thing with pickers.
+
+## Personalities
+
+Every bot is seeded from its label/id into one of 10 archetypes
+— stable across restarts, different bot = different archetype
+plus jittered traits, zero setup for an existing army:
+
+| Archetype | Read |
+| --- | --- |
+| `chill` | low-key, unbothered, hard to rile up |
+| `hyper` | loud, fast, reacts to everything at full volume |
+| `dry` | deadpan one-liners, allergic to enthusiasm |
+| `mean-girl` | sweet tone, knife underneath, clocks everything |
+| `gym-bro` | everything is a workout metaphor, protein first |
+| `anime-nerd` | long takes, arc rankings, power-scaling brain |
+| `quiet-observer` | barely talks, lands one line, disappears |
+| `instigator` | starts the argument, then watches it burn |
+| `wholesome-real` | actually checks on people, no poster quotes |
+| `degenerate-gamer` | ranked at 3am, swears at the lobby, never logs off |
+
+Traits are 0–1 tendencies (slang, profanity, mean, energy,
+emoji, opinion) plus typing style, message length, humor style,
+banter role (instigator/reactor/hype/deadpan), address word,
+favorite niches, catchphrases, and pet topics. Experience drifts
+traits within ±0.25; owner overrides always win over drift.
+
+Same prompt, three bots — "jarvis rate my setup a 7":
+
+- **dry:** `i respect it from a distance`
+- **hyper:** `chat ranked again, clockwork`
+- **wholesome-real:** `Solid seven, could be eight you know.
+  Actually whats your side of it?`
+
+Controls (owner-only): `!personality` lists the army,
+`!personality <bot>` shows one profile,
+`!personality <bot> <archetype>` reassigns it,
+`!personality <bot> <trait> <0-100>` sets a trait
+(e.g. `!personality friday mean 80`), `!personality <bot> reroll`
+re-seeds it, `!personality <bot> reset` clears overrides/drift.
+The panel **Personality** page does the same with selects.
+
+## Advanced systems
+
+- `!relationships [bot]` — the bot-to-bot graph: allies, rivals,
+  affinity/rivalry scores, who defends whom in pack/debate.
+- `!slang` — slang-learning queue: candidates the server actually
+  uses, with speaker counts. `!slang approve <phrase>` adopts
+  one (bots start weaving it in, sparsely), `!slang reject
+  <phrase>` drops it for good, `!slang list` shows approved.
+  Known slang, bot names, links, pings, and anything sensitive
+  never become candidates.
+- Moods, familiarity, daily goals, and channel memory run
+  underneath chat/banter/voice; `!systems` shows what's on and
+  `!engine` shows the counters. Each system toggles on its own:
+  `!systems advanced off`, `!systems slangLearning off`, etc.
+  (activity, events, converse, advanced, realism, content,
+  retention, voiceLife, slangLearning, progression).
+
+## Activity, events, progression, retention
+
+- `!activity` — room state, intervention totals/reply rate,
+  best/worst kinds, cooldowns. `!activity on|off` toggles the
+  engine; per-kind toggles live in the panel **Activity** page.
+- `!events` — schedule, active event, last runs.
+  `!events on|off`, `!events <type> on|off` per event type.
+  Events need their minimum humans present and respect the
+  allowlist, active hours, and message budget.
+- `!profile [@user]` / `jarvis profile` — level, XP progress,
+  clout, streak (best too), badges, stats, familiarity.
+  `!leaderboard [clout|xp|streak]` ranks the server.
+  `!checkin` claims the daily check-in (also automatic on first
+  activity of the day). Announcements stay dry: "level 5.",
+  "7 day streak. +50 clout."
+- Retention/onboarding lines land in server channels only, are
+  rate-limited, and stop the moment someone engages or the
+  system is toggled off (`!systems retention off`).
+
+## Optional free AI (`AI_MODE=free`) — a stack, not one provider
 
 Only if you want it. Free tiers got cut hard (checked Dec 2026), so
 one provider runs dry fast. `AI_MODE=free` runs a **stack**: paste
 any of these keys and the bots rotate across every configured free
 model under per-model daily budgets (persisted in
 `DATA_DIR/ai-budget.json`, reset daily UTC), skip exhausted models,
-try the next on 429, and fall back to the local slang brain
+try the next on 429, and fall back to the local engine
 seamlessly when everything is spent. `!doctor` shows today's usage.
 
 **Recommended stack:** Groq (chat rotation + Whisper ears, one key)
@@ -86,11 +283,11 @@ No paid anything, no card, never required. `AI_MODE=off` (default)
 are paid/optional and only used if you deliberately set them;
 default TTS is free.
 
-### Trends, niches & pack mode
+## Trends, niches & pack mode
 
-- **Trends/niches** (`src/trends.js`): built-in current slang (aura,
-  cooked, glazing, rizz, locked in, crash out…; brainrot terms only
-  as jokes about brainrot) plus 12 niche packs — gaming, anime,
+- **Trends/niches** (`src/trends.js`): built-in current slang (cooked,
+  glazing, crash out, tweaking…; brainrot terms only as jokes
+  about brainrot, never said sincerely) plus 12 niche packs — gaming, anime,
   music/rap, sports, gym, cars, fashion/sneakers, tech, streaming,
   money, school, food — each with recognition keywords, takes,
   questions, banter and debate angles. Each bot has 1–2 favorite
@@ -103,8 +300,9 @@ default TTS is free.
   closer verdict ("all love tho"). Owner: `!pack @user [rounds]`.
   Anyone: `jarvis pack me` / `jarvis roast me` (self only, ever).
   The target can fight back — good comebacks get acknowledged in
-  words, excuses get clapped back meaner. No aura meter/score
-  announcements. Roasts are genuinely mean (profanity included);
+  words, excuses get clapped back meaner. No score announcements
+  — surviving the pack pays clout quietly through progression.
+  Roasts are genuinely mean (profanity included);
   `!vibe` scales meanness everywhere (chill light teasing, normal
   mean, chaotic brutal) and pack always escalates to brutal by
   the final rounds. Hard lines: no slurs, no protected traits,
@@ -114,13 +312,13 @@ default TTS is free.
   instantly; genuinely upset signals drop the bit and check in.
   `!stopconvo`/`!quiet` kill it too.
 
-### Alive presence, welcome squad & repeat mode (v2.3.0–v2.4.0)
+## Alive presence, welcome squad & repeat mode
 
 - **Statuses** (`src/presence.js` + `src/alive.js`): every bot rotates
   a presence every 10–25 minutes, staggered so they never change in
   lockstep. Lines are tied to mood, favorite niches, time of day, and
   what the bot is doing (in VC, in a game, pack mode, bantering) —
-  "in ranked hell", "aura farming", "do not disturb (disturb me)".
+  "ranked (suffering)", "focused, allegedly", "do not disturb (disturb me)".
   `!presence` lists them, `!presence <bot> <text...>` pins one,
   `!presence <bot> auto` unpins, `!presence shuffle` re-rolls all,
   `!presence off` = plain online. Default **on**.
@@ -169,14 +367,15 @@ default TTS is free.
   don't repeat.
 
 
-## Config panel, presets & groups (v2.7.0)
+## Config panel, presets, groups & kill switches
 
 Everything is manageable from one bleed-style panel — no command
 memorization. `/config` (private/ephemeral) or `!config` opens it;
-categories: **Chat, Voice, Presence, Welcome, Pack & Games,
-Automation, Groups, Presets, Pool**. Toggles and selects apply
-immediately and persist. Owner-only clicks; panels expire after
-10 minutes. All the old commands keep working.
+categories: **Chat, Channels, Voice, Presence, Welcome, Pack &
+Games, Personality, Activity, Progression, Systems, Automation,
+Groups, Presets, Pool**. Toggles and selects apply immediately
+and persist. Owner-only clicks; panels expire after 10 minutes.
+All the old commands keep working.
 
 **Presets** are one-tap setting bundles: `chill`, `normal`,
 `chaotic`, `dead-chat`, `vc-party`, `ghost` (quiet but awake),
@@ -189,20 +388,50 @@ itself). Apply per channel, guild-wide, or to a group:
 - `!preset save <name>` snapshots current settings; `!preset load <name>`,
   `!preset list`, `!preset delete <name>` manage yours
 
-**Groups (squads)** are named bot sets with their own settings and
-automation. Membership is by bot id, so renames never break a
-group; a bot can be in several groups.
+**Kill switches:** every v3 system toggles independently —
+`!systems` lists them, `!systems <name> on|off` flips one
+(activity, events, converse, advanced, realism, content,
+retention, voiceLife, slangLearning, progression), panel
+**Systems** page mirrors it. Turning a system off stops its
+behavior and its learning; stored state is kept, not wiped, so
+turning it back on resumes where it left off. `!quiet` remains
+the panic switch for everything at once.
+
+**Groups (squads)** are named bot sets with their own settings,
+automation, channel restriction, and a **leader**. Membership is
+by bot id, so renames never break a group; a bot can be in
+several groups. Every non-empty group has a leader — the first
+member by default, auto-promoted to the next member if the
+leader leaves the group.
 
 - `!group create <name> <bot1> <bot2>...` · `!group add/remove <name> <bot>`
   · `!group delete <name>` · `!group list` · `!group <name>`
+- `!group leader <name> <bot>` — make a member the leader (they
+  must already be in the group; leadership never silently adds
+  anyone). The leader speaks/joins first in group actions; if
+  the leader is asleep, offline, or already in voice, the first
+  available member is acting leader and still goes first.
 - `!group set <name> vibe|speed|niche|sleepExempt|home|vc|minHumans <value>`
+- `!group set <name> channels text:<#id>,<#id> voice:<#id>` —
+  restrict this squad to those channels (intersects with the
+  guild allowlist); `channels none` clears it
 - Automation toggles: `autoBanter` (banters in its home channel),
   `autoJoinVc` (pulls into its VC when enough humans are there,
   leaves when empty), `welcomeDuty` / `repeatDuty` (only this
   squad greets/echoes)
-- Actions: `!group summon <name>` (group joins your VC),
-  `!group convo <name> [topic]`, `!group pack <name> @user`,
-  `!group say <name> [words]`
+- Actions: `!group summon <name>` (group joins your VC,
+  leader first), `!group convo <name> [topic]`,
+  `!group pack <name> @user`, `!group say <name> [words]`
+
+**Join-to-create with a group:** `!jtc #lobby [min] [max]` sets
+the lobby as before; `!jtc group <name>` designates a squad for
+it (`!jtc group none` clears). When a human joins the lobby, a
+temp VC is created, they're moved there, and the squad trickles
+in staggered like real people — leader first with the shortest
+delay, then the rest in member order (acting leader if the
+leader can't come). Temp deletes when no humans remain. Needs
+Manage Channels + Move Members on the mother, else the group
+just joins the lobby. The voice allowlist still applies.
 
 **Automation** (panel category): auto mode master switch, active
 hours (proactive stuff only — people can always talk to bots),
@@ -219,8 +448,18 @@ acting) > guild defaults > global/built-in default**.
 | `src/index.js` | Mother bot: `/token` slash commands, message/voice routing, shutdown |
 | `src/army.js` | Spawning/killing pool bots, attaching ears |
 | `src/store.js` | Token pool on disk, AES-256-GCM encrypted when `TOKENS_KEY` is set |
-| `src/brain.js` | Chat brain: optional LLM (any OpenAI-compatible API) with slang fallback, per-bot/per-channel memory |
-| `src/lines.js` | Local slang brain: 1000+ lines per bot, contextual replies, banter exchanges — pure, unit tested |
+| `src/brain.js` | Chat brain: optional free-tier LLM stack with local-engine fallback, per-bot/per-channel memory |
+| `src/lines.js` | Line bank + accuracy layer: 60 categories, ~2.93M reachable replies per personality agent, contextual replies, banter — pure, tested |
+| `src/personality.js` | 10 archetypes, traits, typing/humor styles, drift merge, line styling — pure, tested |
+| `src/advanced.js` | Drift, relationships, familiarity, slang learning, moods, daily goals, channel memory — pure, tested |
+| `src/activity.js` | Activity engine + scheduled events: room state, interventions, effectiveness learning, trivia — pure, tested |
+| `src/progression.js` | XP/levels/titles/clout/streaks/achievements, profiles, onboarding, milestones — pure, tested |
+| `src/converse.js` | Conversation joining + debate participation: thread reads, entry lines, rebut/concede/drop — pure, tested |
+| `src/content.js` | Meme-of-the-day, hot takes, discussion prompts, seasonal/VC/soundboard lines — pure, tested |
+| `src/realism.js` | Typing/typo/read-delay plans, social battery, activity rhythm — pure, tested |
+| `src/lore.js` | Bounded topic/lore graph: takes, jokes, events, callbacks, story continuity — pure, tested |
+| `src/channels.js` | Channel allowlist logic (guild + group intersection) — pure, tested |
+| `src/v3.js` | v3 glue: shared state shape, system kill switches, channel gate, forget-me across stores, analytics |
 | `src/intents.js` | Intent sets + disallowed-intents detection for the limited-mode fallback |
 | `src/chat.js` | Text interaction, sessions, convos, games, proactive layer, delivery |
 | `src/human.js` | Sentiment, rolling context/topics, threads, delivery plans, vibe, budget — pure, tested |
@@ -236,7 +475,7 @@ acting) > guild defaults > global/built-in default**.
 | `src/freestack.js` | Free-tier AI stack: rotation, daily budgets, 429 fallback — pure, tested |
 | `src/interact.js` | Pure interaction decisions: wake parsing, responder election — unit tested |
 | `src/voice.js` | Voice join, TTS queue, listening + speech-to-text |
-| `src/config.js` | Config system: settings, presets, groups, automation — pure, tested |
+| `src/config.js` | Config system: settings, presets, groups + leaders, automation — pure, tested |
 | `src/panel.js` | Bleed-style config panel view models + action handling — pure, tested |
 | `src/commands.js` | Owner prefix commands (`!help` in Discord) + panel runtime |
 | `src/autopilot.js` | Autojoin (bots wander into voice) and autochat banter |
@@ -244,7 +483,9 @@ acting) > guild defaults > global/built-in default**.
 | `src/core.js` | Config, logging with token redaction, `/health` endpoint |
 | `src/util.js` | Pure helpers (parsing, traits, pruning) — unit tested |
 
-State lives in `DATA_DIR` (`tokens.json`, `state.json`). If a store file is
+State lives in `DATA_DIR` (`tokens.json`, `state.json`; v3 slices —
+allowlist, personalities/drift, relationships, progression, lore,
+activity — live in `state.json` and are pruned/bounded). If a store file is
 ever unreadable (corrupt, or `TOKENS_KEY` changed), it is renamed to
 `*.corrupt-<timestamp>` and the bot starts empty — the old file is never
 silently overwritten, so tokens stay recoverable.
@@ -253,7 +494,10 @@ silently overwritten, so tokens stay recoverable.
 
 You need: a mother bot token, one token per army bot (each is its own
 Discord application), and your Discord user ID. An LLM endpoint is
-optional — without one the army talks on the local slang brain.
+optional — without one the army talks on the local engine.
+**v3.0.0 needs no new environment variables** — allowlist,
+personalities, systems, and progression are runtime state,
+managed by commands/panel and persisted in `DATA_DIR`.
 Enable the **Message Content** and **Server Members** privileged
 intents in the Developer Portal (Bot tab → Privileged Gateway
 Intents) for the mother and every army bot, and invite the army bots
@@ -261,10 +505,30 @@ to your server. Server Members powers the welcome squad's join
 events. Intent fallback is tiered: an army bot missing Server
 Members comes online without it (chat intact; mother still sees
 joins), and one also missing Message Content comes online
-**limited** — it still answers @mentions and DMs (those carry
-content) but can't read normal chat until you enable the intent and
-restart. `!doctor` and `/token list` mark limited bots and warn
-when welcome can't fire (no channel / missing intent).
+**limited** — it can't read normal chat itself, but that no longer
+silences it: the **mother drives all guild chat detection**
+(`jarvis hi`, name-calls like `hey zo`, @mentions, replies, ambient)
+and dispatches the reply through the chosen army bot's own client,
+so limited bots answer by name exactly like full ones. DMs stay
+army-driven. Enable the intent + restart anyway for direct reads
+and member events. `!doctor` and `/token list` mark limited bots,
+show each bot's wake names + last name-call decision, and warn when
+welcome can't fire. If a message gets no reply, say it again then
+run `!whynot` — it explains the last decision (interact off,
+allowlist, asleep, cooldown, budget, parse miss, limited).
+
+**Smoke-test limitations, honestly:** the test suite is pure
+logic — no live Discord test runs from the build environment,
+so gateway behavior (intents, nickname/avatar rate limits,
+voice joins, panel clicks) is only verified once the bots are
+actually online in your server. After a Railway redeploy,
+smoke-test in this order: `!doctor` (limited bots, intents,
+brain mode, wake names), say `jarvis hi`, `hey <bot name>`, and
+@mention a bot in an allowed channel, DM a bot, `!channels` + flip
+allowlist on/off, `!personality`, `!voice <bot> test` from a VC,
+`!systems`, `!profile`, join the JTC lobby (leader first), then
+watch one intervention/event window. If bots are silent, run
+`!whynot` right after the ignored message — it names the gate.
 
 ```bash
 cp .env.example .env   # fill it in
@@ -278,7 +542,7 @@ npm start
 | --- | --- | --- |
 | `MOTHER_TOKEN` | yes | Token of the bot that takes your commands |
 | `OWNER_ID` | yes | Your Discord user ID — the only user who can run commands |
-| `AI_MODE` | no | `off` (default) = **no AI calls at all**, local slang brain only. `free` = opt in to a free-tier provider below |
+| `AI_MODE` | no | `off` (default) = **no AI calls at all**, local engine only. `free` = opt in to a free-tier provider below |
 | `GROQ_API_KEY` / `GEMINI_API_KEY` / `OPENROUTER_API_KEY` | no | Free-tier stack keys; paste and go (only with `AI_MODE=free`). See stack table above |
 | `LLM_BASE_URL` / `LLM_API_KEY` / `LLM_MODEL` | no | Custom OpenAI-compatible free tier; only ever used when `AI_MODE=free`. Broken/down = slang fallback |
 | `GROQ_MODELS` / `GEMINI_MODELS` / `OPENROUTER_MODELS`, `*_DAILY_BUDGET` | no | Override free model lists / per-model daily budgets |
@@ -317,7 +581,8 @@ the pool).
 ## Talking to the army
 
 Anyone in the server can talk to the bots — no commands, no setup.
-Interaction is **on by default** in every channel. One bot answers
+Interaction is **on by default** in every channel (unless the
+channel allowlist says otherwise — see above). One bot answers
 each message (several only if you name several — see below); the
 whole army never piles on.
 
@@ -328,7 +593,8 @@ whole army never piles on.
 | Name several bots | `friday and edith thoughts?` | Each named bot answers briefly, first-named first, max 3, budget permitting |
 | @mention | `@jarvis2 you seeing this` | That bot (one of them, if you mention several) |
 | Reply to a bot's message | (Discord reply) `say more` | That same bot, keeping the thread |
-| DM a bot | `hello` | The bot you DM'd |
+| DM a bot | `hello` | The bot you DM'd — replies only; bots never start a DM |
+| Ask for your card | `jarvis profile` | Your level/clout/streak/badges, in channel |
 | Pinned session | owner runs `!chat @you` | That bot answers you here for 12 turns; say `stop` or `bye` to end it early |
 
 Names that are common words (a bot called `chat`, `love`, `friday`)
@@ -369,12 +635,20 @@ work), `!ai off` stops ambient, `!vibe chill` calms a channel down,
 `!quiet` stops everything.
 
 **Privacy:** people memory is shallow and casual — display name, when
-you were around, likes/dislikes/topics you mention in chat, phrases
-chat laughed at. Passwords, addresses, contact info, health stuff and
-similar are refused at the door and never stored. Say
-`jarvis forget me` (or `!forgetme`) any time to wipe your record —
-that's the one non-owner command, and it works even with interaction
-off.
+you were around, likes/dislikes/topics/takes you mention in chat,
+phrases chat laughed at, familiarity level, and progression stats
+(XP/clout/streak/badges). Channel memory keeps compressed topics,
+jokes, and events, bounded and pruned. Passwords, addresses,
+contact info, health stuff and similar are refused at the door
+and never stored; slang learning never adopts them either. Say
+`jarvis forget me` (or `!forgetme`) any time to wipe your record
+across **every** store — people memory, familiarity, progression,
+onboarding, lore takes, debate/follow-up state, and your slang
+speaker credit — in this server, or everywhere when said in DM.
+That's the one non-owner command, and it works even with
+interaction off. Nothing is sent anywhere in the default mode;
+with `AI_MODE=free`, only the current conversation context goes
+to the free provider you configured.
 
 ### Bots aren't replying?
 
@@ -386,11 +660,14 @@ off.
 2. **Channel permissions** — army bots need View Channel, Send
    Messages, and Read Message History in the channel (check channel
    overrides, not just role permissions).
-3. **Modes** — run `!doctor`: it shows brain mode (LLM vs local
-   slang), limited bots, and per-channel modes. Interaction must be
-   on for the channel (`!interact on`, or `!interact all on` after a
-   `!quiet`). Ambient replies additionally need `!ai` on. A broken
-   LLM no longer silences anyone — slang covers automatically.
+3. **Modes** — run `!doctor`: it shows brain mode (free stack vs
+   local engine), limited bots, and per-channel modes. Interaction
+   must be on for the channel (`!interact on`, or `!interact all
+   on` after a `!quiet`), the channel must pass the allowlist
+   (`!channels`), and the relevant system must be on
+   (`!systems`). Ambient replies additionally need `!ai` on. A
+   broken free provider no longer silences anyone — the local
+   engine covers automatically.
 4. **Are they online?** `!status` / `/token list`. A label wake only
    works if that bot is online; generic `jarvis ...` needs any bot up.
 5. **Cooldown** — direct address is rate-limited per user for a few
@@ -399,8 +676,10 @@ off.
 
 ## Commands
 
-Everything is owner-only. `/token` replies are always ephemeral (private),
-since adding bots means pasting raw tokens.
+Owner-only, except chatting, `jarvis profile`, `jarvis forget me`,
+and viewing your own `!profile` / `!leaderboard` / `!checkin`.
+`/token` replies are always ephemeral (private), since adding
+bots means pasting raw tokens.
 
 ### Slash — `/token`
 
@@ -418,7 +697,7 @@ since adding bots means pasting raw tokens.
 | `/token autojoin [channel] [min] [max]` | Bots wander into a voice channel on their own; omit channel to turn off |
 | `/token mode interact/reply/react/autochat/off` | Per-channel behaviour; each mode toggles independently, `off` clears all + interaction |
 | `/token mode vibe chill/normal/chaotic` | Channel energy level |
-| `/config [page]` | Config panel (ephemeral): chat/voice/presence/welcome/automation/groups/presets/pool |
+| `/config [page]` | Config panel (ephemeral): chat/channels/voice/presence/welcome/pack & games/personality/activity/progression/systems/automation/groups/presets/pool |
 
 ### Prefix — `!` by default
 
@@ -430,10 +709,27 @@ since adding bots means pasting raw tokens.
 | `!preset save/load/list/delete <name>` | Manage custom presets |
 | `!group create/add/remove/delete/list/<name>` | Squads: named bot groups (membership by id, rename-safe) |
 | `!group set <name> <key> <value>` | Group vibe/speed/niche/sleepExempt/home/vc/minHumans + autoBanter/autoJoinVc/welcomeDuty/repeatDuty |
-| `!group summon/convo/pack/say <name> ...` | Group actions: join your VC, banter, roast, speak |
+| `!group summon/convo/pack/say <name> ...` | Group actions: join your VC (leader first), banter, roast, speak |
+| `!group leader <name> <bot>` | Make a group member its leader (first to speak/join; acting leader covers absence) |
+| `!channels [mode all\|allowlist]` | Channel allowlist for this server: show mode + text/voice lists, or switch mode |
+| `!channels allow/deny <#channel> [voice]` | Add/remove a channel (text by default); `!channels clear` empties both lists |
+| `!personality [bot]` | List archetypes, or one bot's full profile (traits, typing, humor, role, drift) |
+| `!personality <bot> <archetype\|trait 0-100\|reroll\|reset>` | Reassign archetype, set a trait, re-seed, or clear overrides/drift |
+| `!relationships [bot]` | Bot-to-bot graph: allies, rivals, affinity/rivalry |
+| `!slang [list\|approve <phrase>\|reject <phrase>]` | Slang-learning queue: review candidates, adopt or drop phrases |
+| `!activity [on\|off]` | Activity engine: room state, intervention reply rate, best/worst kinds, cooldowns |
+| `!events [on\|off\|<type> on\|off]` | Scheduled events: schedule, active event, per-type toggles |
+| `!systems [<name> on\|off]` | v3 kill switches: activity/events/converse/advanced/realism/content/retention/voiceLife/slangLearning/progression |
+| `!engine` | Local-engine readout: brain mode, memory/learning counters, system states |
+| `!profile [@user]` | Profile card: level, XP, clout, streak, badges, stats (`jarvis profile` = yours) |
+| `!leaderboard [clout\|xp\|streak]` | Server rankings |
+| `!checkin` | Claim today's check-in (streak + clout) |
+| `!trend add <text>` / `!trend list` / `!trend remove <n>` | Owner trends the bots weave into banter/replies |
+| `!pack @user [rounds]` | Pack-mode roast of a volunteer (anyone: `jarvis pack me`, self only; stop/uncle ends it) |
+| `!forgetme` | Wipe your record across every store (also `jarvis forget me`; works for anyone) |
 | `!jvc` | Bring the whole army into your voice channel |
 | `!jvc <n>` | Bring a group of n bots into your voice channel (staggered) |
-| `!jtc <#voice> [min] [max]` | Join-to-create lobby: joining it spawns a temp vc, moves you there, and a group of min–max awake bots (default 3–5) trickles in; temp deletes when empty. Needs Manage Channels + Move Members on mother, else the group just joins the lobby. `!jtc off`, `!jtc` shows config |
+| `!jtc <#voice> [min] [max]` | Join-to-create lobby: joining it spawns a temp vc, moves you there, and a group of min–max awake bots (default 3–5) trickles in; temp deletes when empty. Needs Manage Channels + Move Members on mother, else the group just joins the lobby. `!jtc group <name>` designates a squad (leader joins first), `!jtc group none` clears it, `!jtc off` disables, `!jtc` shows config |
 | `!summon <label>` | One bot to your channel |
 | `!leave` | Everyone out of voice |
 | `!vcfollow [off]` | Army follows you between voice channels (survives restarts) |
@@ -448,10 +744,17 @@ since adding bots means pasting raw tokens.
 | `!ai [off]` / `!reactmode [off]` / `!autochat [on\|off\|auto]` | Ambient reply / reaction / bot-banter modes (banter default: auto) |
 | `!rate <0.02-1>` | Reaction-mode probability |
 | `!status` | Quick counts |
-| `!doctor` | Full diagnostic: bots, voice, ears, sessions, modes, model, TTS, encryption, uptime |
-| `!names` | List bots: label, display name, online/offline |
+| `!doctor` | Full diagnostic: bots, voice, ears, sessions, modes, allowlist, systems, brain mode, TTS, encryption, uptime |
+| `!names` | List bots: label, display name, Discord username, global display name, server nickname, and every wake name that triggers them |
+| `!whynot [debug]` | Why the last chat message did/didn't get a reply: parse, target bot, interact/allowlist/sleep/cooldown/budget/limited gates |
 | `!rename <old-label\|@bot> <new name...>` | Rename a bot for real: sets its **server nickname** in every server it's in (multi-word, up to 32 chars). Internal label becomes a unique slug of the name; old label still works for commands/wake. `!rename <old> reset` clears the nickname back to default |
-| `!pitch <label> <0.7-1.4>` | Set a bot's voice pitch |
+| `!pitch <label> <0.7-1.4>` | Set a bot's voice pitch (alias into its voice profile) |
+| `!voice list` / `!voice <bot>` | Individual TTS voices: every bot has its own seeded voice (pitch, rate, accent/language, variant, energy, pauses) from its id + personality, persisted across renames |
+| `!voice <bot> preset deep\|normal\|high\|robot-ish\|chill\|hyper\|dry\|warm` | Apply a voice preset, then tweak |
+| `!voice <bot> pitch\|rate\|lang\|variant\|energy\|pause <value>` | Tune one voice trait (`reset` clears it) |
+| `!voice <bot> test [words]` | Bot joins your VC and speaks a test line in its own voice |
+| `!speak [on\|off]` | Per channel: bots also speak short chat replies aloud when they're in a VC with humans (rate-limited, links/pings/long text never spoken, slang expanded: ngl → not gonna lie) |
+| `!pack @user [rounds] vc` | Pack roast out loud in the target's VC, leader first, one voice at a time |
 | `!reset` | Wipe conversation memory and sessions |
 | `!vibe chill\|normal\|chaotic` | Channel energy + roast meanness: light / mean / brutal (budget still caps) |
 | `!speed slow\|normal\|fast\|instant\|<0.25-4>` | Chat speed in this channel: scales typing/split/banter/convo/game/pack/chime-in pacing. `!speed` shows current, `!speed global <...>` sets everywhere, `!speed reset` clears the channel override. Pacing only — the per-channel message budget and cooldowns still apply, even on instant |
@@ -461,7 +764,7 @@ since adding bots means pasting raw tokens.
 | `!wake <bot\|all>` | Wake a sleeping bot (until its next window) |
 | `!welcome [#channel\|on\|off\|test]` | Welcome squad per server: greet channel (default system channel), toggle, preview. Joins batched, raid-safe |
 | `!repeat [on\|off\|rate <0-1>]` | Repeat mode in this channel: bots echo people with a twist. Default on at 8%; pings/links/long/slur messages never echo |
-| `!quiet` | Panic switch: sessions, convos, games, followers, interaction, modes, autojoin all off, everyone leaves voice — bots stay online |
+| `!quiet` | Panic switch: sessions, convos, games, followers, interaction, modes, autojoin, interventions/events all off, everyone leaves voice — bots stay online |
 
 ### Renaming bots
 
@@ -497,13 +800,27 @@ npm test    # node:test unit tests (no Discord/LLM needed)
 npm run lint
 ```
 
-Tests cover the slang brain (1000 unique lines per bot, per-bot
-divergence, no-repeat window, reply classification, banter shape),
-the pure helpers, the interaction decision table (wake parsing,
-election, cooldowns, ambient odds), the store (encryption roundtrip,
-unique labels, corrupt-file backup), brain fallback (LLM 500/empty/
-timeout/network and no-LLM mode all answer in slang), intent
-fallback tiers, state migrations, presence/sleep (windows, timezone,
-night-watch guard, overrides, groggy rules, rotation, pfp
-validation/download), and welcome/repeat (batching, cooldowns,
-election, eligibility/filter/rate/unison).
+Tests cover the line bank and accuracy layer (combinatorial
+space, per-personality divergence, no-repeat window, reply
+classification, negation/abbreviation/niche reads, banter
+shape), personalities (archetype seeding, trait/drift clamps,
+styling), the advanced layer (drift decay, relationships,
+familiarity, slang approval flow, moods, goals, channel
+memory), activity/events (room-state reads, intervention
+cooldowns/effectiveness, event scheduling), progression
+(XP caps, streaks, achievements, profiles, onboarding,
+forget-me), converse (thread reads, entry/debate decisions,
+back-off rules), content/realism/lore, channel allowlist +
+group leader/JTC ordering, v3 state repair and kill switches,
+the interaction decision table (wake parsing, election,
+cooldowns, ambient odds), the store (encryption roundtrip,
+unique labels, corrupt-file backup), brain fallback (free-stack
+500/empty/timeout/network and AI-off mode all answer locally),
+intent fallback tiers, state migrations, presence/sleep
+(windows, timezone, night-watch guard, overrides, groggy rules,
+rotation, pfp validation/download), welcome/repeat (batching,
+cooldowns, election, eligibility/filter/rate/unison), and the
+anti-corny audit (`test/corny.test.js`) over every bank plus
+sampled generated intervention/event/profile lines. All pure
+logic with seeded rng/clocks — fast and deterministic, and no
+live Discord test (see smoke-test limitations under Setup).

@@ -13,6 +13,7 @@
 //   aliases     — previous labels, so old commands/wake still work.
 
 import { uniqueLabel } from './util.js';
+import { botIdentity } from './interact.js';
 
 export const MAX_NICKNAME = 32; // Discord's nickname limit
 
@@ -70,17 +71,39 @@ export function parseRenameArgs(rest = []) {
   return { ok: true, target, reset: false, nameRaw };
 }
 
-// Find a bot record by @mention id, label, old label (alias), or
-// display name — exact label wins over alias/display collisions.
-export function resolveBot(records, target) {
+// Find a bot record by @mention id, label, old label (alias), real
+// Discord username, global display name, guild nickname, display
+// name, or any explicit wake name — so "!rename xo ..." works when
+// xo is the bot's actual Discord name, not just its label. Exact
+// label wins over every other collision. Records may be pool entries
+// with a nested `rec`. With opts.guildId, nicknamesByGuild only
+// resolves for that guild; without one (command targeting), any
+// known nickname resolves.
+export function resolveBot(records, target, { guildId = null } = {}) {
   const list = [...records];
   const t = String(target ?? '').trim();
   const mention = t.match(MENTION_RE);
-  if (mention) return list.find((r) => r.discordId === mention[1]) ?? null;
-  const lower = t.toLowerCase();
-  return list.find((r) => r.label.toLowerCase() === lower)
-    ?? list.find((r) => (r.aliases ?? []).some((a) => String(a).toLowerCase() === lower))
-    ?? list.find((r) => r.displayName && r.displayName.toLowerCase() === lower)
+  const identities = list.map((r) => botIdentity(r, { guildId }));
+  if (mention) {
+    const i = identities.findIndex((id) => id.discordId === mention[1]);
+    return i >= 0 ? list[i] : null;
+  }
+  const lower = t.replace(/^@/, '').toLowerCase();
+  if (!lower) return null;
+  const by = (pick) => {
+    const i = identities.findIndex((id) => pick(id));
+    return i >= 0 ? list[i] : null;
+  };
+  const eq = (v) => v != null && String(v).toLowerCase() === lower;
+  return by((id) => eq(id.label))
+    ?? by((id) => id.aliases.some(eq))
+    ?? by((id) => eq(id.username))
+    ?? by((id) => eq(id.globalDisplayName))
+    ?? by((id) => eq(id.nickname)
+      || (guildId == null
+        && Object.values(id.nicknamesByGuild).some(eq)))
+    ?? by((id) => eq(id.displayName))
+    ?? by((id) => id.wakeNames.includes(lower))
     ?? null;
 }
 
@@ -196,13 +219,39 @@ export function summarizeNickResults(results, displayName) {
 
 const escapeMd = (s) => String(s).replace(/([\\`*_~|])/g, '\\$1');
 
-// !names listing: label, display name, online status.
-export function formatNames(records, liveIds = new Set()) {
+// !names listing: label, display name, online status, real Discord
+// username / global display name / guild nickname (when known), and
+// every wake name that triggers the bot — so "why didn't Xo answer"
+// is answerable at a glance. opts.guildId scopes the nickname and
+// wake list to that guild's nickname.
+export function formatNames(records, liveIds = new Set(), { guildId = null } = {}) {
   const list = [...records];
   if (!list.length) return 'no bots in the pool.';
+  const live = liveIds instanceof Set ? liveIds : new Set(liveIds ?? []);
   return list.map((r) => {
-    const display = r.displayName ? `"${escapeMd(r.displayName)}"` : '(default name)';
-    const alias = (r.aliases ?? []).length ? ` · aka ${r.aliases.join(', ')}` : '';
-    return `${r.label} — ${display} — ${liveIds.has(r.id) ? 'online' : 'offline'}${alias}`;
+    const id = botIdentity(r, { guildId });
+    const label = id.label ?? r.label ?? r.id ?? '?';
+    const display = id.displayName
+      ? `"${escapeMd(id.displayName)}"` : '(default name)';
+    const parts = [
+      `${label} — ${display} — ${live.has(r.id ?? r.rec?.id) ? 'online' : 'offline'}`
+    ];
+    if (id.username) parts.push(`discord: ${escapeMd(id.username)}`);
+    if (id.globalDisplayName) parts.push(`global: ${escapeMd(id.globalDisplayName)}`);
+    // Nickname: this guild's when known; without a guild context,
+    // list known guild nicknames rather than hiding them.
+    const nick = id.nickname
+      ?? (guildId == null
+        ? [...new Set(Object.values(id.nicknamesByGuild).filter(Boolean))]
+          .join(', ') || null
+        : null);
+    if (nick) parts.push(`nick: ${escapeMd(nick)}`);
+    if (id.aliases.length) {
+      parts.push(`aka ${id.aliases.map(escapeMd).join(', ')}`);
+    }
+    if (id.wakeNames.length) {
+      parts.push(`wakes: ${id.wakeNames.map(escapeMd).join(', ')}`);
+    }
+    return parts.join(' · ');
   }).join('\n');
 }

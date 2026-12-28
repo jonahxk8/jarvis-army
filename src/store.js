@@ -3,6 +3,36 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { config, log } from './core.js';
 import { cleanLabel, uniqueLabel } from './util.js';
+import { normalizePersonality } from './personality.js';
+import { normalizeVoiceProfile } from './voice-profile.js';
+
+// Real Discord identity (username / global display name / per-guild
+// nicknames) is captured from Discord itself — see army.js
+// refreshBotIdentity — so wake matching works on the name people
+// actually see ("Xo hi") without anyone running !rename first.
+// wakeNames are derived from these fields at read time, not stored.
+const cleanName = (v) =>
+  (typeof v === 'string' && v.trim() ? v.trim().slice(0, 64) : null);
+
+// { guildId: nickname } — drop non-objects, blank keys/values.
+export function normalizeNicknamesByGuild(raw) {
+  const out = {};
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
+  for (const [guildId, nickname] of Object.entries(raw)) {
+    const gid = String(guildId).trim();
+    const nick = cleanName(nickname);
+    if (gid && nick) out[gid] = nick;
+  }
+  return out;
+}
+
+// Stored voice override: canonical partial object, or null when
+// unset/reset/garbage (null = seeded voice identity).
+export function normalizeStoredVoice(raw, rec = null) {
+  if (raw === null || raw === undefined) return null;
+  const voice = normalizeVoiceProfile(raw, rec);
+  return Object.keys(voice).length ? voice : null;
+}
 
 const DIR = path.resolve(config.dataDir);
 fs.mkdirSync(DIR, { recursive: true });
@@ -72,22 +102,45 @@ for (const b of state.bots) {
   b.originalAvatarUrl ??= null;
   b.originalAvatarCaptured ??= false;
   b.customAvatarUrl ??= null;
-  b.membersLimited ??= false;
+  b.membersLimited = Boolean(b.membersLimited);
+  // limited = no Message Content intent at last spawn; mother
+  // drives guild wake/chat for these. Cleared on a full-intent
+  // spawn (army.js writes both flags from the successful tier).
+  b.limited = Boolean(b.limited);
+  // Personality override (v2.8.0): null = seeded archetype from id;
+  // !personality writes a partial override here. Rename-safe.
+  const personality = normalizePersonality(b.personality, b);
+  b.personality = Object.keys(personality).length ? personality : null;
+  // Discord identity + voice override (v3.1): captured identity so
+  // wake-by-real-name works; voice null = seeded profile.
+  b.discordUsername = cleanName(b.discordUsername);
+  b.discordDisplayName = cleanName(b.discordDisplayName);
+  b.nicknamesByGuild = normalizeNicknamesByGuild(b.nicknamesByGuild);
+  b.voice = normalizeStoredVoice(b.voice, b);
+  if (b.voice?.pitch !== undefined) b.pitch = b.voice.pitch;
 }
 const save = () => saveJson('tokens.json', state);
 
 export const store = {
   all: () => state.bots,
   enabled: () => state.bots.filter((b) => b.enabled),
-  // Resolve by label, then old label (alias), then display name —
-  // so commands keep working after a rename.
+  // Resolve by label, then old label (alias), then display name,
+  // then real Discord identity (username / global name / any guild
+  // nickname) — so commands keep working after a rename and also
+  // answer to the name people see in Discord ("xo").
   get: (label) => {
     const wanted = String(label).toLowerCase();
+    const is = (v) => v && String(v).toLowerCase() === wanted;
     return state.bots.find((b) => b.label.toLowerCase() === wanted)
-      ?? state.bots.find((b) => (b.aliases ?? []).some((a) => String(a).toLowerCase() === wanted))
-      ?? state.bots.find((b) => b.displayName && b.displayName.toLowerCase() === wanted);
+      ?? state.bots.find((b) => (b.aliases ?? []).some(is))
+      ?? state.bots.find((b) => is(b.displayName))
+      ?? state.bots.find((b) => is(b.discordUsername) || is(b.discordDisplayName))
+      ?? state.bots.find((b) => Object.values(b.nicknamesByGuild ?? {}).some(is));
   },
   byId: (id) => state.bots.find((b) => b.id === id),
+  byDiscordId: (discordId) => (discordId
+    ? state.bots.find((b) => b.discordId && String(b.discordId) === String(discordId))
+    : undefined),
   has: (token) => state.bots.some((b) => b.token === token),
 
   add({ token, label }) {
@@ -100,9 +153,13 @@ export const store = {
       displayName: null, aliases: [],
       presencePin: null, sleepWindow: null, sleepOverride: null,
       originalAvatarUrl: null, originalAvatarCaptured: false,
-      customAvatarUrl: null, membersLimited: false,
+      customAvatarUrl: null, membersLimited: false, personality: null,
       enabled: true, follow: false, listener: false, limited: false,
       pitch: Number((0.92 + Math.random() * 0.2).toFixed(2)),
+      // Filled in from Discord on spawn (army.refreshBotIdentity);
+      // voice null = seeded voice profile until owner overrides.
+      discordUsername: null, discordDisplayName: null,
+      nicknamesByGuild: {}, voice: null,
       discordId: null, lastError: null
     };
     state.bots.push(rec); save(); return rec;
@@ -117,6 +174,31 @@ export const store = {
           state.bots.filter((b) => b.id !== id).map((b) => b.label));
       }
       if (next.pitch !== undefined) next.pitch = Number(next.pitch) || rec.pitch || 1;
+      if (next.personality !== undefined) {
+        const personality = normalizePersonality(next.personality, rec);
+        next.personality = Object.keys(personality).length ? personality : null;
+      }
+      if (next.discordUsername !== undefined) {
+        next.discordUsername = cleanName(next.discordUsername);
+      }
+      if (next.discordDisplayName !== undefined) {
+        next.discordDisplayName = cleanName(next.discordDisplayName);
+      }
+      if (next.nicknamesByGuild !== undefined) {
+        next.nicknamesByGuild = normalizeNicknamesByGuild(next.nicknamesByGuild);
+      }
+      if (next.voice !== undefined) {
+        next.voice = normalizeStoredVoice(next.voice, rec);
+        // Keep the legacy pitch field in sync: voice.pitch wins
+        // when a voice override carries one.
+        if (next.voice?.pitch !== undefined && next.pitch === undefined) {
+          next.pitch = next.voice.pitch;
+        }
+      } else if (next.pitch !== undefined && rec.voice?.pitch !== undefined) {
+        // Legacy pitch write: mirror into the stored voice so the
+        // voice profile (which prefers voice.pitch) agrees.
+        next.voice = { ...rec.voice, pitch: next.pitch };
+      }
       Object.assign(rec, next); save();
     }
     return rec;

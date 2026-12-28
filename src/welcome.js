@@ -13,48 +13,49 @@ export const WELCOME_RAID_SIZE = 8;
 export const REJOIN_WELCOME_BACK_MS = 7 * 24 * 60 * 60_000;
 export const REJOIN_MIN_GAP_MS = 60 * 60_000; // leave/rejoin spam guard
 
-// {name} = mention, {server} = guild name. Slang, warm, not corny.
+// {name} = mention, {server} = guild name. Dry, short, names the
+// joiner and asks one thing. No welcome-committee energy.
 export const WELCOME_LINES = Object.freeze([
-  'yo {name} welcome to {server}, ranked or casual',
-  'aye {name} made it. whats the first thing ur doing here',
-  '{name} welcome in — vc person or chat person, choose wisely',
-  'new face alert: {name}. introduce urself, chat is nosy',
-  'yo {name}, welcome to {server}. who put u on to us',
-  '{name} just landed. aura check: pending. say something',
-  'welcome {name}, dont just lurk — whats ur main game rn',
-  'aye {name} welcome gang. anime, gaming, or just here for the yap',
-  '{name} welcome to the chaos. first impressions of chat, go',
-  'yo {name} ur here now, no refunds. what u been playing lately',
-  'welcome in {name} — hot take about anything, drop it',
-  '{name} has entered {server}. chat, be normal (impossible)',
-  'yo {name} welcome. rate ur own aura out of ten, be honest',
-  'fresh blood: {name}. what brings u to {server}',
-  'welcome {name}, the bots already like u. probably',
-  'aye {name} pull up. vc later or u scared',
-  '{name} welcome — song on repeat rn, answer carefully',
-  'yo {name}, new member speedrun: say hi, get judged, fit in'
+  'yo {name} welcome to {server}. ranked or casual',
+  '{name} made it. what are u here for',
+  '{name} welcome. vc person or just chat',
+  'new person: {name}. say something so chat can judge u',
+  'yo {name}, welcome to {server}. who sent u',
+  '{name} just joined. first impression better be good',
+  'welcome {name}. dont lurk, whats ur main game',
+  '{name} welcome. anime, games, or just here to talk',
+  '{name} welcome in. thoughts on chat so far',
+  'yo {name} ur stuck here now. what u been playing',
+  'welcome {name}. give us a hot take, anything',
+  '{name} joined {server}. chat, act normal for once',
+  'yo {name} welcome. how would u rate urself out of ten',
+  '{name} welcome. what brings u here',
+  'welcome {name}. the bots already decided they like u',
+  '{name} pull up. u getting in vc or nah',
+  '{name} welcome. what song u got on repeat rn',
+  'yo {name}. introduce urself before chat makes stuff up'
 ]);
 
 export const WELCOME_BACK_LINES = Object.freeze([
-  'yo {name} is BACK. where u been hiding',
-  '{name} returned to {server}. chat missed u, allegedly',
-  'aye welcome back {name}, what did we miss',
-  '{name} respawned. aura restored, welcome back',
-  'look who crawled back — {name}. missed us huh'
+  'yo {name} is back. where were u',
+  '{name} returned to {server}. nobody noticed. jk',
+  'welcome back {name}. what did u miss, nothing much',
+  '{name} respawned. took u long enough',
+  'look who crawled back. {name}, missed us huh'
 ]);
 
 export const WELCOME_GROUP_LINES = Object.freeze([
-  'yo a whole squad just pulled up to {server}: {names} — welcome in, introduce urselves',
-  'raid of new faces: {names}. welcome gang, chat is watching',
-  '{names} all just landed in {server}. ranked or casual, answer as a group',
-  'new members speedrun: {names}. welcome in, dont lurk'
+  'a whole group just joined {server}: {names}. welcome, introduce urselves',
+  'new people: {names}. welcome in, dont all lurk',
+  '{names} just landed in {server}. ranked or casual',
+  'ok {names}, welcome. one of u say something'
 ]);
 
 export const WELCOME_SIDE_LINES = Object.freeze([
-  'welcome welcome', 'aye new person', 'chat say hi properly',
-  'another one joins the chaos', 'welcome in gang', 'yo yo yo',
-  'fresh aura just dropped', 'be nice chat (for once)',
-  'welcome, the bots are friendly. mostly', 'new face, who dis'
+  'welcome', 'yo new person', 'chat say hi',
+  'another one', 'welcome in', 'yo',
+  'hi', 'be nice chat',
+  'welcome, ignore half of us', 'who is this'
 ]);
 
 export const WELCOME_REACTIONS = Object.freeze(['👋', '🔥', '🫡', '💀', '😭', '👀']);

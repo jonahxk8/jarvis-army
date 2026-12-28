@@ -38,7 +38,7 @@ export function parseGameTrigger(text) {
 
 export const WYR_PAIRS = Object.freeze([
   ['always be 10 minutes late', 'always be 20 minutes early'],
-  ['fight one horse-sized duck', 'fight 100 duck-sized horses'],
+  ['have ur search history posted in chat', 'have ur camera roll posted in chat'],
   ['only whisper forever', 'only shout forever'],
   ['give up snacks forever', 'give up your phone for a month'],
   ['always have wet socks', 'always have an itch you cant scratch'],
@@ -50,8 +50,8 @@ export const WYR_PAIRS = Object.freeze([
   ['live without music', 'live without movies and shows'],
   ['be famous for something dumb', 'be unknown forever'],
   ['always lose your phone charger', 'always lose your keys'],
-  ['fight your clone', 'team up with your clone against the world'],
-  ['only text in all caps', 'only text in lowercase with no punctuation'],
+  ['fight your clone', 'team up with your clone'],
+  ['only text in all caps', 'only text with no punctuation at all'],
   ['have a personal chef', 'have a personal driver'],
   ['never wait in line again', 'never hit a red light again'],
   ['always be slightly too hot', 'always be slightly too cold'],
@@ -68,18 +68,18 @@ export function wouldYouRather(cast, { rng = Math.random, topic = null } = {}) {
   const [a, b] = pair;
   const lines = [{
     label: labelOf(cast[0]),
-    text: `would you rather ${a} OR ${b} — vote chat, im watching`
+    text: `would you rather ${a} or ${b}`
   }];
   for (const bot of cast.slice(0, 4)) {
     const side = rng() < 0.5 ? a : b;
     const reason = generateLine(bot, {
       category: pick(rng, ['opinion', 'takes', 'agree']), rng
     });
-    lines.push({ label: labelOf(bot), text: `${side}, easy. ${reason}` });
+    lines.push({ label: labelOf(bot), text: `${side}. ${reason}` });
   }
   lines.push({
     label: labelOf(cast[cast.length - 1]),
-    text: 'your turn chat, pick a side and defend it'
+    text: 'your turn chat'
   });
   return { options: pair, lines };
 }
@@ -102,7 +102,7 @@ export function debateLines(cast, topic, { rng = Math.random, botSocial = {}, tu
   }
   const lines = [{
     label: sides[0].label,
-    text: `debate time: ${subject}. ${sides.map((s) => `${s.label} is ${s.side}`).join(', ')}. chat jump in whenever`
+    text: `debate time: ${subject}. ${sides.map((s) => `${s.label} is ${s.side}`).join(', ')}`
   }];
   for (let i = 0; i < turns; i++) {
     const s = sides[i % sides.length];
@@ -118,7 +118,7 @@ export function debateLines(cast, topic, { rng = Math.random, botSocial = {}, tu
     lines.push({
       label: s.label,
       text: i === 0
-        ? `${subject} is ${opinionLabel(s.score)} and ill die on this hill. ${core}`
+        ? `${subject} is ${opinionLabel(s.score)}. ${core}`
         : core
     });
   }
@@ -130,7 +130,7 @@ export function debateLines(cast, topic, { rng = Math.random, botSocial = {}, tu
 export function roastBattle(cast, { rng = Math.random, turns = 6, vibe = 'normal' } = {}) {
   const lines = [{
     label: labelOf(cast[0]),
-    text: vibe === 'chill' ? 'roast battle. light roasts, chat judges. go' : 'roast battle. no mercy, chat judges. go'
+    text: vibe === 'chill' ? 'roast battle. light roasts only' : 'roast battle. no mercy'
   }];
   for (let i = 0; i < turns; i++) {
     const bot = cast[i % cast.length];
@@ -143,7 +143,7 @@ export function roastBattle(cast, { rng = Math.random, turns = 6, vibe = 'normal
   }
   lines.push({
     label: labelOf(cast[cast.length - 1]),
-    text: 'chat, who won that. be honest'
+    text: 'chat who won'
   });
   return lines;
 }
@@ -151,32 +151,32 @@ export function roastBattle(cast, { rng = Math.random, turns = 6, vibe = 'normal
 // Chain story: each bot adds a line; users can add theirs between
 // bot lines (chat.js keeps the story open for a few minutes).
 const STORY_OPENERS = [
-  'it was 3am when the group chat got the message nobody expected',
-  'the vc went silent when {name} said the thing',
+  'it was 3am when someone sent that message',
+  'vc went quiet when {name} said it',
   'nobody believed the screenshot at first',
-  'it started with a food run and went downhill fast',
-  'the last person awake in chat saw it first',
-  'somebody left their mic unmuted and changed everything'
+  'it started as a food run. it did not stay that',
+  'one person was still awake and saw it',
+  'somebody forgot to mute and we heard everything'
 ];
 const STORY_BEATS = [
-  'then {name} did the one thing nobody told them to do',
-  'suddenly the wifi died and everyone panicked',
+  'then {name} did exactly what we told them not to',
+  'wifi died right at the worst part',
   'thats when the screenshot dropped',
-  'nobody was ready for what happened next',
-  '{name} swore it wasnt them, which made it worse',
-  'the plot twist nobody saw coming',
-  'and somehow snacks were involved',
-  'chat collectively lost it',
-  'the vc erupted and nobody could hear anything',
-  'then came the apology tour'
+  'nobody said anything for a full minute',
+  '{name} said it wasnt them. it was them',
+  'then it got worse somehow',
+  'food showed up and derailed everything',
+  'chat lost it',
+  'vc got so loud nobody could hear',
+  'then came the apology nobody asked for'
 ];
 
 export function storyOpener(cast, { rng = Math.random, topic = null } = {}) {
   const bot = cast[0];
   const base = topic
-    ? `story time. it all started with ${topic}`
+    ? `ok so it started with ${topic}`
     : pick(rng, STORY_OPENERS).replace('{name}', labelOf(cast[1] ?? bot));
-  return { label: labelOf(bot), text: `${base}... next` };
+  return { label: labelOf(bot), text: `${base}. next` };
 }
 
 export function nextStoryLine(bot, { rng = Math.random, cast = [], prevText = '' } = {}) {
@@ -185,7 +185,7 @@ export function nextStoryLine(bot, { rng = Math.random, cast = [], prevText = ''
   const beat = pick(rng, STORY_BEATS).replace('{name}', name);
   const flavour = rng() < 0.4
     ? ` ${generateLine(bot, { category: 'reactShock', rng })}` : '';
-  return `${beat}${flavour}... next`;
+  return `${beat}${flavour}. next`;
 }
 
 // Rate a thing: bots score it from their persistent opinion.
@@ -207,13 +207,13 @@ export function pollLines(cast, options, { rng = Math.random } = {}) {
   const [a, b] = options;
   const opener = {
     label: labelOf(cast[0]),
-    text: `poll: ${a} or ${b}? react 1️⃣ for ${a}, 2️⃣ for ${b}`
+    text: `poll: ${a} or ${b}. react 1 for ${a}, 2 for ${b}`
   };
   const votes = cast.slice(0, 4).map((bot) => {
     const choice = rng() < 0.5 ? a : b;
     return {
       label: labelOf(bot),
-      text: `im team ${choice} and its not close`,
+      text: `${choice}. not close`,
       choice
     };
   });

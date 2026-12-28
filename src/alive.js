@@ -10,7 +10,10 @@ import { config, log } from './core.js';
 import { store } from './store.js';
 import { saveState, state } from './state.js';
 import { nichesFor } from './trends.js';
-import { sleepExemptIds } from './config.js';
+import { listGroups, sleepExemptIds } from './config.js';
+import { goalFor, moodFor } from './advanced.js';
+import { activityRhythm, recoverBattery } from './realism.js';
+import { effectivePersonality, systemEnabled } from './v3.js';
 import {
   assignSleepWindows, createPresenceManager, evaluateSleep,
   formatPresence, formatSleep, localHour, makeSleepOverride,
@@ -34,6 +37,17 @@ export const settings = () => ({
 const manager = createPresenceManager({
   onTransition: async (t) => {
     log.info(`[${t.rec.label}] ${t.to === 'asleep' ? 'fell asleep' : 'woke up'} (${t.reason ?? 'schedule'})`);
+    // Social battery recovers over sleep when a battery record
+    // exists (chat/realism own the shape; this is only a hook).
+    const battery = state.batteries?.[t.rec.id] ?? state.battery?.[t.rec.id];
+    if (battery && typeof battery === 'object') {
+      try {
+        recoverBattery(battery, {
+          now: Date.now(), sleeping: t.to === 'asleep',
+          resting: t.to === 'awake'
+        });
+      } catch { /* battery shape is not ours to break on */ }
+    }
     for (const hook of transitionHooks) {
       try { await hook(t); } catch (e) { log.warn('presence hook', e.message); }
     }
@@ -63,17 +77,56 @@ export function ensureSleepWindows(records = store.enabled()) {
 
 function entries() {
   ensureSleepWindows();
+  const now = Date.now();
+  const advanced = systemEnabled(state, 'advanced');
+  // A group leader's status reflects the group: if a member is
+  // marked group/jtc/pack, the leader shows it too.
+  const leaderActivity = new Map();
+  for (const group of listGroups(state)) {
+    if (!group.leaderId) continue;
+    for (const memberId of group.memberIds) {
+      const mark = activityMarks.get(String(memberId));
+      if (mark && mark.until > now
+        && ['group', 'jtc', 'pack', 'event'].includes(mark.kind)) {
+        leaderActivity.set(String(group.leaderId), mark.kind);
+        break;
+      }
+    }
+  }
   return [...clients.entries()]
     .map(([id, client]) => {
       const rec = store.byId(id) ?? client.jarvis;
       if (!rec) return null;
       const mark = activityMarks.get(id);
-      return {
-        rec, client,
-        mood: moodProvider(rec),
-        niches: nichesFor(rec),
-        activity: mark && mark.until > Date.now() ? mark.kind : null
-      };
+      const activity = mark && mark.until > now
+        ? mark.kind : leaderActivity.get(String(id)) ?? null;
+      // Advanced mood (set by chat experiences) wins over the
+      // chat mood-tracker provider when it is actually felt.
+      let mood = moodProvider(rec);
+      let goal = null;
+      if (advanced) {
+        const felt = moodFor(state, id, { now });
+        if (felt.mood !== 'neutral' && felt.intensity >= 0.25) {
+          mood = felt.mood;
+        }
+        goal = goalFor(state, rec, { now, timeZone: config.sleepTz });
+        if (goal?.done) goal = null;
+      }
+      let niches = nichesFor(rec);
+      try {
+        niches = [...new Set([
+          ...niches, ...(effectivePersonality(state, rec).niches ?? [])
+        ])];
+      } catch { /* trends niches are enough */ }
+      // Activity rhythm: soft idle only, never offline/dnd.
+      let presenceStatus = 'online';
+      if (!activity) {
+        try {
+          const rhythm = activityRhythm(rec, now, config.sleepTz);
+          if (rhythm.onlineChance < 0.34) presenceStatus = 'idle';
+        } catch { /* stay online */ }
+      }
+      return { rec, client, mood, niches, activity, goal, presenceStatus };
     })
     .filter(Boolean);
 }
