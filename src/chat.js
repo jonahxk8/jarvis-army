@@ -745,7 +745,7 @@ export async function onMessage(client, rec, msg) {
     const result = await startPack(plan.pool, msg.channel, plan.packTarget);
     if (result === 'cooldown') {
       await sendAsBot(client, rec, msg.channel,
-        'pack cooldown, recover your aura first', 'game');
+        'pack cooldown, give it a minute first', 'game');
     }
     return;
   }
@@ -931,7 +931,7 @@ export async function runConvo(channel, recA, recB, turns,
   };
   try {
     if (!config.llm) {
-      const exchange = banterExchange(members, { turns, topic, ownerTrends: state.trends ?? [] });
+      const exchange = banterExchange(members, { turns, topic, ownerTrends: state.trends ?? [], vibe: cfg(channel.id)?.vibe ?? 'normal' });
       for (const entry of exchange) {
         if (stopRequested.has(channel.id)) break;
         const rec = members.find((m) => m.label === entry.label) ?? members[0];
@@ -1226,7 +1226,7 @@ async function runGame(client, rec, msg, plan) {
       }
       saveState();
     } else if (game === 'roast') {
-      await sendGameLines(pool, channel, roastBattle(cast.slice(0, 3), { turns: 6 }));
+      await sendGameLines(pool, channel, roastBattle(cast.slice(0, 3), { turns: 6, vibe: plan.vibe ?? 'normal' }));
       // Escalation path: invite a volunteer into full pack mode.
       if (Math.random() < 0.4 && budget.allow(channel.id, Date.now())) {
         await sendAsBot(client, rec, channel,

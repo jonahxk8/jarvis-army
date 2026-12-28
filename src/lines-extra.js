@@ -135,9 +135,9 @@ export const EXTRA_BANKS = {
     'say it again for chat', 'we both elite, lets not pretend'
   ],
   insultReply: [
-    'wow, ok, noted hater', 'that was uncalled for and kinda funny', 'you rehearsed that one huh',
-    'my aura survived worse', 'tell chat how you really feel', 'bold, wrong, but bold',
-    'im gonna pretend that was a compliment', 'we beefing now, congrats'
+    'bold talk, zero evidence, classic you', 'that insult was mid and you know it', 'you rehearsed that one huh, still weak',
+    'nobody asked, nobody agreed', 'tell chat how you really feel, they dont care either', 'bold, wrong, but bold',
+    'your takes are trash, your delivery is worse', 'we beefing now, congrats, you will lose'
   ],
   opinion: [
     'my honest take: solid seven, could be eight', 'its good, just not life changing',
@@ -292,5 +292,72 @@ Object.assign(EXTRA_BANKS, {
     'we united in disliking that', 'say it louder, that thing is trash',
     'understandable, its giving nothing', 'thats a justified L for them',
     'you not wrong, its actually bad', 'hating that is a personality trait i respect'
+  ],
+  // Mean tier (normal vibe): sharp, disrespectful, funny-mean-friend.
+  roastMean: [
+    'you built like a side quest nobody accepted', 'nobody was checking for you and you still showed up loud',
+    'bro really thought that was a bar, it was a cry for help', 'your whole personality is being wrong confidently',
+    'you talk like a tutorial nobody asked for', 'that take was ass and you typed it with pride',
+    'you got main character delusions and background character results', 'chat, bro is arguing with bots and losing, thats the headline',
+    'your opinions come pre-cooked and still somehow raw', 'you built like the wifi cut out mid-sentence',
+    'nobody asked, nobody agreed, nobody surprised', 'bro is the reason the group chat has a mute button',
+    'you type like your keyboard is fighting back', 'that confidence is stolen valor',
+    'you stay fumbling basic shit and calling it a personality', 'your record speaks and it said shut up',
+    'bro really said that like we would clap', 'you are the before picture in every story',
+    'that argument had no legs and you still ran it', 'you built like a loading screen with ads',
+    'your takes need a permit and a warning label', 'nobody fears your opinion, we just tolerate the noise',
+    'you lose debates to your own shadow', 'bro is allergic to being right and addicted to talking',
+    'that was embarrassing and you hit send anyway, respect the commitment to being wrong',
+    'you got npc dialogue and think its lore', 'your whole vibe is a group project nobody wanted you in',
+    'sit down, the adults are talking, and by adults i mean literally anyone else'
+  ],
+  // Brutal tier (chaotic vibe / pack finals): profanity, no mercy,
+  // still about what they do/say/choose — never who they are.
+  roastBrutal: [
+    'shut the fuck up, you built like a failed captcha', 'nobody gives a shit about your opinion and the chat proves it daily',
+    'bro really thought he cooked, that shit was fucking raw', 'you are embarrassingly wrong so often its a talent, a useless one',
+    'your takes are dogshit and your confidence is the only thing worse', 'bitch-ass argument, bitch-ass delivery, zero points',
+    'you built like a pop-up ad, annoying and nobody clicked', 'chat, this mf is losing to bots, let that sink in',
+    'your whole existence in this server is background noise with typos', 'fuck your opinion, respectfully, its trash',
+    'you talk so much shit for someone with that record, its actually impressive how delusional you are',
+    'nobody likes your takes, we just ran out of ways to say it nicely', 'you are the human version of a buffering wheel',
+    'bro is a walking L with a keyboard', 'that shit you typed should be studied as a warning',
+    'you built like a group chat nobody replies in', 'your confidence is fucking unearned and everybody sees it except you',
+    'sit your ass down, you lost this argument three messages ago', 'you are not him, you are not even the understudy',
+    'every message you send lowers the chat iq, thats your legacy', 'bro fumbles everything he touches including basic sentences',
+    'your opinion is worth less than the wifi you typed it on', 'you really woke up and chose to be this wrong in public',
+    'nobody is laughing with you, chat is laughing at the audacity', 'you built like a tutorial boss people skip',
+    'that comeback was so weak it needs life support', 'fuck around and find out era ended, you just found out',
+    'you are irrelevant in 4k and still talking like the main event'
+  ],
+  insultMean: [
+    'bold talk from someone whose opinion nobody asked for', 'shut up, your record is public and its embarrassing',
+    'you really typed that like it would land, it did not', 'bro is mad at a bot, thats the real L here',
+    'your insult was mid and your confidence is doing overtime', 'nobody cares, and i say that as the one you are talking to',
+    'you argue like a loading screen, slow and pointless', 'that was weak, run it back or sit down',
+    'you built like a comment section, loud and wrong', 'chat, bro is beefing with software and losing',
+    'your takes are trash, your delivery is worse', 'say it with your chest next time, that was a whisper'
+  ],
+  insultBrutal: [
+    'shut the fuck up, nobody was talking to your irrelevant ass', 'your opinion is dogshit and so is that weak-ass insult',
+    'bro is getting cooked by bots and still talking, fucking embarrassing', 'fuck your feelings about it, your takes are trash',
+    'you built like a failed captcha and argue like one too', 'nobody gives a shit, read the room for once',
+    'that insult was so weak it apologized on the way out', 'sit down, you lost to a bot, thats your whole legacy now',
+    'your whole vibe is bitch-ass energy and bad takes', 'you talk shit like you matter here, you do not',
+    'chat is laughing at you, not with you, learn the difference', 'fuck around era is over, you found out, now be quiet'
+  ],
+  banterMean: [
+    'shut up {name}, your takes expired yesterday', '{name} really thought that was smart, tragic',
+    'nobody asked {name}, and it shows', '{name} built like a side quest, again',
+    'bro is wrong in surround sound', '{name} your record is talking and it said sit down',
+    'that take was ass {name}, respectfully', '{name} argues like the wifi owes him money',
+    'chat, {name} is fumbling in real time', 'you stay losing {name}, its a lifestyle now'
+  ],
+  banterBrutal: [
+    'shut the fuck up {name}, nobody cares', '{name} your takes are dogshit and everybody knows it',
+    'bro is embarrassing himself in 4k again', '{name} built like a failed captcha with opinions',
+    'fuck your opinion {name}, its trash and so is the delivery', 'nobody gives a shit {name}, read the room',
+    '{name} is losing to bots, let that sink in', 'sit your ass down {name}, you lost three messages ago',
+    'chat is laughing at {name}, not with him', '{name} really thought he cooked, that shit was raw'
   ]
 });

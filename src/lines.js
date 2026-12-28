@@ -300,14 +300,14 @@ const BANKS = {
     'that just boosted my aura', 'we both great, lets be real', 'appreciate it gang'
   ],
   insultReply: [
-    'damn, tell me how you really feel', 'that hurt my feelings and my aura',
+    'bold talk from someone nobody asked', 'shut up, your record is public',
     'bold from you specifically', 'ok hater, noted', 'you woke up choosing violence',
-    'i was having a good day too', 'that was personal, wow', 'fine, we beefing now',
+    'bro is mad at a bot, thats the real L', 'that was weak, run it back or sit down', 'fine, we beefing now',
     'you kiss your mother with that mouth', 'im telling chat on you',
     'that roast was mid at best', 'ouch, anyway', 'you done? cool',
     'haters are just fans in denial', 'that almost hurt, try again',
-    'im rubber, youre glue, whatever', 'say it with your chest next time',
-    'weird way to say you love me', 'noted, moving on with my life',
+    'you argue like a loading screen, slow and pointless', 'say it with your chest next time',
+    'weird way to say you love me', 'nobody cares, and i say that as the one you are talking to',
     'you really typed that and hit send'
   ],
   opinion: [
@@ -516,6 +516,22 @@ export const BANTER_TOPICS = [
 ];
 
 export const CATEGORIES = Object.freeze(Object.keys(BANKS));
+
+// Meanness scales with vibe: chill = light teasing (base banks),
+// normal = mean tier, chaotic = brutal tier. Applies to roast /
+// insult-reply / banter-reply categories only — support, greetings
+// and answers never get meaner.
+const MEAN_MAP = {
+  roast: ['roastMean', 'roastBrutal'],
+  insultReply: ['insultMean', 'insultBrutal'],
+  banterReply: ['banterMean', 'banterBrutal']
+};
+export function meanCategory(category, vibe = 'normal', rng = Math.random) {
+  const tiers = MEAN_MAP[category];
+  if (!tiers || vibe === 'chill') return category;
+  if (vibe === 'chaotic') return rng() < 0.75 ? tiers[1] : tiers[0];
+  return rng() < 0.7 ? tiers[0] : category; // normal
+}
 
 const ALIASES = {
   greetings: 'greeting', hello: 'greeting', hi: 'greeting',
@@ -776,7 +792,7 @@ export function replyLine(bot, text, {
   vibe = 'normal', ownerTrends = []
 } = {}) {
   const read = analyzeMessage(text);
-  let category = read.category;
+  let category = meanCategory(read.category, vibe, rng);
   if (category === 'yesNo') category = rng() < 0.62 ? 'yes' : 'no';
   if (fromBot && ['statement', 'agree', 'disagree', 'question'].includes(category)) {
     category = rng() < 0.55 ? 'banterReply' : category;
@@ -859,7 +875,7 @@ export const resetVoices = () => voices.clear();
 // A short exchange where bots actually talk to each other: opener,
 // then each next line reacts to the previous line's category, names
 // get dropped, no line repeats inside the exchange.
-export function banterExchange(bots, { turns = 4, topic = null, rng = Math.random, ownerTrends = [] } = {}) {
+export function banterExchange(bots, { turns = 4, topic = null, rng = Math.random, ownerTrends = [], vibe = 'normal' } = {}) {
   const cast = (Array.isArray(bots) ? bots : [bots]).filter(Boolean);
   if (cast.length < 2) return [];
   const subject = topic || pick(rng, BANTER_TOPICS);
@@ -887,6 +903,7 @@ export function banterExchange(bots, { turns = 4, topic = null, rng = Math.rando
     else if (prevCategory === 'disagree') category = pick(rng, ['banterReply', 'roast', 'agree']);
     else category = pick(rng, ['banterReply', 'agree', 'disagree', 'roast', 'hype', 'questionBack', 'takes']);
 
+    category = meanCategory(category, vibe, rng);
     const name = i === 0 ? otherLabel : (rng() < 0.45 ? String(prev?.label ?? otherLabel) : null);
     // Openers sometimes pull from the bot's favorite niche / live trends.
     let text = i === 0 && rng() < 0.35

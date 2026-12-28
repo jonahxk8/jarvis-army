@@ -2,7 +2,7 @@
 //
 // Choreography: opener sets it up, snipers rotate roast categories,
 // a hype man drops OHHH lines, callbacks reference earlier roasts,
-// an aura meter tracks the damage, a closer delivers the verdict
+// a closer delivers the verdict
 // and the respect line. The target can fight back: comebacks score
 // points and get acknowledged, excuses get clapped back, laughing
 // along earns respect. Guardrails are hard: playful only (no slurs,
@@ -24,9 +24,9 @@ export const ROAST_BANKS = {
   aura: [
     '{name} aura is in the negatives and dropping', 'that aura farming attempt from {name} failed publicly',
     '{name} walked in and the vibe filed a complaint', 'negative aura, positive confidence, incredible combo {name}',
-    '{name} got npc aura with protagonist delusions', 'the aura meter just broke looking at {name}',
+    '{name} got npc aura with protagonist delusions', 'the vibe just broke looking at {name}',
     '{name} is aura farming in an empty field', 'chat, {name} aura is giving loading screen',
-    '{name} presence is a debuff to the whole party', 'that entrance cost {name} 500 aura minimum',
+    '{name} presence is a debuff to the whole party', 'that entrance was rough even by {name} standards',
     '{name} aura so low the bots feel rich', 'main character? {name} is the tutorial'
   ],
   fit: [
@@ -86,6 +86,48 @@ export const ROAST_BANKS = {
   ]
 };
 
+
+// Mean/brutal tiers. Intensity: chill stays light until the final
+// rounds, normal is mean from the jump, chaotic is brutal; pack
+// always escalates to brutal by the final rounds (its a roast).
+// Mean about what {name} does/says/chooses — never who they are:
+// no slurs, no protected traits, no appearance/body cruelty.
+export const PACK_MEAN = [
+  '{name} built like a side quest nobody accepted', 'nobody was checking for {name} and they still showed up loud',
+  '{name} really thought they cooked, that shit was raw', 'your whole personality is being wrong confidently {name}',
+  '{name} talk like a tutorial nobody asked for', 'chat, {name} is arguing with bots and losing, thats the headline',
+  '{name} opinions come pre-cooked and still somehow raw', 'nobody asked {name}, nobody agreed, nobody surprised',
+  '{name} is the reason the group chat has a mute button', 'that confidence is stolen valor {name}',
+  '{name} stay fumbling basic shit and calling it a personality', 'your record speaks {name} and it said shut up',
+  '{name} is the before picture in every story', 'that argument had no legs and {name} still ran it',
+  '{name} built like a loading screen with ads', 'nobody fears your opinion {name}, we tolerate the noise',
+  '{name} lose debates to their own shadow', 'bro is allergic to being right and addicted to talking {name}',
+  'that was embarrassing and {name} hit send anyway', '{name} got npc dialogue and thinks its lore',
+  'your whole vibe is a group project nobody wanted you in {name}', 'sit down {name}, literally anyone else can talk',
+  '{name} confidence level: fucking unearned', 'chat rate {name} relevance, be honest, its zero'
+];
+export const PACK_BRUTAL = [
+  'shut the fuck up {name}, you built like a failed captcha', 'nobody gives a shit about your opinion {name} and chat proves it daily',
+  '{name} really thought he cooked, that shit was fucking raw', 'you are embarrassingly wrong so often its a talent {name}, a useless one',
+  '{name} takes are dogshit and the confidence is the only thing worse', 'bitch-ass argument {name}, bitch-ass delivery, zero points',
+  '{name} built like a pop-up ad, annoying and nobody clicked', 'chat, this mf {name} is losing to bots, let that sink in',
+  '{name} whole existence in this server is background noise with typos', 'fuck your opinion {name}, respectfully, its trash',
+  '{name} talk so much shit for someone with that record, its delusional', 'nobody likes your takes {name}, we ran out of ways to say it nicely',
+  '{name} is the human version of a buffering wheel', 'bro {name} is a walking L with a keyboard',
+  'that shit {name} typed should be studied as a warning', '{name} built like a group chat nobody replies in',
+  'your confidence is fucking unearned {name} and everybody sees it except you', 'sit your ass down {name}, you lost three messages ago',
+  '{name} is not him, not even the understudy', 'every message {name} sends lowers the chat iq, thats the legacy',
+  'bro fumbles everything including basic sentences {name}', 'your opinion is worth less than the wifi you typed it on {name}',
+  '{name} really woke up and chose to be this wrong in public', 'nobody is laughing with you {name}, chat is laughing at the audacity',
+  '{name} built like a tutorial boss people skip', 'fuck around and find out era ended {name}, you just found out',
+  '{name} is irrelevant in 4k and still talking like the main event', 'chat, {name} relevance is a fucking rumor'
+];
+const CLAPBACK_MEAN = {
+  excuse: ['shut up {name}, excuses are just roasts you write yourself', 'that excuse was ass {name}, sit down'],
+  comebackWeak: ['that comeback was fucking weak {name}, run it back or be quiet', 'chat, {name} tried and fumbled, embarrassing'],
+  comebackStrong: ['okay {name} that one landed, dont let it go to your head', 'chat, {name} cooked back once, still losing tho']
+};
+
 const OPENERS = [
   'PACK MODE. {name} volunteered for this, remember that',
   'chat, {name} asked for the pack. no refunds',
@@ -94,12 +136,12 @@ const OPENERS = [
 ];
 const HYPE = [
   'OHHHH', 'chat did yall hear that', 'NAH THAT ONE LANDED', '💀💀💀',
-  'he is COOKED', 'somebody clip that', 'the aura meter is SCREAMING',
+  'he is COOKED', 'somebody clip that', 'chat is SCREAMING',
   'bro is not recovering from that', 'CHAT. CHAT.', 'that was personal'
 ];
 const CALLBACKS = [
   '{name} still recovering from what {other} said', 'and {other} already cooked {name}, this is the sequel',
-  'after {other} line, {name} should have logged off', '{name} aura never recovered from {other}',
+  'after {other} line, {name} should have logged off', '{name} never recovered from {other}',
   'round two and {name} already wobbling, {other} did that'
 ];
 const CLAPBACKS = {
@@ -111,7 +153,7 @@ const CLAPBACKS = {
   laugh: [
     '{name} laughing along, respect, still cooked though',
     'good sport {name}, the pack respects it, the pack continues',
-    '{name} took that one like a champ, aura plus two, still negative'
+    '{name} took that one like a champ, still cooked though'
   ],
   comebackWeak: [
     'that comeback was mid {name}, run it back', 'chat, {name} tried, participation trophy',
@@ -119,11 +161,11 @@ const CLAPBACKS = {
   ],
   comebackStrong: [
     'OKAY {name} that one actually landed, respect', 'chat, {name} cooked back, points awarded',
-    'nah {name} got us with that one, fair', 'the target fights back, aura restored a little'
+    'nah {name} got us with that one, fair', 'the target fights back, ok that one landed'
   ]
 };
 const VERDICTS = [
-  'verdict: {name} survived the pack. aura damaged, dignity intact-ish. all love tho',
+  'verdict: {name} survived the pack. dignity intact-ish. all love tho',
   'final score says {name} took the L but took it like a champ. all love tho',
   'pack complete. {name} is cooked but loved. all love tho',
   'thats the pack. {name} walked in brave and walked out legendary. all love tho'
@@ -172,8 +214,8 @@ export function createPackCooldown({ cooldownMs = PACK_COOLDOWN_MS } = {}) {
 // Session state machine. bots: [{label}] or labels. rounds = bot
 // lines total (clamped 4..16). next() yields one line at a time so
 // chat.js can pace typing/budget; onTargetMessage() queues clapbacks
-// or ends the session. aura starts 100, roasts drain it, comebacks
-// restore it. score: {pack, target}.
+// or ends the session. score: {pack, target} (internal only,
+// acknowledged in words — no meter/score announcements).
 export function createPackSession({
   target, bots = [], rounds = 10, rng = Math.random, vibe = 'normal'
 } = {}) {
@@ -191,7 +233,6 @@ export function createPackSession({
   const used = new Set();
   const queue = []; // pending clapback lines {label, text, role}
   let turn = 0;
-  let aura = 100;
   let ended = null; // 'done' | 'stop' | 'upset'
   const score = { pack: 0, target: 0 };
   const history = []; // {label, text, role}
@@ -204,7 +245,7 @@ export function createPackSession({
     return fill(pick(rng, bank), { name: target.name, like });
   };
   const emit = (label, text, role) => {
-    const entry = { label, text, role, aura, score: { ...score }, turn };
+    const entry = { label, text, role, score: { ...score }, turn };
     history.push(entry);
     return entry;
   };
@@ -230,7 +271,6 @@ export function createPackSession({
     // Callback to an earlier roaster mid-session.
     const earlier = history.filter((h) => h.role === 'sniper');
     if (earlier.length >= 2 && turn % 4 === 2 && rng() < 0.7) {
-      aura = Math.max(0, aura - 8);
       score.pack++;
       const other = earlier[earlier.length - 1].label;
       return emit(sniper,
@@ -243,11 +283,15 @@ export function createPackSession({
       : progress < 0.75 ? cats
         : cats.filter((c) => ['trend', 'clown', 'aura', 'niche', 'gaming'].includes(c));
     const cat = pick(rng, pool.length ? pool : cats);
-    aura = Math.max(0, aura - (6 + Math.round(progress * 8)));
     score.pack++;
-    let text = fresh(ROAST_BANKS[cat]);
-    if (turn % 4 === 0) text += ` (aura meter: ${aura})`;
-    return emit(sniper, text, 'sniper');
+    // Intensity: 0 light, 1 mean, 2 brutal. Vibe sets the floor,
+    // progress escalates; final rounds are always brutal.
+    const floor = vibe === 'chaotic' ? 2 : vibe === 'chill' ? 0 : 1;
+    const intensity = progress >= 0.75 ? 2 : Math.max(floor, progress >= 0.45 ? 1 : floor);
+    const bank = intensity === 2 && rng() < 0.65 ? PACK_BRUTAL
+      : intensity >= 1 && rng() < 0.6 ? PACK_MEAN
+        : ROAST_BANKS[cat];
+    return emit(sniper, fresh(bank), 'sniper');
   }
 
   // Target talks back. Returns {ended, kind, line?} — line is the
@@ -266,7 +310,6 @@ export function createPackSession({
     const label = pick(rng, roles.snipers);
     if (LAUGH_RE.test(t) && t.length <= 40) {
       score.target++;
-      aura = Math.min(100, aura + 4);
       queue.push({ label, text: fresh(CLAPBACKS.laugh), role: 'clapback' });
       return { ended: false, kind: 'laugh' };
     }
@@ -275,17 +318,16 @@ export function createPackSession({
       const strong = t.length >= 30 || /\b(ratio|cooked|negative aura|glazing|npc)\b/i.test(t);
       if (strong) {
         score.target += 2;
-        aura = Math.min(100, aura + 10);
-        queue.push({ label, text: fresh(CLAPBACKS.comebackStrong), role: 'clapback' });
+        queue.push({ label, text: fresh([...CLAPBACKS.comebackStrong, ...CLAPBACK_MEAN.comebackStrong]), role: 'clapback' });
         return { ended: false, kind: 'comeback-strong' };
       }
       score.pack++;
-      queue.push({ label, text: fresh(CLAPBACKS.comebackWeak), role: 'clapback' });
+      queue.push({ label, text: fresh([...CLAPBACKS.comebackWeak, ...CLAPBACK_MEAN.comebackWeak]), role: 'clapback' });
       return { ended: false, kind: 'comeback-weak' };
     }
     if (EXCUSE_RE.test(t)) {
       score.pack++;
-      queue.push({ label, text: fresh(CLAPBACKS.excuse), role: 'clapback' });
+      queue.push({ label, text: fresh([...CLAPBACKS.excuse, ...CLAPBACK_MEAN.excuse]), role: 'clapback' });
       return { ended: false, kind: 'excuse' };
     }
     return { ended: false, kind: 'ignored' };
@@ -296,7 +338,6 @@ export function createPackSession({
     next, onTargetMessage,
     stop: () => { ended = ended ?? 'stop'; },
     get ended() { return ended; },
-    get aura() { return aura; },
     get score() { return { ...score }; },
     get history() { return [...history]; },
     get turnsLeft() { return Math.max(0, total - turn); }
@@ -307,6 +348,8 @@ export function createPackSession({
 // variants), for the 300k proof alongside lines.js.
 export function packLineSpace() {
   const cores = Object.values(ROAST_BANKS).reduce((n, a) => n + a.length, 0)
+    + PACK_MEAN.length + PACK_BRUTAL.length
+    + Object.values(CLAPBACK_MEAN).reduce((n, a) => n + a.length, 0)
     + OPENERS.length + HYPE.length + CALLBACKS.length
     + Object.values(CLAPBACKS).reduce((n, a) => n + a.length, 0)
     + VERDICTS.length + RESPECT_STOP.length + CHECK_IN.length;

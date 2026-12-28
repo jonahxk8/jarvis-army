@@ -66,6 +66,8 @@ export function guildCfg(guildId) {
   g.welcome ??= { enabled: true, channelId: null };
   g.welcome.enabled ??= true;
   g.welcome.channelId ??= null;
+  // Join-to-create voice lobby (!jtc #channel [min] [max]).
+  g.jtc ??= null;
   return g;
 }
 

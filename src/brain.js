@@ -138,7 +138,7 @@ export function buildSystemPrompt(rec, {
     others.length ? `Other bots here: ${others.join(', ')}. Bicker/back them by name when it fits.` : null,
     personSnippet ? `About the person talking: ${personSnippet}. Use it sparingly, never list it.` : null,
     sentiment ? `Their mood reads ${sentiment.mood}. ${sentiment.mood === 'venting' || sentiment.mood === 'sad' ? 'Supportive only, zero roasting.' : 'Match their energy.'}` : null,
-    `Channel vibe: ${vibe}. ${vibe === 'chill' ? 'Keep it low-key.' : vibe === 'chaotic' ? 'High energy, quick lines.' : 'Normal group chat.'}`,
+    `Channel vibe: ${vibe}. ${vibe === 'chill' ? 'Keep it low-key, light teasing only.' : vibe === 'chaotic' ? 'Brutal roast energy when roasting/clapping back: profanity ok, genuinely disrespectful about what people say/do, never slurs or protected traits.' : 'Mean group-chat energy when roasting/clapping back: sharp and disrespectful, profanity ok sometimes, never slurs or protected traits.'}`,
     trendsSummary(ownerTrends),
     contextSummary ? `Recent chat:\n${contextSummary}` : null,
     'Reply like a human texting: 1 short message, lowercase casual slang, fragments ok.',

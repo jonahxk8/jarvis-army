@@ -99,11 +99,16 @@ default TTS is free.
   into banter/replies). To update the built-in bank, edit
   `src/trends.js`. Trend density scales with `!vibe`.
 - **Pack mode** (`src/pack.js`): the whole army teams up and roasts
-  one volunteer — opener, snipers, hype man, callbacks, aura meter,
+  one volunteer — opener, snipers, hype man, callbacks,
   closer verdict ("all love tho"). Owner: `!pack @user [rounds]`.
   Anyone: `jarvis pack me` / `jarvis roast me` (self only, ever).
-  The target can fight back — good comebacks score and get respect,
-  excuses get clapped back. Guardrails: playful only, hard round
+  The target can fight back — good comebacks get acknowledged in
+  words, excuses get clapped back meaner. No aura meter/score
+  announcements. Roasts are genuinely mean (profanity included);
+  `!vibe` scales meanness everywhere (chill light teasing, normal
+  mean, chaotic brutal) and pack always escalates to brutal by
+  the final rounds. Hard lines: no slurs, no protected traits,
+  no appearance/body cruelty, no sensitive info. Guardrails: hard round
   cap (16), per-target cooldown (10m), one pack per channel, budget
   respected, and the target saying **stop / uncle / chill** ends it
   instantly; genuinely upset signals drop the bit and check in.
@@ -180,7 +185,7 @@ default TTS is free.
 | `src/games.js` | Would-you-rather, debate, roast battle, story, rate, poll — pure, tested |
 | `src/lines-extra.js` | Extra line-bank cores merged into `lines.js` |
 | `src/trends.js` | Slang + 12 niche packs, per-bot favorites, owner trends — pure, tested |
-| `src/pack.js` | Pack-mode roast state machine: roles, aura, comebacks, guardrails — pure, tested |
+| `src/pack.js` | Pack-mode roast state machine: roles, comebacks, guardrails — pure, tested |
 | `src/presence.js` | Alive presence logic: status bank/selection, sleep windows + night-watch guard, pfp validation/download — pure, tested |
 | `src/alive.js` | Presence runtime: rotation heartbeat, sleep transitions, wake overrides |
 | `src/welcome.js` | Welcome squad logic: line bank, join batching/cooldowns, greeter election — pure, tested |
@@ -375,6 +380,8 @@ since adding bots means pasting raw tokens.
 | --- | --- |
 | `!help` | This list, in Discord |
 | `!jvc` | Bring the whole army into your voice channel |
+| `!jvc <n>` | Bring a group of n bots into your voice channel (staggered) |
+| `!jtc <#voice> [min] [max]` | Join-to-create lobby: joining it spawns a temp vc, moves you there, and a group of min–max awake bots (default 3–5) trickles in; temp deletes when empty. Needs Manage Channels + Move Members on mother, else the group just joins the lobby. `!jtc off`, `!jtc` shows config |
 | `!summon <label>` | One bot to your channel |
 | `!leave` | Everyone out of voice |
 | `!vcfollow [off]` | Army follows you between voice channels (survives restarts) |
@@ -394,7 +401,7 @@ since adding bots means pasting raw tokens.
 | `!rename <old-label\|@bot> <new name...>` | Rename a bot for real: sets its **server nickname** in every server it's in (multi-word, up to 32 chars). Internal label becomes a unique slug of the name; old label still works for commands/wake. `!rename <old> reset` clears the nickname back to default |
 | `!pitch <label> <0.7-1.4>` | Set a bot's voice pitch |
 | `!reset` | Wipe conversation memory and sessions |
-| `!vibe chill\|normal\|chaotic` | Channel energy: scales banter, chime-ins, ambient, roast heat (budget still caps) |
+| `!vibe chill\|normal\|chaotic` | Channel energy + roast meanness: light / mean / brutal (budget still caps) |
 | `!speed slow\|normal\|fast\|instant\|<0.25-4>` | Chat speed in this channel: scales typing/split/banter/convo/game/pack/chime-in pacing. `!speed` shows current, `!speed global <...>` sets everywhere, `!speed reset` clears the channel override. Pacing only — the per-channel message budget and cooldowns still apply, even on instant |
 | `!presence [on\|off\|shuffle\|<bot> <status...>]` | Rotating statuses: list, toggle, re-roll all, or pin one bot's status (`!presence <bot> auto` unpins). Default on, rotates every 10–25m staggered |
 | `!pfp <bot\|all> <image-url>` | Set a bot's avatar (or attach an image). `!pfp <bot>` shows it, `!pfp <bot> reset` restores the original. Discord allows roughly 2 avatar changes/hour per bot |

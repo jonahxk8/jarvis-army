@@ -29,6 +29,10 @@ import {
 } from './presence.js';
 import { normalizeWelcomeConfig, parseWelcomeArgs } from './welcome.js';
 import { parseRepeatArgs } from './repeat.js';
+import {
+  jtcDecision, normalizeJtc, parseJtcArgs, selectGroup,
+  staggerDelays, tempChannelName
+} from './jtc.js';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 export const followers = new Set();
@@ -62,9 +66,9 @@ const fmtUptime = (sec) => {
 function helpText() {
   const p = config.prefix;
   return [
-    `**voice** — ${p}jvc · ${p}summon <label> · ${p}leave · ${p}vcfollow [off] · ${p}vcmute/${p}vcunmute · ${p}listen <label|all|off> · ${p}say <label> <words> · ${p}mock [words]`,
+    `**voice** — ${p}jvc [n] · ${p}jtc <#voice> [min] [max] (join-to-create lobby: group joins you) · ${p}jtc off · ${p}summon <label> · ${p}leave · ${p}vcfollow [off] · ${p}vcmute/${p}vcunmute · ${p}listen <label|all|off> · ${p}say <label> <words> · ${p}mock [words]`,
     `**chat** — ${p}chat [@user] [label] · ${p}endchat · ${p}convo [turns] [topic] · ${p}stopconvo · ${p}react [emoji]`,
-    `**modes** (this channel) — ${p}interact [off|all on|all off] · ${p}ai [off] · ${p}reactmode [off] · ${p}autochat [on|off|auto] · ${p}vibe chill|normal|chaotic · ${p}speed slow|normal|fast|instant|<0.25-4> (here; ${p}speed global <...> everywhere, ${p}speed reset clears) · ${p}rate <0.02-1>`,
+    `**modes** (this channel) — ${p}interact [off|all on|all off] · ${p}ai [off] · ${p}reactmode [off] · ${p}autochat [on|off|auto] · ${p}vibe chill|normal|chaotic (also roast meanness: light/mean/brutal) · ${p}speed slow|normal|fast|instant|<0.25-4> (here; ${p}speed global <...> everywhere, ${p}speed reset clears) · ${p}rate <0.02-1>`,
     '**anyone can start games** — say `jarvis would you rather` · `jarvis debate <topic>` · `jarvis roast battle` · `jarvis story` · `jarvis rate <thing>` · `jarvis poll <a> or <b>`',
     '**privacy** — say `jarvis forget me` and the army wipes what it remembers about you',
     `**pack** — ${p}pack @user [rounds] (army roasts a volunteer; anyone can say \`jarvis pack me\`, target can say stop anytime)`,
@@ -160,6 +164,7 @@ export async function route(msg) {
         ...(aliveStats().membersLimited
           ? [`⚠️ ${aliveStats().membersLimited} bot(s) lack the GuildMembers intent — welcome join events rely on mother; enable Server Members Intent in the Developer Portal for every app`]
           : []),
+        (() => { const g = msg.guildId ? guildCfg(msg.guildId) : null; const j = normalizeJtc(g?.jtc); const me = msg.guild?.members?.me; const perms = me?.permissions; const missing = j && perms ? ['ManageChannels', 'MoveMembers'].filter((x) => !perms.has(x)) : []; return `jtc — ${j ? `lobby <#${j.channelId}> group ${j.min}-${j.max}` : 'not set (!jtc #voice)'} · ${jtcTemps.size} temp vc(s) live${missing.length ? ` · ⚠️ mother missing ${missing.join(' + ')} — group joins lobby instead of creating a temp vc` : ''}`; })(),
         `uptime ${fmtUptime(process.uptime())} · prefix ${config.prefix} · max bots ${config.maxBots}`
       ].join('\n'));
     }
@@ -475,7 +480,44 @@ export async function route(msg) {
       const ch = msg.member?.voice?.channel;
       if (!ch) return msg.reply('get in a voice channel first.');
       await msg.react('⏳');
+      const n = Math.round(Number(rest[0]));
+      if (Number.isFinite(n) && n > 0) {
+        const { brought } = await joinGroup(ch.id, n, { wake: true });
+        return msg.reply(`brought a group of ${brought} into ${ch.name}.`);
+      }
       return msg.reply(`brought ${await joinAll(ch.id, { wake: true })} online into ${ch.name}.`);
+    }
+
+    case 'jtc': {
+      if (!msg.guildId) return msg.reply('join-to-create is per-server — use this in a server.');
+      const parsedJtc = parseJtcArgs(arg);
+      const usage = `usage: ${config.prefix}jtc <#voice-channel> [min] [max] · ${config.prefix}jtc off · ${config.prefix}jtc shows config`;
+      const g = guildCfg(msg.guildId);
+      const current = normalizeJtc(g.jtc);
+      if (parsedJtc.action === 'show') {
+        return msg.reply(current
+          ? `join-to-create lobby is <#${current.channelId}> — joining it spawns a temp vc with a group of ${current.min}-${current.max} bots. ${config.prefix}jtc off to disable.`
+          : `join-to-create not set here. ${usage}`);
+      }
+      if (parsedJtc.action === 'off') {
+        g.jtc = null; saveState();
+        return msg.reply('join-to-create off here.');
+      }
+      if (parsedJtc.action === 'usage') return msg.reply(usage);
+      const lobby = msg.guild.channels.cache.get(parsedJtc.channelId);
+      if (!lobby || lobby.type !== 2) {
+        return msg.reply('that is not a voice channel in this server.');
+      }
+      g.jtc = { channelId: parsedJtc.channelId, min: parsedJtc.min, max: parsedJtc.max };
+      saveState();
+      const me = msg.guild.members.me;
+      const missing = ['ManageChannels', 'MoveMembers']
+        .filter((x) => me && !me.permissions.has(x));
+      return msg.reply(
+        `join-to-create set: anyone joining <#${parsedJtc.channelId}> gets a temp vc + a group of ${parsedJtc.min}-${parsedJtc.max} bots.` +
+        (missing.length
+          ? ` ⚠️ mother is missing ${missing.join(' + ')} — until granted, the group will just join the lobby instead.`
+          : ''));
     }
 
     case 'summon': {
@@ -572,7 +614,7 @@ export async function route(msg) {
     case 'vibe': {
       const word = (arg || '').toLowerCase().trim();
       if (!['chill', 'normal', 'chaotic'].includes(word)) {
-        return msg.reply(`usage: ${config.prefix}vibe chill|normal|chaotic — scales banter, chime-ins, ambient, roast heat (budget still caps spam)`);
+        return msg.reply(`usage: ${config.prefix}vibe chill|normal|chaotic — scales banter, chime-ins, ambient + roast meanness (chill light, normal mean, chaotic brutal; pack always escalates)`);
       }
       const c = cfg(msg.channelId);
       c.vibe = normalizeVibe(word);
@@ -633,7 +675,7 @@ export async function route(msg) {
         likes: (person?.likes ?? []).map((l) => l.value)
       }, rounds, { wakeSleeping: true });
       if (result === 'busy') return msg.reply('a pack is already running here');
-      if (result === 'cooldown') return msg.reply('that target is on pack cooldown, let their aura recover');
+      if (result === 'cooldown') return msg.reply('that target is on pack cooldown, give it a minute');
       if (result === 'empty') return msg.reply('no bots online to pack with');
       return undefined;
     }
@@ -769,7 +811,125 @@ export async function route(msg) {
   }
 }
 
+// --- Join-to-create runtime -------------------------------------
+// Mother client only (index.js wires VoiceStateUpdate on mother),
+// so army clients never double-create temps. temps: channelId ->
+// {channelId, guildId, ownerId, botIds}
+export const jtcTemps = new Map();
+const jtcBusy = new Set(); // userIds mid-creation (dedupe rapid joins)
+
+// Bring a group of n bots into a voice channel, staggered.
+export async function joinGroup(channelId, n, { wake = false, isOwner = false } = {}) {
+  const awakeIds = new Set(awakeRecords(store.all()).map((r) => r.id));
+  const candidates = [...live.entries()].map(([id, client]) => ({
+    id, client, rec: store.byId(id),
+    asleep: !awakeIds.has(id),
+    inVoice: Boolean(client.user?.id && connections.has(client.user.id)
+      && connections.get(client.user.id).joinConfig.channelId !== channelId)
+  })).filter((c) => c.rec?.enabled);
+  const picked = selectGroup(candidates, {
+    min: n, max: n, isOwner: isOwner || wake
+  });
+  const delays = staggerDelays(picked.length);
+  let brought = 0;
+  for (let i = 0; i < picked.length; i++) {
+    const { client, rec, asleep } = picked[i];
+    if (asleep && wake) wakeBot(rec);
+    await sleep(delays[i]);
+    try {
+      await join(client, channelId);
+      if (rec.listener) attachEars(client, rec);
+      brought++;
+      if (brought === 1) {
+        // One light voice greeting, no text spam.
+        setTimeout(() => speak(client, 'yo, we pulled up', rec.pitch ?? 1), 1200);
+      }
+    } catch { /* bot may lack access to that vc; group continues */ }
+  }
+  return { brought, botIds: picked.map((c) => c.id) };
+}
+
+async function handleJtc(oldS, newS) {
+  const guild = newS.guild ?? oldS.guild;
+  if (!guild) return;
+  const g = guildCfg(guild.id);
+  const jtc = normalizeJtc(g.jtc);
+  // Humans left in the old channel (for temp cleanup decision).
+  let humansInOld = null;
+  if (oldS.channelId && jtcTemps.has(oldS.channelId)) {
+    const oldCh = guild.channels.cache.get(oldS.channelId);
+    humansInOld = oldCh
+      ? [...oldCh.members.values()].filter((m) => !m.user.bot).length
+      : 0;
+  }
+  const decision = jtcDecision({
+    config: jtc, temps: jtcTemps, guildId: guild.id,
+    userId: newS.id, isBot: Boolean(newS.member?.user?.bot),
+    oldChannelId: oldS.channelId, newChannelId: newS.channelId,
+    humansInOld
+  });
+  if (decision.action === 'cleanup') {
+    const temp = decision.temp;
+    jtcTemps.delete(temp.channelId);
+    for (const botId of temp.botIds ?? []) {
+      const c = live.get(botId);
+      if (c) leave(c);
+    }
+    const ch = guild.channels.cache.get(temp.channelId);
+    await ch?.delete('join-to-create: empty').catch(() => {});
+    return;
+  }
+  if (decision.action === 'move-existing') {
+    await newS.member?.voice?.setChannel(decision.temp.channelId).catch(() => {});
+    return;
+  }
+  if (decision.action !== 'create') return;
+  if (jtcBusy.has(newS.id)) return;
+  jtcBusy.add(newS.id);
+  try {
+    const lobby = guild.channels.cache.get(jtc.channelId);
+    const member = newS.member;
+    if (!lobby || !member) return;
+    const isOwner = newS.id === config.ownerId;
+    const count = jtc.min + Math.floor(Math.random() * (jtc.max - jtc.min + 1));
+    let targetId = lobby.id; // fallback: group joins the lobby
+    let temp = null;
+    try {
+      temp = await guild.channels.create({
+        name: tempChannelName(member.displayName ?? member.user.username),
+        type: 2, // GuildVoice
+        parent: lobby.parentId ?? undefined,
+        permissionOverwrites: lobby.permissionOverwrites?.cache
+          ? [...lobby.permissionOverwrites.cache.values()].map((o) => ({
+            id: o.id, allow: o.allow, deny: o.deny, type: o.type
+          }))
+          : undefined,
+        reason: 'join-to-create'
+      });
+      await member.voice.setChannel(temp.id);
+      targetId = temp.id;
+    } catch {
+      // Missing Manage Channels / Move Members: never crash, the
+      // group simply joins the lobby VC instead (!doctor explains).
+      if (temp) await temp.delete().catch(() => {});
+      temp = null;
+      targetId = lobby.id;
+    }
+    const { botIds } = await joinGroup(targetId, count, { isOwner });
+    if (temp) {
+      jtcTemps.set(temp.id, {
+        channelId: temp.id, guildId: guild.id,
+        ownerId: newS.id, botIds
+      });
+    }
+  } finally {
+    jtcBusy.delete(newS.id);
+  }
+}
+
 export async function onVoiceState(oldS, newS) {
+  // Join-to-create first (any human), then owner vcfollow.
+  await handleJtc(oldS, newS).catch(() => {});
   if (newS.id !== config.ownerId || !newS.channelId) return;
   for (const id of followers) {
     const c = live.get(id);

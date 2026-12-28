@@ -4,7 +4,7 @@
 // dogs"). chat.js runs them with cooldowns + the message budget;
 // owner stops them with !stopconvo / !quiet.
 
-import { generateLine, hashSeed, seededRng, voiceFor } from './lines.js';
+import { generateLine, hashSeed, meanCategory, seededRng, voiceFor } from './lines.js';
 import { opinionFor, opinionLabel, relationship } from './social.js';
 
 const pick = (rng, arr) => arr[Math.floor(rng() * arr.length) % arr.length];
@@ -125,16 +125,17 @@ export function debateLines(cast, topic, { rng = Math.random, botSocial = {}, tu
   return { lines, sides };
 }
 
-// Roast battle: bots roast each other, light only (bank is friendly).
-export function roastBattle(cast, { rng = Math.random, turns = 6 } = {}) {
+// Roast battle: bots roast each other. Meanness scales with vibe
+// (chill light, normal mean, chaotic brutal) via meanCategory.
+export function roastBattle(cast, { rng = Math.random, turns = 6, vibe = 'normal' } = {}) {
   const lines = [{
     label: labelOf(cast[0]),
-    text: 'roast battle. light roasts only, chat judges. go'
+    text: vibe === 'chill' ? 'roast battle. light roasts, chat judges. go' : 'roast battle. no mercy, chat judges. go'
   }];
   for (let i = 0; i < turns; i++) {
     const bot = cast[i % cast.length];
     const target = cast[(i + 1) % cast.length];
-    const text = voiceFor(bot).line('roast', { name: labelOf(target) });
+    const text = voiceFor(bot).line(meanCategory('roast', vibe, rng), { name: labelOf(target) });
     lines.push({
       label: labelOf(bot),
       text: rng() < 0.5 ? `${labelOf(target)}, ${text}` : text

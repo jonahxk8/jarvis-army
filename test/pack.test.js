@@ -1,4 +1,4 @@
-// Pack mode: choreography/roles, aura+score, comeback handling,
+// Pack mode: choreography/roles, score, comeback handling,
 // stop/upset guardrails, cooldown, self-volunteer trigger only.
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -20,7 +20,7 @@ test('trigger: self-volunteer only', () => {
   assert.equal(parsePackTrigger('roast him'), null);
 });
 
-test('choreography: opener, snipers, hype, verdict, aura drains', () => {
+test('choreography: opener, snipers, hype, verdict, no aura meter', () => {
   const s = session();
   const lines = [];
   let entry;
@@ -33,7 +33,8 @@ test('choreography: opener, snipers, hype, verdict, aura drains', () => {
   assert.equal(last.role, 'closer');
   assert.match(last.text, /all love/);
   assert.equal(s.ended, 'done');
-  assert.ok(s.aura < 100, `aura ${s.aura}`);
+  assert.equal(s.aura, undefined);
+  assert.ok(lines.every((l) => !/aura meter/i.test(l.text)), 'no aura meter announcements');
   assert.ok(s.score.pack > 0);
   // No repeated roast lines inside one pack.
   const texts = lines.map((l) => l.text);
