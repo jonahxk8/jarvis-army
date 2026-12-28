@@ -1,27 +1,58 @@
-import { store } from './store.js';
 import { cfg } from './state.js';
 import { speak } from './voice.js';
 import { maySpeak, think } from './brain.js';
-import { log } from './core.js';
+import { config, log } from './core.js';
+import { claimSlot, pruneMap } from './util.js';
+import {
+  AMBIENT_COOLDOWN_MAX_MS, AMBIENT_COOLDOWN_MIN_MS, CONTINUITY_MS,
+  USER_COOLDOWN_MS, decideInteraction, electResponder, isAmbientWorthy,
+  isCommandLike, isQuestion, isStopPhrase, parseWake
+} from './interact.js';
 
 const sessions = new Map();
-const claimed = new Map();
 const reactCount = new Map();
 const running = new Set();
+const stopRequested = new Set();
 
-const MAX_REPLIES_PER_MSG = 2;
+// Interaction bookkeeping, all bounded and in-process: one shared
+// plan per human message (so the army elects one responder instead of
+// piling on), who spoke last, who a user last talked to, cooldowns,
+// and recent bot message ids for reply-to continuity.
+const plans = new Map(); // msgId -> { at, promise }
+const lastSpokeAt = new Map(); // botId -> timestamp
+const partner = new Map(); // `${channelId}:${userId}` -> { botId, at }
+const userCooldown = new Map(); // userId -> timestamp of last direct reply
+const ambientNextAt = new Map(); // channelId -> earliest next ambient reply
+const botMessages = new Map(); // msgId -> { botId, at }
+
 const MAX_REACTIONS_PER_MSG = 3;
 const SESSION_TTL = 15 * 60_000;
+const CLAIM_TTL = 60 * 60_000;
+const CLAIM_MAX = 500;
+const PLAN_TTL = 5 * 60_000;
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const humanDelay = (t) => Math.min(4000, 400 + t.length * 22) + Math.random() * 700;
 
 const claim = (map, id, cap) => {
-  const n = map.get(id) ?? 0;
-  if (n >= cap) return false;
-  map.set(id, n + 1);
-  return true;
+  pruneMap(map, { maxAgeMs: CLAIM_TTL, maxSize: CLAIM_MAX });
+  return claimSlot(map, id, cap);
 };
+
+// army.js registers how to list live bots ({ id, label, discordId,
+// client, rec }); chat.js must not import army.js (circular). Until
+// registered, the bot that received the message is the whole pool.
+let responderPool = null;
+export function setResponderPool(fn) { responderPool = fn; }
+
+function poolFor(client, rec) {
+  const pool = responderPool?.() ?? [];
+  const entries = pool.filter((e) => e?.id && e?.client && e?.rec);
+  if (entries.some((e) => e.id === rec.id)) return entries;
+  return [...entries, {
+    id: rec.id, label: rec.label, discordId: client.user?.id, client, rec
+  }];
+}
 
 export function startSession(channelId, userId, botId, turns = 10) {
   sessions.set(`${channelId}:${userId}`, {
@@ -30,7 +61,13 @@ export function startSession(channelId, userId, botId, turns = 10) {
 }
 
 export function endSession(channelId, userId) {
-  sessions.delete(`${channelId}:${userId}`);
+  return sessions.delete(`${channelId}:${userId}`);
+}
+
+export function endAllSessions() {
+  const n = sessions.size;
+  sessions.clear();
+  return n;
 }
 
 export function sessionOf(channelId, userId) {
@@ -41,86 +78,274 @@ export function sessionOf(channelId, userId) {
   return s;
 }
 
-export const sessionCount = () => sessions.size;
+function pruneSessions() {
+  const now = Date.now();
+  for (const [k, s] of sessions) if (now > s.expires) sessions.delete(k);
+}
+
+export const sessionCount = () => { pruneSessions(); return sessions.size; };
 export const isBusy = (channelId) => running.has(channelId);
+export const convoCount = () => running.size;
+export const interactionStats = () => ({
+  partners: partner.size, trackedBotMessages: botMessages.size
+});
+
+// Ask a running convo to stop after its current line. Returns false
+// when nothing is running in that channel.
+export function stopConvo(channelId) {
+  if (!running.has(channelId)) return false;
+  stopRequested.add(channelId);
+  return true;
+}
+
+export function stopAllConvos() {
+  let n = 0;
+  for (const id of running) { stopRequested.add(id); n++; }
+  return n;
+}
+
+function noteBotMessage(msgId, botId) {
+  if (!msgId || !botId) return;
+  botMessages.delete(msgId);
+  botMessages.set(msgId, { botId, at: Date.now() });
+  pruneMap(botMessages, { maxAgeMs: CLAIM_TTL, maxSize: CLAIM_MAX });
+}
+
+// Strip army-bot mentions; turn human mentions into @names so the
+// brain sees people, not raw IDs.
+function cleanText(msg, pool, raw = msg.content) {
+  const botIds = new Set(pool.map((e) => e.discordId).filter(Boolean));
+  return String(raw ?? '').replace(/<@!?(\d+)>/g, (whole, id) => {
+    if (botIds.has(id)) return '';
+    const user = msg.mentions?.users?.get?.(id);
+    return user ? `@${user.username}` : whole;
+  }).replace(/\s+/g, ' ').trim();
+}
+
+const brainText = (msg, text) =>
+  text || (msg.attachments?.size ? 'sent an attachment' : 'hello');
+
+// Which army bot authored the message this one replies to, if any.
+// Tracked ids first (no API call); fetch as fallback (restart, or a
+// message from before tracking). Any failure just means "not a
+// reply-to trigger" — wake/mention/ambient still get their chance.
+async function replyToBotId(msg, pool) {
+  const refId = msg.reference?.messageId;
+  if (!refId) return null;
+  const tracked = botMessages.get(refId)?.botId;
+  if (tracked && pool.some((e) => e.id === tracked)) return tracked;
+  const ref = await msg.channel?.messages?.fetch?.(refId).catch(() => null);
+  if (!ref?.author?.bot) return null;
+  return pool.find((e) => e.discordId === ref.author.id)?.id ?? null;
+}
+
+// Compute the one shared plan for a human message. Runs once, in
+// whichever bot's handler gets there first; every other bot awaits
+// the same plan and only the elected/target bot acts. Cooldowns,
+// session turns, continuity and last-spoke are reserved here so a
+// burst of messages can't double-spend them.
+async function planFor(client, rec, msg) {
+  const now = Date.now();
+  const pool = poolFor(client, rec);
+  const isDM = !msg.guildId;
+  const c = isDM ? null : cfg(msg.channelId);
+  const pinned = isDM ? null : sessionOf(msg.channelId, msg.author.id);
+  const wake = parseWake(msg.content, pool.map((e) => e.label));
+  const mentionedIds = new Set(
+    [...(msg.mentions?.users?.keys?.() ?? [])]
+      .filter((id) => pool.some((e) => e.discordId === id)));
+  const replyToId = isDM || pinned ? null : await replyToBotId(msg, pool);
+  const partnerKey = `${msg.channelId}:${msg.author.id}`;
+  const recent = partner.get(partnerKey);
+  const preferredId = recent && now - recent.at < CONTINUITY_MS ? recent.botId : null;
+  const cooldownReady = msg.author.id === config.ownerId
+    || now - (userCooldown.get(msg.author.id) ?? 0) >= USER_COOLDOWN_MS;
+
+  const verdict = decideInteraction({
+    isBot: false,
+    isDM,
+    commandLike: isCommandLike(msg.content, config.prefix),
+    interact: isDM ? true : c.interact !== false,
+    replyMode: Boolean(c?.reply),
+    session: Boolean(pinned),
+    stopPhrase: isStopPhrase(msg.content),
+    replyToArmyBot: Boolean(replyToId),
+    wake,
+    mentioned: mentionedIds.size > 0,
+    ambientWorthy: isAmbientWorthy(msg.content),
+    question: isQuestion(msg.content),
+    roll: Math.random(),
+    ambientReady: now >= (ambientNextAt.get(msg.channelId) ?? 0),
+    userCooldownReady: cooldownReady
+  });
+
+  const plan = {
+    ...verdict, targetBotId: null, text: '', reactAllowed: false
+  };
+  if (verdict.action === 'ignore') {
+    // Reactions are their own mode: they still fire when interaction
+    // is off or ambient passed, never on commands or cooldown blocks.
+    plan.reactAllowed = !isDM && Boolean(c?.react)
+      && verdict.reason !== 'command' && verdict.reason !== 'user-cooldown';
+    return plan;
+  }
+
+  // Resolve the verdict's target into one concrete bot.
+  let entry = null;
+  if (verdict.target === 'dm') entry = pool.find((e) => e.id === rec.id);
+  else if (verdict.target === 'session') {
+    entry = pool.find((e) => e.id === pinned.botId)
+      ?? electResponder(pool, { preferredId, lastSpokeAt });
+    if (entry && verdict.action === 'reply') pinned.botId = entry.id;
+  }
+  else if (verdict.target === 'reply-to') entry = pool.find((e) => e.id === replyToId);
+  else if (verdict.target === 'label') {
+    entry = pool.find((e) => String(e.label).toLowerCase() === wake.label);
+  } else if (verdict.target === 'mentioned') {
+    entry = electResponder(
+      pool.filter((e) => mentionedIds.has(e.discordId)),
+      { preferredId, lastSpokeAt });
+  } else entry = electResponder(pool, { preferredId, lastSpokeAt });
+
+  if (!entry) return { ...plan, action: 'ignore', reason: 'no-responder' };
+  plan.targetBotId = entry.id;
+  plan.text = brainText(msg, cleanText(msg, pool,
+    wake ? wake.text : msg.content));
+
+  // Reserve the side effects.
+  if (verdict.action === 'end-session') {
+    endSession(msg.channelId, msg.author.id);
+  } else if (verdict.reason === 'session') {
+    pinned.left--;
+    pinned.expires = now + SESSION_TTL;
+    if (pinned.left <= 0) endSession(msg.channelId, msg.author.id);
+  }
+  if (['dm', 'reply-to', 'wake', 'wake-label', 'mention'].includes(verdict.reason)) {
+    userCooldown.set(msg.author.id, now);
+    pruneMap(userCooldown, { maxAgeMs: CLAIM_TTL, maxSize: CLAIM_MAX, now });
+  }
+  if (verdict.reason === 'ambient') {
+    ambientNextAt.set(msg.channelId, now + AMBIENT_COOLDOWN_MIN_MS
+      + Math.random() * (AMBIENT_COOLDOWN_MAX_MS - AMBIENT_COOLDOWN_MIN_MS));
+    pruneMap(ambientNextAt, { maxAgeMs: CLAIM_TTL, maxSize: CLAIM_MAX, now });
+  }
+  lastSpokeAt.set(entry.id, now);
+  partner.delete(partnerKey);
+  partner.set(partnerKey, { botId: entry.id, at: now });
+  pruneMap(partner, { maxAgeMs: CONTINUITY_MS, maxSize: CLAIM_MAX, now });
+  return plan;
+}
+
+function sharedPlan(client, rec, msg) {
+  pruneMap(plans, { maxAgeMs: PLAN_TTL, maxSize: CLAIM_MAX });
+  let entry = plans.get(msg.id);
+  if (!entry) {
+    entry = {
+      at: Date.now(),
+      promise: planFor(client, rec, msg).catch((e) => {
+        log.error('chat plan', e.message);
+        return null;
+      })
+    };
+    plans.set(msg.id, entry);
+  }
+  return entry.promise;
+}
 
 export async function onMessage(client, rec, msg) {
-  const c = cfg(msg.channelId);
-
   if (msg.author.bot) {
-    if (msg.author.id === client.user.id) return;
+    if (msg.author.id === client.user.id || !msg.guildId) return;
+    // Replies to humans are interaction, not banter fodder — without
+    // this, autochat bots pile onto every wake/ambient answer.
+    if (msg.reference?.messageId) return;
+    const c = cfg(msg.channelId);
     if (!c.autoChat || !maySpeak(rec, 9000)) return;
     await line(client, rec, msg, msg.content, { replyTo: false });
     return;
   }
 
-  const pinned = sessionOf(msg.channelId, msg.author.id);
-  if (pinned) {
-    if (pinned.botId !== rec.id) return;
-    pinned.left--;
-    if (pinned.left <= 0) endSession(msg.channelId, msg.author.id);
-    await line(client, rec, msg, msg.content, { replyTo: true });
+  const plan = await sharedPlan(client, rec, msg);
+  if (!plan) return;
+
+  if (plan.action === 'ignore') {
+    // Roll first, claim second — a failed roll must not burn one of
+    // the message's reaction slots for bots that would have reacted.
+    const c = msg.guildId ? cfg(msg.channelId) : null;
+    if (plan.reactAllowed && c && Math.random() < c.reactRate
+      && claim(reactCount, msg.id, MAX_REACTIONS_PER_MSG)) {
+      await sleep(Math.random() * 1600);
+      const emoji = c.emojis[Math.floor(Math.random() * c.emojis.length)];
+      await msg.react(emoji).catch(() => {});
+    }
     return;
   }
 
-  if (msg.mentions.users.has(client.user.id)) {
-    if (!maySpeak(rec, 4000)) return;
-    if (!claim(claimed, msg.id, MAX_REPLIES_PER_MSG)) return;
-    await line(client, rec, msg, msg.content.replace(/<@!?\d+>/g, '').trim(), { replyTo: true });
+  if (plan.targetBotId !== rec.id) return; // another bot has this one
+
+  if (plan.action === 'end-session') {
+    const sent = await msg.channel.send({
+      content: 'Understood. Standing down.',
+      reply: { messageReference: msg.id, failIfNotExists: false }
+    }).catch(() => null);
+    noteBotMessage(sent?.id, rec.id);
     return;
   }
 
-  if (c.reply && Math.random() < 0.4) {
-    if (!maySpeak(rec, 15000)) return;
-    if (!claim(claimed, msg.id, 1)) return;
-    await line(client, rec, msg, msg.content, { replyTo: true });
-    return;
-  }
-
-  if (c.react && claim(reactCount, msg.id, MAX_REACTIONS_PER_MSG)) {
-    if (Math.random() > c.reactRate) return;
-    await sleep(Math.random() * 1600);
-    const emoji = c.emojis[Math.floor(Math.random() * c.emojis.length)];
-    await msg.react(emoji).catch(() => {});
-  }
+  await line(client, rec, msg, plan.text, { replyTo: true });
 }
 
 export async function line(client, rec, msg, text, { replyTo = true } = {}) {
   const channel = msg.channel;
   try {
+    if (channel.partial) await channel.fetch().catch(() => {});
     await channel.sendTyping().catch(() => {});
     const reply = await think(rec, {
       speaker: msg.member?.displayName ?? msg.author.username,
-      text: text || 'you said nothing'
+      text: text || 'hello',
+      contextId: msg.guildId ? `text:${msg.channelId}` : `dm:${msg.author.id}`
     });
     await sleep(humanDelay(reply));
-    await channel.send(replyTo
+    const sent = await channel.send(replyTo
       ? { content: reply, reply: { messageReference: msg.id, failIfNotExists: false } }
       : { content: reply });
+    noteBotMessage(sent?.id, rec.id);
+    lastSpokeAt.set(rec.id, Date.now());
   } catch (e) { log.error('chat', e.message); }
 }
 
-export async function runConvo(channel, recA, recB, turns, { speakVoice = false, clients = new Map() } = {}) {
+export async function runConvo(channel, recA, recB, turns,
+  { speakVoice = false, clients = new Map(), topic = null } = {}) {
   if (running.has(channel.id)) return 0;
   running.add(channel.id);
+  stopRequested.delete(channel.id);
   let done = 0;
   try {
-    let last = 'the room has gone quiet';
+    let last = topic ? `the topic is: ${topic}` : 'the room has gone quiet';
     let who = 'System';
     for (let i = 0; i < turns; i++) {
+      if (stopRequested.has(channel.id)) break;
       const cur = i % 2 === 0 ? recA : recB;
       const other = i % 2 === 0 ? recB : recA;
-      const text = await think(cur, { speaker: who, text: last, others: [other.label] });
+      const text = await think(cur, {
+        speaker: who, text: last, others: [other.label],
+        contextId: `convo:${channel.id}`
+      });
+      if (stopRequested.has(channel.id)) break;
       await channel.sendTyping().catch(() => {});
       await sleep(humanDelay(text));
-      await channel.send(`**${cur.label}:** ${text}`);
+      const sent = await channel.send(`**${cur.label}:** ${text}`);
+      noteBotMessage(sent?.id, cur.id);
+      lastSpokeAt.set(cur.id, Date.now());
       const cl = clients.get(cur.id);
       if (speakVoice && cl) speak(cl, text, cur.pitch);
       last = text; who = cur.label; done++;
       await sleep(500);
     }
   } catch (e) { log.error('convo', e.message); }
-  finally { running.delete(channel.id); }
+  finally {
+    running.delete(channel.id);
+    stopRequested.delete(channel.id);
+  }
   return done;
 }
 
@@ -137,5 +362,7 @@ export async function reactAll(msg, clients, emoji, count = 6) {
 }
 
 export function resetChannelMemory() {
-  sessions.clear(); claimed.clear(); reactCount.clear();
+  sessions.clear(); reactCount.clear();
+  plans.clear(); partner.clear(); userCooldown.clear();
+  ambientNextAt.clear(); botMessages.clear(); lastSpokeAt.clear();
 }

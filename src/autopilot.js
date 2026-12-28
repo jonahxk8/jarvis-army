@@ -4,12 +4,14 @@ import { live } from './army.js';
 import { connections, join, leave } from './voice.js';
 import { runConvo } from './chat.js';
 import { log } from './core.js';
+import { parseEnvInt } from './util.js';
 
 const timers = new Map();
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-const MIN_MS = Number(process.env.AUTOCHAT_MIN_MS || 45000);
-const MAX_MS = Number(process.env.AUTOCHAT_MAX_MS || 120000);
+const MIN_MS = parseEnvInt(process.env.AUTOCHAT_MIN_MS, 45000, { min: 5000, max: 3_600_000 });
+const MAX_MS = Math.max(MIN_MS,
+  parseEnvInt(process.env.AUTOCHAT_MAX_MS, 120000, { min: 5000, max: 3_600_000 }));
 
 let mother = null;
 let followActive = () => false;
@@ -36,23 +38,30 @@ async function tick() {
     const ch = guild?.channels.cache.get(g.channelId);
     if (!ch) continue;
 
-    const here = [...connections.keys()].filter((id) => {
-      const c = live.get(id);
-      return c?.guilds.cache.get(g.guildId)?.members.me?.voice.channelId === g.channelId;
-    });
+    // live is keyed by pool id, connections by Discord user id — keep
+    // the two straight, and only count/pick bots that are actually
+    // members of this guild (others can never join its channel).
+    const members = [...live.entries()]
+      .map(([id, client]) => ({ id, client, rec: store.byId(id) }))
+      .filter(({ client, rec }) => rec?.enabled && client.guilds.cache.has(g.guildId));
+    const here = members.filter(({ client }) =>
+      connections.get(client.user.id)?.joinConfig.channelId === g.channelId);
     const min = g.min ?? 3;
     const max = g.max ?? 8;
 
     if (here.length < min) {
-      const picks = [...live.entries()]
-        .filter(([id]) => !connections.has(id))
+      const picks = members
+        .filter(({ client }) => !connections.has(client.user.id))
         .sort(() => Math.random() - 0.5)
         .slice(0, min - here.length);
-      for (const [id, c] of picks) { await join(c, g.channelId).catch(() => {}); await sleep(1100); }
+      for (const { client } of picks) {
+        await join(client, g.channelId).catch(() => {});
+        await sleep(1100);
+      }
     } else if (here.length > max) {
-      for (const id of here.sort(() => Math.random() - 0.5).slice(0, here.length - max)) {
-        const c = live.get(id);
-        if (c) leave(c);
+      const excess = [...here].sort(() => Math.random() - 0.5).slice(0, here.length - max);
+      for (const { client } of excess) {
+        leave(client);
         await sleep(600);
       }
     }

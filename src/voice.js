@@ -8,10 +8,15 @@ import {
   createAudioPlayer, createAudioResource, entersState, joinVoiceChannel
 } from '@discordjs/voice';
 import { config, log } from './core.js';
+import { truncate } from './util.js';
 
 export const connections = new Map();
 const players = new Map();
 const queues = new Map();
+const listening = new Map(); // clientId -> { conn, onStart }
+
+const MAX_QUEUE = 5;
+const MAX_TTS_CHARS = 300;
 
 export function getPlayer(clientId) {
   if (players.has(clientId)) return players.get(clientId);
@@ -22,6 +27,7 @@ export function getPlayer(clientId) {
 }
 
 export function destroyPlayer(clientId) {
+  if (!clientId) return;
   players.get(clientId)?.stop(true);
   players.delete(clientId); queues.delete(clientId);
 }
@@ -41,7 +47,8 @@ function pitchShift(buf, factor) {
   });
 }
 
-async function synth(text, pitch = 1) {
+async function synth(rawText, pitch = 1) {
+  const text = truncate(rawText, MAX_TTS_CHARS);
   let buf;
   if (config.elevenLabs) {
     const r = await fetch('https://api.elevenlabs.io/v1/text-to-speech/onwK4e9ZLuTAKqWW03F9', {
@@ -68,11 +75,15 @@ async function synth(text, pitch = 1) {
   return Number(pitch) === 1 ? buf : pitchShift(buf, Number(pitch));
 }
 
+// Returns true if queued. A full queue drops new lines instead of
+// letting a bot talk for minutes after the moment has passed.
 export function speak(client, text, pitch = 1) {
-  const q = queues.get(client.user.id);
-  if (!q) return;
-  q.items.push({ text, pitch });
+  const q = client?.user?.id ? queues.get(client.user.id) : null;
+  if (!q || !String(text ?? '').trim()) return false;
+  if (q.items.length >= MAX_QUEUE) return false;
+  q.items.push({ text: truncate(text, MAX_TTS_CHARS), pitch });
   if (!q.running) drain(client.user.id);
+  return true;
 }
 
 async function drain(clientId) {
@@ -95,15 +106,20 @@ async function drain(clientId) {
 }
 
 export async function join(client, channelId) {
-  const guild = client.guilds.cache.first();
-  if (!guild) throw new Error('bot is in no guild');
-  const ch = guild.channels.cache.get(channelId);
-  if (!ch) throw new Error('channel gone');
+  // The channel may live in any guild this bot is in — not
+  // necessarily the first one in its cache.
+  const guild = [...client.guilds.cache.values()]
+    .find((g) => g.channels.cache.has(channelId));
+  if (!guild) {
+    throw new Error('bot is not in that channel\'s server (or the channel is not cached)');
+  }
 
   const existing = connections.get(client.user.id);
   if (existing) {
     if (existing.joinConfig.channelId === channelId) return existing;
+    unlisten(client);
     existing.destroy();
+    connections.delete(client.user.id);
   }
 
   const conn = joinVoiceChannel({
@@ -117,7 +133,11 @@ export async function join(client, channelId) {
         entersState(conn, VoiceConnectionStatus.Signalling, 5000),
         entersState(conn, VoiceConnectionStatus.Connecting, 5000)
       ]);
-    } catch { conn.destroy(); connections.delete(client.user.id); }
+    } catch {
+      unlisten(client);
+      conn.destroy();
+      connections.delete(client.user.id);
+    }
   });
 
   conn.subscribe(getPlayer(client.user.id));
@@ -126,6 +146,8 @@ export async function join(client, channelId) {
 }
 
 export function leave(client) {
+  if (!client?.user?.id) return;
+  unlisten(client);
   connections.get(client.user.id)?.destroy();
   connections.delete(client.user.id);
 }
@@ -151,26 +173,87 @@ export async function transcribe(pcm) {
   return (await r.json()).text?.trim() ?? '';
 }
 
-export function listen(client, onUtterance) {
-  const conn = connections.get(client.user.id);
-  if (!conn) return;
-  const decoder = new prism.opus.Decoder({ rate: 48000, channels: 2, frameSize: 960 });
+const memberOf = (client, userId) => {
+  for (const guild of client.guilds.cache.values()) {
+    const member = guild.members.cache.get(userId);
+    if (member) return member;
+  }
+  return null;
+};
 
-  conn.receiver.speaking.on('start', (userId) => {
-    const member = client.guilds.cache.first()?.members.cache.get(userId);
+// Attach ears to the bot's current voice connection. Calling this
+// again on the same connection just swaps the handler, so repeated
+// joins/summons never stack duplicate speaking listeners.
+export function listen(client, onUtterance) {
+  const conn = client?.user?.id ? connections.get(client.user.id) : null;
+  if (!conn) return false;
+  const existing = listening.get(client.user.id);
+  if (existing?.conn === conn) { existing.onUtterance = onUtterance; return true; }
+  if (existing) unlisten(client);
+
+  const entry = { conn, onUtterance, active: new Set(), onStart: null };
+  entry.onStart = (userId) => {
+    if (entry.active.has(userId)) return; // one utterance per user at a time
+    const member = memberOf(client, userId);
     if (member?.user.bot) return;
+    entry.active.add(userId);
+
+    // Fresh decoder per utterance: sharing one across speakers mixes
+    // their audio and its single 'end' kills every later utterance.
+    const decoder = new prism.opus.Decoder({ rate: 48000, channels: 2, frameSize: 960 });
     const stream = conn.receiver.subscribe(userId, {
       end: { behavior: EndBehaviorType.AfterSilence, duration: 700 }
     });
     const chunks = [];
-    stream.pipe(decoder).on('data', (c) => chunks.push(c));
+    let settled = false;
+    const cleanup = () => {
+      entry.active.delete(userId);
+      stream.destroy?.();
+      decoder.destroy?.();
+    };
+    decoder.on('data', (c) => chunks.push(c));
+    decoder.once('error', (e) => {
+      if (settled) return;
+      settled = true;
+      log.warn('stt decode', e.message);
+      cleanup();
+    });
+    stream.once('error', (e) => {
+      if (settled) return;
+      settled = true;
+      log.warn('stt stream', e.message);
+      cleanup();
+    });
+    stream.pipe(decoder);
     decoder.once('end', async () => {
+      if (settled) return;
+      settled = true;
       const pcm = Buffer.concat(chunks);
+      cleanup();
       if (pcm.length < 19200) return;
       try {
         const text = await transcribe(pcm);
-        if (text) onUtterance({ member, text });
+        if (text) {
+          await entry.onUtterance({
+            member, text, channelId: conn.joinConfig.channelId
+          });
+        }
       } catch (e) { log.error('stt', e.message); }
     });
-  });
+  };
+  conn.receiver.speaking.on('start', entry.onStart);
+  listening.set(client.user.id, entry);
+  return true;
 }
+
+export function unlisten(client) {
+  const id = client?.user?.id;
+  if (!id) return;
+  const entry = listening.get(id);
+  if (!entry) return;
+  entry.conn.receiver.speaking.off?.('start', entry.onStart);
+  entry.active.clear();
+  listening.delete(id);
+}
+
+export const listenerCount = () => listening.size;

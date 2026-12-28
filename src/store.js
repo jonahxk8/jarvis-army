@@ -2,13 +2,14 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { config, log } from './core.js';
+import { cleanLabel, uniqueLabel } from './util.js';
 
 const DIR = path.resolve(config.dataDir);
 fs.mkdirSync(DIR, { recursive: true });
 
 const key = config.tokensKey ? crypto.createHash('sha256').update(config.tokensKey).digest() : null;
 
-const seal = (obj) => {
+export const seal = (obj) => {
   const json = JSON.stringify(obj);
   if (!key) return json;
   const iv = crypto.randomBytes(12);
@@ -17,7 +18,7 @@ const seal = (obj) => {
   return `enc:v1:${iv.toString('base64')}:${c.getAuthTag().toString('base64')}:${body.toString('base64')}`;
 };
 
-const unseal = (raw) => {
+export const unseal = (raw) => {
   if (!raw.startsWith('enc:v1:')) return JSON.parse(raw);
   if (!key) throw new Error('store encrypted but TOKENS_KEY missing');
   const [, , iv, tag, body] = raw.split(':');
@@ -30,18 +31,35 @@ export function loadJson(name, fallback) {
   const f = path.join(DIR, name);
   if (!fs.existsSync(f)) return fallback;
   try { return { ...fallback, ...unseal(fs.readFileSync(f, 'utf8')) }; }
-  catch (e) { log.error(`store ${name} —`, e.message); return fallback; }
+  catch (e) {
+    // Never let the next save overwrite a store we failed to read
+    // (corrupt file, wrong TOKENS_KEY...). Move it aside first so the
+    // tokens in it are recoverable by hand.
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+    const backup = `${f}.corrupt-${stamp}`;
+    try {
+      fs.renameSync(f, backup);
+      log.error(`store ${name} unreadable (${e.message}) — backed up to ${path.basename(backup)}, starting empty`);
+    } catch (renameError) {
+      log.error(`store ${name} unreadable (${e.message}) and backup failed (${renameError.message}) — refusing to overwrite it`);
+      throw e;
+    }
+    return fallback;
+  }
 }
 
 export function saveJson(name, value) {
+  fs.mkdirSync(DIR, { recursive: true });
   const f = path.join(DIR, name);
-  const tmp = `${f}.tmp`;
+  const tmp = `${f}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
   fs.writeFileSync(tmp, seal(value), { mode: 0o600 });
   fs.renameSync(tmp, f);
 }
 
 let state = loadJson('tokens.json', { bots: [] });
 state.bots ??= [];
+// Older records stored pitch as a string; normalize on load.
+for (const b of state.bots) if (b.pitch !== undefined) b.pitch = Number(b.pitch) || 1;
 const save = () => saveJson('tokens.json', state);
 
 export const store = {
@@ -56,9 +74,10 @@ export const store = {
     const rec = {
       id: `b${crypto.randomBytes(5).toString('hex')}`,
       token,
-      label: label ? String(label).toLowerCase().replace(/[^a-z0-9_-]/g, '').slice(0, 32) : `bot${state.bots.length + 1}`,
+      label: uniqueLabel(cleanLabel(label) || `bot${state.bots.length + 1}`,
+        state.bots.map((b) => b.label)),
       enabled: true, follow: false, listener: false,
-      pitch: (0.92 + Math.random() * 0.2).toFixed(2),
+      pitch: Number((0.92 + Math.random() * 0.2).toFixed(2)),
       discordId: null, lastError: null
     };
     state.bots.push(rec); save(); return rec;
@@ -66,7 +85,15 @@ export const store = {
 
   update(id, patch) {
     const rec = this.byId(id);
-    if (rec) { Object.assign(rec, patch); save(); }
+    if (rec) {
+      const next = { ...patch };
+      if (next.label !== undefined) {
+        next.label = uniqueLabel(next.label,
+          state.bots.filter((b) => b.id !== id).map((b) => b.label));
+      }
+      if (next.pitch !== undefined) next.pitch = Number(next.pitch) || rec.pitch || 1;
+      Object.assign(rec, next); save();
+    }
     return rec;
   },
 

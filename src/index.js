@@ -1,14 +1,15 @@
 import {
-  Client, Events, GatewayIntentBits, SlashCommandBuilder
+  ChannelType, Client, Events, GatewayIntentBits, SlashCommandBuilder
 } from 'discord.js';
 import { config, log, setStats, startHealth } from './core.js';
 import { store } from './store.js';
 import { attachEars, kill, killAll, live, spawn, spawnAll } from './army.js';
 import { connections, join } from './voice.js';
-import { followers, onVoiceState, route, trackMessage } from './commands.js';
+import { followers, onVoiceState, restoreFollowers, route, trackMessage } from './commands.js';
 import { reactAll, runConvo, startSession } from './chat.js';
 import { cfg, guildCfg, saveState } from './state.js';
 import { refresh, start as startAutopilot, stop as stopAutopilot } from './autopilot.js';
+import { applyMode, clamp, redactTokens } from './util.js';
 
 const mother = new Client({
   intents: [
@@ -22,6 +23,10 @@ const mother = new Client({
 
 const health = startHealth();
 setStats(() => ({ online: live.size, total: store.all().length, inVoice: connections.size }));
+
+const validEmoji = (emoji) =>
+  /^<a?:\w{2,32}:\d{5,}>$/.test(emoji)
+  || (emoji.length <= 16 && /\p{Extended_Pictographic}/u.test(emoji));
 
 mother.once(Events.ClientReady, async () => {
   log.info(`mother online as ${mother.user.tag}`);
@@ -47,43 +52,61 @@ mother.once(Events.ClientReady, async () => {
       .addStringOption((o) => o.setName('label').setDescription('Specific bot'))
       .addIntegerOption((o) => o.setName('turns').setDescription('Turn budget, default 12')))
     .addSubcommand((s) => s.setName('convo').setDescription('Bots talk to each other in chat')
-      .addIntegerOption((o) => o.setName('turns').setDescription('Default 6, max 20')))
-    .addSubcommand((s) => s.setName('react').setDescription('Bots react to a message you reply to')
+      .addIntegerOption((o) => o.setName('turns').setDescription('Default 6, max 20'))
+      .addStringOption((o) => o.setName('topic').setDescription('What they talk about')))
+    .addSubcommand((s) => s.setName('react').setDescription('Bots react to a message')
       .addStringOption((o) => o.setName('emoji').setDescription('Emoji').setRequired(true))
-      .addIntegerOption((o) => o.setName('count').setDescription('How many bots, default 6')))
+      .addIntegerOption((o) => o.setName('count').setDescription('How many bots, default 6'))
+      .addStringOption((o) => o.setName('message_id')
+        .setDescription('Message to react to (default: latest in channel)')))
     .addSubcommand((s) => s.setName('autojoin').setDescription('Bots wander into a channel on their own')
-      .addChannelOption((o) => o.setName('channel').setDescription('Channel, omit to turn off'))
+      .addChannelOption((o) => o.setName('channel').setDescription('Channel, omit to turn off')
+        .addChannelTypes(ChannelType.GuildVoice, ChannelType.GuildStageVoice))
       .addIntegerOption((o) => o.setName('min').setDescription('Minimum bots, default 3'))
       .addIntegerOption((o) => o.setName('max').setDescription('Maximum bots, default 8')))
     .addSubcommandGroup((g) => g.setName('mode').setDescription('Channel behavior')
-      .addSubcommand((s) => s.setName('reply').setDescription('Bots answer people here'))
+      .addSubcommand((s) => s.setName('interact').setDescription('People can wake/mention/reply to bots here'))
+      .addSubcommand((s) => s.setName('reply').setDescription('Bots chime in on people here (ambient)'))
       .addSubcommand((s) => s.setName('react').setDescription('Bots react to people here'))
       .addSubcommand((s) => s.setName('autochat').setDescription('Bots talk to each other here'))
-      .addSubcommand((s) => s.setName('off').setDescription('All modes off here')));
+      .addSubcommand((s) => s.setName('off').setDescription('All modes + interaction off here')));
 
   await mother.application.commands.set([cmd.toJSON()]);
   store.importBootstrap(config.bootstrap);
   await spawnAll();
+  const following = restoreFollowers();
+  if (following) log.info(`followers restored: ${following}`);
   startAutopilot(mother, () => followers.size > 0);
 });
 
 mother.on(Events.InteractionCreate, async (i) => {
   if (!i.isChatInputCommand() || i.commandName !== 'token') return;
   if (i.user.id !== config.ownerId) return i.reply({ content: 'owner only.', ephemeral: true });
-  await i.deferReply();
+  // Always ephemeral: add/bulk handle raw bot tokens, and pool details
+  // are nobody else's business either.
+  await i.deferReply({ ephemeral: true });
 
   const sub = i.options.getSubcommand();
   try {
     if (sub === 'add' || sub === 'bulk') {
-      const raw = sub === 'add' ? [i.options.getString('token')] : i.options.getString('tokens').split(/[\s,|]+/);
+      let raw = sub === 'add'
+        ? [i.options.getString('token')]
+        : i.options.getString('tokens').split(/[\s,|]+/).map((t) => t.trim()).filter(Boolean);
       const ok = [], bad = [];
-      for (const token of raw.map((t) => t.trim()).filter(Boolean)) {
+      if (raw.length > config.maxBots) {
+        bad.push(`bulk capped at ${config.maxBots} tokens, ${raw.length - config.maxBots} ignored`);
+        raw = raw.slice(0, config.maxBots);
+      }
+      for (const token of raw) {
         if (live.size >= config.maxBots) { bad.push('cap reached'); break; }
         try {
           const rec = store.add({ token, label: sub === 'add' ? i.options.getString('label') : null });
           const c = await spawn(rec);
           ok.push(`${rec.label} → ${c.user.username}`);
-        } catch (e) { bad.push(e.message); }
+        } catch (e) {
+          // Never echo token text back, even inside an error message.
+          bad.push(redactTokens(e.message).split(token).join('«token»'));
+        }
         await new Promise((r) => setTimeout(r, 1200));
       }
       return i.editReply(`online: ${ok.join(', ') || 'none'}${bad.length ? `\nfailed: ${bad.join(' | ')}` : ''}`);
@@ -130,7 +153,8 @@ mother.on(Events.InteractionCreate, async (i) => {
         ? store.get(label)
         : store.byId([...live.keys()][Math.floor(Math.random() * live.size)]);
       if (!rec || !live.has(rec.id)) return i.editReply('no bot available.');
-      startSession(i.channelId, user.id, rec.id, i.options.getInteger('turns') ?? 12);
+      const turns = clamp(i.options.getInteger('turns') ?? 12, 1, 25);
+      startSession(i.channelId, user.id, rec.id, turns);
       return i.editReply(`${rec.label} is talking to ${user.username}.`);
     }
 
@@ -138,48 +162,63 @@ mother.on(Events.InteractionCreate, async (i) => {
       const cast = [...live.values()].sort(() => Math.random() - 0.5).slice(0, 2);
       if (cast.length < 2) return i.editReply('need two bots online.');
       const [a, b] = cast.map((c) => store.byId(c.jarvis.id));
-      await i.editReply(`starting — ${a.label} vs ${b.label}`);
-      await runConvo(i.channel, a, b, Math.min(i.options.getInteger('turns') ?? 6, 20), { clients: live });
+      const topic = i.options.getString('topic')?.slice(0, 200) || null;
+      await i.editReply(`starting — ${a.label} vs ${b.label}${topic ? ` on ${topic}` : ''}`);
+      await runConvo(i.channel, a, b,
+        clamp(i.options.getInteger('turns') ?? 6, 1, 20), { clients: live, topic });
       return;
     }
 
     if (sub === 'react') {
-      const own = await i.channel.messages.fetch(i.targetId).catch(() => null);
-      const refId = own?.reference?.messageId ?? i.targetId;
-      const ref = await i.channel.messages.fetch(refId).catch(() => null);
-      if (!ref) return i.editReply('reply to a message first, or run it without a target.');
-      const n = await reactAll(ref, live, i.options.getString('emoji'), i.options.getInteger('count') ?? 6);
+      const emoji = i.options.getString('emoji').trim();
+      if (!validEmoji(emoji)) return i.editReply('that is not a usable emoji.');
+      if (!live.size) return i.editReply('no bots online.');
+      const count = clamp(i.options.getInteger('count') ?? 6, 1, Math.min(30, live.size));
+      const messageId = i.options.getString('message_id')?.trim();
+      let target = null;
+      if (messageId) {
+        if (!/^\d{5,}$/.test(messageId)) return i.editReply('message_id must be a message ID.');
+        target = await i.channel.messages.fetch(messageId).catch(() => null);
+        if (!target) return i.editReply('no such message in this channel.');
+      } else {
+        const latest = await i.channel.messages.fetch({ limit: 1 }).catch(() => null);
+        target = latest?.first() ?? null;
+        if (!target) return i.editReply('no message here to react to yet.');
+      }
+      const n = await reactAll(target, live, emoji, count);
       return i.editReply(`reacted ×${n}`);
     }
 
     if (sub === 'autojoin') {
+      if (!i.guildId) return i.editReply('use this in a server.');
       const ch = i.options.getChannel('channel');
       const g = guildCfg(i.guildId);
       if (!ch) { g.autoJoin = null; saveState(); return i.editReply('autojoin off.'); }
-      g.autoJoin = {
-        channelId: ch.id,
-        min: i.options.getInteger('min') ?? 3,
-        max: i.options.getInteger('max') ?? 8
-      };
+      if (ch.type !== ChannelType.GuildVoice && ch.type !== ChannelType.GuildStageVoice) {
+        return i.editReply('autojoin needs a voice channel.');
+      }
+      const min = clamp(i.options.getInteger('min') ?? 3, 0, config.maxBots);
+      const max = clamp(i.options.getInteger('max') ?? 8, 0, config.maxBots);
+      if (min > max) return i.editReply(`min (${min}) cannot be more than max (${max}).`);
+      g.autoJoin = { channelId: ch.id, min, max };
       saveState();
-      return i.editReply(`autojoin ${ch.name} ${g.autoJoin.min}–${g.autoJoin.max}.`);
+      return i.editReply(`autojoin ${ch.name} ${min}–${max}.`);
     }
 
     if (i.options.getSubcommandGroup(false) === 'mode') {
-      const which = sub;
       const c = cfg(i.channelId);
-      const on = which !== 'off';
-      c.reply = on; c.react = on; c.autoChat = on;
+      applyMode(c, sub); // only the named mode; 'off' clears all
       saveState(); refresh();
-      return i.editReply(which === 'off' ? 'all modes off.' : `${which} on.`);
+      return i.editReply(sub === 'off' ? 'all modes + interaction off here.' : `${sub} on.`);
     }
-  } catch (e) { return i.editReply(`error: ${e.message}`); }
+  } catch (e) { return i.editReply(`error: ${redactTokens(e.message)}`); }
 });
 
 mother.on(Events.MessageCreate, async (m) => {
-  if (m.author.bot || !m.content.startsWith(config.prefix)) return;
-  trackMessage(m);
+  if (m.author.bot) return;
+  trackMessage(m); // every human message, so !mock has something to mock
   if (m.author.id !== config.ownerId) return;
+  if (!m.content.startsWith(config.prefix)) return;
   await route(m).catch((e) => { log.error('cmd', e.message); m.react('⚠️').catch(() => {}); });
 });
 

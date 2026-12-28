@@ -1,5 +1,9 @@
-import 'dotenv/config';
 import http from 'node:http';
+import { normalizeBaseUrl, parseEnvInt } from './util.js';
+
+// dotenv is a real dependency in production; loading it optionally
+// keeps the pure modules importable in tests without node_modules.
+try { await import('dotenv/config'); } catch { /* env comes from the host */ }
 
 const need = (k) => {
   const v = process.env[k];
@@ -10,9 +14,13 @@ const need = (k) => {
 export const config = {
   motherToken: need('MOTHER_TOKEN'),
   ownerId: need('OWNER_ID'),
-  llm: { baseUrl: need('LLM_BASE_URL'), key: need('LLM_API_KEY'), model: need('LLM_MODEL') },
+  llm: {
+    baseUrl: normalizeBaseUrl(need('LLM_BASE_URL')),
+    key: need('LLM_API_KEY'),
+    model: need('LLM_MODEL')
+  },
   stt: {
-    baseUrl: process.env.STT_BASE_URL || process.env.LLM_BASE_URL,
+    baseUrl: normalizeBaseUrl(process.env.STT_BASE_URL || process.env.LLM_BASE_URL),
     key: process.env.STT_API_KEY || process.env.LLM_API_KEY,
     model: process.env.STT_MODEL || 'whisper-large-v3-turbo'
   },
@@ -22,13 +30,17 @@ export const config = {
   bootstrap: (process.env.BOOTSTRAP_TOKENS || '').split(/[\n,|]+/).map((s) => s.trim()).filter(Boolean),
   prefix: process.env.PREFIX || '!',
   dataDir: process.env.DATA_DIR || './data',
-  port: Number(process.env.PORT || 8080),
-  maxBots: Number(process.env.MAX_BOTS || 40),
-  stagger: Number(process.env.JOIN_STAGGER_MS || 1200),
-  grace: Number(process.env.BOOT_GRACE_MS || 3000),
+  port: parseEnvInt(process.env.PORT, 8080, { min: 1, max: 65535 }),
+  maxBots: parseEnvInt(process.env.MAX_BOTS, 40, { min: 1, max: 100 }),
+  stagger: parseEnvInt(process.env.JOIN_STAGGER_MS, 1200, { min: 0, max: 60_000 }),
+  grace: parseEnvInt(process.env.BOOT_GRACE_MS, 3000, { min: 0, max: 120_000 }),
   level: process.env.LOG_LEVEL || 'info',
   prod: process.env.NODE_ENV === 'production'
 };
+
+// Which TTS provider speak() will use — for !doctor, never the key.
+export const ttsProvider = () =>
+  config.elevenLabs ? 'elevenlabs' : config.openai ? 'openai' : 'google (free)';
 
 const LEVELS = { error: 0, warn: 1, info: 2, debug: 3 };
 const floor = LEVELS[config.level] ?? 2;
@@ -55,8 +67,9 @@ export function startHealth() {
   const srv = http.createServer((req, res) => {
     if (req.url !== '/health' && req.url !== '/') return res.writeHead(404).end('not found');
     const s = stats();
-    res.writeHead(s.online > 0 || s.total === 0 ? 200 : 503, { 'content-type': 'application/json' })
-      .end(JSON.stringify({ ok: true, uptime: Math.round(process.uptime()), ...s }));
+    const ok = s.online > 0 || s.total === 0;
+    res.writeHead(ok ? 200 : 503, { 'content-type': 'application/json' })
+      .end(JSON.stringify({ ok, uptime: Math.round(process.uptime()), ...s }));
   });
   srv.listen(config.port, '0.0.0.0', () => log.info(`health :${config.port}/health`));
   return srv;

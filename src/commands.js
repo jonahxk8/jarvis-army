@@ -1,32 +1,127 @@
 import { store } from './store.js';
-import { attachEars, joinAll, kill, live } from './army.js';
-import { connections, join, leave, speak } from './voice.js';
-import { reset } from './brain.js';
-import { endSession, reactAll, resetChannelMemory, runConvo, sessionCount, startSession } from './chat.js';
-import { cfg, saveState } from './state.js';
+import { attachEars, detachEars, joinAll, live } from './army.js';
+import { connections, join, leave, listenerCount, speak } from './voice.js';
+import { memoryStats, reset } from './brain.js';
+import {
+  convoCount, endAllSessions, endSession, reactAll, resetChannelMemory,
+  runConvo, sessionCount, startSession, stopAllConvos, stopConvo
+} from './chat.js';
+import { cfg, clearAllModes, modeCounts, saveState, setInteractAll } from './state.js';
 import { refresh } from './autopilot.js';
+import { config, ttsProvider } from './core.js';
+import { cleanLabel, clamp, parseCommand, traitFor, truncate } from './util.js';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 export const followers = new Set();
 const lastSaid = new Map();
+const MAX_SAY_CHARS = 300;
 
-export const trackMessage = (m) => { if (!m.author.bot) lastSaid.set(m.channelId, m.content); };
+export function trackMessage(m) {
+  if (m.author.bot || !m.content) return;
+  lastSaid.delete(m.channelId);
+  lastSaid.set(m.channelId, m.content);
+  while (lastSaid.size > 200) lastSaid.delete(lastSaid.keys().next().value);
+}
+
+// Followers are persisted per bot (rec.follow); rebuild the live set
+// after boot so !vcfollow survives restarts.
+export function restoreFollowers() {
+  followers.clear();
+  for (const r of store.all()) if (r.follow && live.has(r.id)) followers.add(r.id);
+  return followers.size;
+}
+
+const fmtUptime = (sec) => {
+  const s = Math.floor(sec);
+  const d = Math.floor(s / 86400), h = Math.floor((s % 86400) / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  return [d && `${d}d`, h && `${h}h`, `${m}m`].filter(Boolean).join(' ');
+};
+
+function helpText() {
+  const p = config.prefix;
+  return [
+    `**voice** — ${p}jvc · ${p}summon <label> · ${p}leave · ${p}vcfollow [off] · ${p}vcmute/${p}vcunmute · ${p}listen <label|all|off> · ${p}say <label> <words> · ${p}mock [words]`,
+    `**chat** — ${p}chat [@user] [label] · ${p}endchat · ${p}convo [turns] [topic] · ${p}stopconvo · ${p}react [emoji]`,
+    `**modes** (this channel) — ${p}interact [off|all on|all off] · ${p}ai [off] · ${p}reactmode [off] · ${p}autochat [off] · ${p}rate <0.02-1>`,
+    `**pool** — ${p}status · ${p}doctor · ${p}rename <old> <new> · ${p}pitch <label> <0.7-1.4> · ${p}reset · ${p}quiet (panic: everything stops, bots stay online)`,
+    "anyone can talk to the bots: say `jarvis ...`, use a bot's name, @mention one, reply to one, or DM one.",
+    'pool management (add/remove tokens) is `/token` — owner only, replies are private.'
+  ].join('\n');
+}
 
 export async function route(msg) {
-  const [rawName, ...rest] = msg.content.slice(1).trim().split(/\s+/);
-  const cmd = rawName.toLowerCase();
-  const arg = rest.join(' ');
+  const parsed = parseCommand(msg.content, config.prefix);
+  if (!parsed) return;
+  const { name: cmd, arg, rest } = parsed;
   const bots = [...live.values()];
 
   switch (cmd) {
+    case 'help':
+      return msg.reply(helpText());
+
+    case 'doctor': {
+      const modes = modeCounts();
+      const listeners = store.all().filter((b) => b.listener).length;
+      return msg.reply([
+        `bots ${live.size}/${store.all().length} online · ${connections.size} in voice · ears ${listeners} set, ${listenerCount()} attached`,
+        `sessions ${sessionCount()} · convos ${convoCount()} · followers ${followers.size} · memory contexts ${memoryStats().contexts}`,
+        `modes — interact on ${modes.interact} ch, off ${modes.interactOff} ch · reply ${modes.reply} ch · react ${modes.react} ch · autochat ${modes.autoChat} ch · autojoin ${modes.autoJoin} guild(s)`,
+        `llm ${config.llm.model} · tts ${ttsProvider()} · tokens ${config.tokensKey ? 'encrypted (TOKENS_KEY set)' : 'PLAINTEXT (no TOKENS_KEY)'}`,
+        `uptime ${fmtUptime(process.uptime())} · prefix ${config.prefix} · max bots ${config.maxBots}`
+      ].join('\n'));
+    }
+
+    case 'quiet': {
+      const sessions = endAllSessions();
+      const convos = stopAllConvos();
+      const following = followers.size;
+      followers.clear();
+      for (const r of store.all()) if (r.follow) store.update(r.id, { follow: false });
+      const modes = clearAllModes();
+      refresh();
+      const inVoice = connections.size;
+      bots.forEach(leave);
+      return msg.reply(
+        `quiet. stopped ${sessions} session(s), ${convos} convo(s), ${following} follower(s); ` +
+        `interaction off everywhere (was on in ${modes.interact} ch); modes off ` +
+        `(reply ${modes.reply}, react ${modes.react}, autochat ${modes.autoChat}, ` +
+        `autojoin ${modes.autoJoin}); ${inVoice} left voice. bots stay online. ` +
+        `turn interaction back on with ${config.prefix}interact all on.`
+      );
+    }
+
+    case 'rename': {
+      const [oldLabel, newLabel] = rest;
+      if (!oldLabel || !newLabel) return msg.reply(`usage: ${config.prefix}rename <old> <new>`);
+      const rec = store.get(oldLabel);
+      if (!rec) return msg.reply('unknown bot.');
+      const wanted = cleanLabel(newLabel);
+      if (!wanted) return msg.reply('that name has no usable characters.');
+      const taken = store.get(wanted);
+      if (taken && taken.id !== rec.id) return msg.reply(`${wanted} is taken.`);
+      store.update(rec.id, { label: wanted });
+      return msg.reply(`${oldLabel} is now ${rec.label} — ${traitFor(rec.label)}.`);
+    }
+
+    case 'pitch': {
+      const [label, raw] = rest;
+      const rec = label ? store.get(label) : null;
+      if (!rec) return msg.reply(`usage: ${config.prefix}pitch <label> <0.7-1.4>`);
+      const value = Number(raw);
+      if (!Number.isFinite(value)) return msg.reply('pitch must be a number, 0.7 to 1.4.');
+      store.update(rec.id, { pitch: clamp(value, 0.7, 1.4) });
+      return msg.reply(`${rec.label} pitch ${rec.pitch}.`);
+    }
+
     case 'react': {
-      const emoji = arg || '🐰';
+      const emoji = (rest[0] || '🐰').slice(0, 64);
       const n = await reactAll(msg, live, emoji, 30);
       return msg.reply(`reacted with ${emoji} ×${n}`);
     }
 
     case 'mock': {
-      const text = arg || lastSaid.get(msg.channelId);
+      const text = truncate(arg || lastSaid.get(msg.channelId) || '', MAX_SAY_CHARS);
       if (!text) return msg.reply('nothing to mock yet.');
       for (const b of [...bots].sort(() => Math.random() - 0.5).slice(0, 8)) {
         speak(b, text, store.byId(b.jarvis.id)?.pitch ?? 1);
@@ -59,7 +154,7 @@ export async function route(msg) {
       const mute = cmd === 'vcmute';
       let n = 0;
       for (const b of bots) {
-        const m = msg.guild.members.cache.get(b.user.id);
+        const m = msg.guild?.members.cache.get(b.user.id);
         if (m?.voice.channel) { await m.voice.setMute(mute).catch(() => {}); n++; }
         await sleep(150);
       }
@@ -70,7 +165,7 @@ export async function route(msg) {
       const on = (arg || 'on').toLowerCase() !== 'off';
       followers.clear();
       for (const r of store.all()) {
-        r.follow = on;
+        store.update(r.id, { follow: on });
         if (on && live.has(r.id)) followers.add(r.id);
       }
       return msg.reply(on ? `following you, ${followers.size} strong.` : 'standing down.');
@@ -79,6 +174,29 @@ export async function route(msg) {
     case 'leave': {
       bots.forEach(leave); followers.clear();
       return msg.reply('all out.');
+    }
+
+    case 'interact': {
+      const words = arg.toLowerCase().split(/\s+/).filter(Boolean);
+      if (words[0] === 'all') {
+        if (words[1] !== 'on' && words[1] !== 'off') {
+          return msg.reply(`usage: ${config.prefix}interact [on|off|all on|all off]`);
+        }
+        const on = words[1] === 'on';
+        setInteractAll(on);
+        return msg.reply(on
+          ? 'interaction on everywhere — say jarvis, @mention a bot, or reply to one.'
+          : 'interaction off everywhere — wake/mention/reply-to ignored. DMs and pinned sessions still work.');
+      }
+      if (words.length && words[0] !== 'on' && words[0] !== 'off') {
+        return msg.reply(`usage: ${config.prefix}interact [on|off|all on|all off]`);
+      }
+      const c = cfg(msg.channelId);
+      c.interact = words[0] !== 'off';
+      saveState();
+      return msg.reply(c.interact
+        ? 'interaction on here — say jarvis, @mention a bot, or reply to one.'
+        : 'interaction off here — wake/mention/reply-to ignored. sessions and reactions unchanged.');
     }
 
     case 'ai':
@@ -128,29 +246,59 @@ export async function route(msg) {
     }
 
     case 'listen': {
+      if (!arg) return msg.reply(`usage: ${config.prefix}listen <label|all|off>`);
       if (arg === 'off') {
-        store.all().forEach((r) => store.update(r.id, { listener: false }));
+        for (const r of store.all()) store.update(r.id, { listener: false });
+        bots.forEach(detachEars);
         return msg.reply('ears off.');
       }
-      const t = arg === 'all' ? store.all() : [store.get(arg)];
-      t.forEach((r) => r && store.update(r.id, { listener: true }));
-      return msg.reply(`listening: ${t.filter(Boolean).map((x) => x.label).join(', ')} — rejoin to apply.`);
+      const targets = arg === 'all' ? store.all() : [store.get(arg)].filter(Boolean);
+      if (!targets.length) return msg.reply('unknown bot.');
+      let attached = 0;
+      for (const r of targets) {
+        store.update(r.id, { listener: true });
+        const c = live.get(r.id);
+        // Already in voice? Ears on now, no rejoin needed.
+        if (c && connections.has(c.user.id) && attachEars(c, r)) attached++;
+      }
+      const names = targets.map((x) => x.label).join(', ');
+      return msg.reply(attached
+        ? `listening: ${names} (${attached} live now).`
+        : `listening: ${names} — applies when they join voice.`);
     }
 
     case 'convo': {
       const cast = [...bots].sort(() => Math.random() - 0.5).slice(0, 2);
       if (cast.length < 2) return msg.reply('need two bots online.');
       const [a, b] = cast.map((c) => store.byId(c.jarvis.id));
-      const n = await runConvo(msg.channel, a, b, Math.min(Number(arg) || 6, 20), { clients: live });
-      return n ? null : msg.reply('a convo is already running here.');
+      // !convo · !convo 8 · !convo space travel · !convo 8 space travel
+      let turns = 6;
+      let topicWords = rest;
+      if (rest.length && /^\d+$/.test(rest[0])) {
+        turns = clamp(Number(rest[0]), 1, 20);
+        topicWords = rest.slice(1);
+      }
+      const topic = truncate(topicWords.join(' '), 200) || null;
+      const n = await runConvo(msg.channel, a, b, turns, { clients: live, topic });
+      return n ? null : msg.reply('a convo is already running here, or it stopped early.');
     }
 
+    case 'stopconvo':
+      return msg.reply(stopConvo(msg.channelId)
+        ? 'stopping the convo here.'
+        : 'no convo running here.');
+
     case 'say': {
-      const [label, ...words] = arg.split(' ');
+      const [label, ...words] = rest;
+      if (!label || !words.length) {
+        return msg.reply(`usage: ${config.prefix}say <label> <words>`);
+      }
       const rec = store.get(label);
-      const c = rec && live.get(rec.id);
-      if (!c) return msg.reply('unknown bot.');
-      return speak(c, words.join(' '), rec.pitch);
+      if (!rec) return msg.reply('unknown bot.');
+      const c = live.get(rec.id);
+      if (!c) return msg.reply(`${rec.label} is offline.`);
+      const queued = speak(c, truncate(words.join(' '), MAX_SAY_CHARS), rec.pitch);
+      return queued ? msg.react('✅') : msg.reply(`${rec.label}'s speech queue is full.`);
     }
 
     case 'status':
@@ -160,7 +308,7 @@ export async function route(msg) {
       );
 
     case 'reset':
-      store.all().forEach((r) => reset(r.id));
+      reset();
       resetChannelMemory();
       return msg.reply('memory wiped.');
 
@@ -169,12 +317,14 @@ export async function route(msg) {
 }
 
 export async function onVoiceState(oldS, newS) {
-  if (newS.id !== process.env.OWNER_ID || !newS.channelId) return;
+  if (newS.id !== config.ownerId || !newS.channelId) return;
   for (const id of followers) {
     const c = live.get(id);
     if (!c) continue;
-    if (c.guilds.cache.first()?.members.me?.voice.channelId === newS.channelId) continue;
-    await join(c, newS.channelId).catch(() => {});
+    if (connections.get(c.user.id)?.joinConfig.channelId === newS.channelId) continue;
+    const joined = await join(c, newS.channelId).then(() => true).catch(() => false);
+    const rec = store.byId(id);
+    if (joined && rec?.listener) attachEars(c, rec);
     await sleep(900);
   }
 }
