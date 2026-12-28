@@ -4,9 +4,8 @@ import ffmpegPath from 'ffmpeg-static';
 import googleTTS from 'google-tts-api';
 import prism from 'prism-media';
 import {
-  AudioPlayerStatus, EndBehaviorType, NoSubscriberBehavior, StreamType,
-  VoiceConnectionStatus, createAudioPlayer, createAudioResource,
-  entersState, getVoiceConnection, joinVoiceChannel
+  EndBehaviorType, NoSubscriberBehavior, StreamType, VoiceConnectionStatus,
+  createAudioPlayer, createAudioResource, entersState, joinVoiceChannel
 } from '@discordjs/voice';
 import { config, log } from './core.js';
 
