@@ -59,7 +59,7 @@ function helpText() {
     `**pack** — ${p}pack @user [rounds] (army roasts a volunteer; anyone can say \`jarvis pack me\`, target can say stop anytime)`,
     `**trends** — ${p}trend add <text> · ${p}trend list · ${p}trend remove <n> (bots weave these into banter/replies)`,
     `**pool** — ${p}status · ${p}doctor · ${p}names · ${p}rename <old|@bot> <new name...> (sets its server nickname; ${p}rename <old> reset undoes) · ${p}pitch <label> <0.7-1.4> · ${p}reset · ${p}quiet (panic: everything stops, bots stay online)`,
-    "anyone can talk to the bots: say `jarvis ...`, use a bot's name, @mention one, reply to one, or DM one.",
+    "anyone can talk to the bots: say `jarvis` anywhere for one elected bot, or say a bot's own name anywhere (`yo friday you seeing this`, `that was crazy friday`) and THAT bot answers — name several and each answers briefly (max 3). @mention, reply-to, and DMs work too.",
     'pool management (add/remove tokens) is `/token` — owner only, replies are private.'
   ].join('\n');
 }

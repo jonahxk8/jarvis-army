@@ -25,7 +25,7 @@ import { effectiveSpeed, scaleDelay } from './speed.js';
 import {
   AMBIENT_COOLDOWN_MAX_MS, AMBIENT_COOLDOWN_MIN_MS, CONTINUITY_MS,
   USER_COOLDOWN_MS, decideInteraction, electResponder, isAmbientWorthy,
-  isCommandLike, isQuestion, isStopPhrase, parseWake
+  isCommandLike, isQuestion, isStopPhrase, parseNameCalls, parseWake
 } from './interact.js';
 
 const sessions = new Map();
@@ -269,8 +269,29 @@ async function planFor(client, rec, msg) {
   const isDM = !msg.guildId;
   const c = isDM ? null : cfg(msg.channelId);
   const pinned = isDM ? null : sessionOf(msg.channelId, msg.author.id);
-  // Wake by label, display name, or old label (renamed bots).
-  const wake = parseWake(msg.content, pool.map((e) => e.rec ?? e));
+  // Wake by name anywhere: a bot's label/display name/old label said
+  // at the start, middle, or end calls THAT bot, same as "jarvis"
+  // calls an elected one. parseWake still handles name-at-start
+  // (game/forget/pack triggers read the text after it); a name call
+  // anywhere else synthesizes the same wake shape. Several names ->
+  // each named bot answers briefly (cap 3, budget-checked below).
+  // Humans only — bot-authored messages never reach planFor, so
+  // banter name-drops can't start a name-call loop.
+  const poolRecs = pool.map((e) => e.rec ?? e);
+  const nameCalls = isDM ? [] : parseNameCalls(msg.content, poolRecs);
+  let wake = parseWake(msg.content, poolRecs);
+  if (!wake && nameCalls.length) {
+    wake = {
+      kind: nameCalls[0].kind, label: nameCalls[0].label,
+      text: nameCalls[0].text
+    };
+  }
+  const namedEntries = nameCalls
+    .filter((call) => call.kind === 'label')
+    .map((call) => pool.find(
+      (e) => String(e.label).toLowerCase() === call.label))
+    .filter(Boolean);
+  const namedEntry = namedEntries[0] ?? null;
   const mentionedIds = new Set(
     [...(msg.mentions?.users?.keys?.() ?? [])]
       .filter((id) => pool.some((e) => e.discordId === id)));
@@ -333,7 +354,7 @@ async function planFor(client, rec, msg) {
   });
 
   const plan = {
-    ...verdict, targetBotId: null, text: '', reactAllowed: false,
+    ...verdict, targetBotId: null, alsoBotIds: [], text: '', reactAllowed: false,
     sentiment, content, vibe, person: personFacts?.person ?? null,
     personFacts, speakerName,
     topic: extractTopic(msg.content) ?? contextStore.currentTopic(msg.channelId, now),
@@ -343,7 +364,7 @@ async function planFor(client, rec, msg) {
   // Privacy first: "jarvis forget me" / !forgetme always works,
   // even with interaction off. One elected bot confirms.
   if (forgetMe) {
-    const entry = electResponder(pool, { preferredId, lastSpokeAt });
+    const entry = namedEntry ?? electResponder(pool, { preferredId, lastSpokeAt });
     if (entry) {
       if (isDM) {
         // DM forget-me wipes every guild record for this user.
@@ -362,7 +383,7 @@ async function planFor(client, rec, msg) {
   const packTrigger = !isDM && wake && c?.interact !== false
     ? parsePackTrigger(wakeText) : null;
   if (packTrigger && !packSessions.has(msg.channelId)) {
-    const entry = electResponder(pool, { preferredId, lastSpokeAt });
+    const entry = namedEntry ?? electResponder(pool, { preferredId, lastSpokeAt });
     if (entry) {
       return {
         ...plan, action: 'pack', reason: 'pack:self',
@@ -395,7 +416,7 @@ async function planFor(client, rec, msg) {
   if (game && now >= (gameCooldownUntil.get(msg.channelId) ?? 0)
     && !gamesRunning.has(msg.channelId)
     && budget.allow(msg.channelId, now, 3)) {
-    const entry = electResponder(pool, { preferredId, lastSpokeAt });
+    const entry = namedEntry ?? electResponder(pool, { preferredId, lastSpokeAt });
     if (entry) {
       gameCooldownUntil.set(msg.channelId, now + config.gameCooldownMs);
       return {
@@ -441,6 +462,26 @@ async function planFor(client, rec, msg) {
       pool.filter((e) => mentionedIds.has(e.discordId)),
       { preferredId, lastSpokeAt });
   } else entry = electResponder(pool, { preferredId, lastSpokeAt });
+
+  // A named bot outranks generic election ("jarvis ask friday" ->
+  // friday answers), and every other named bot chimes in briefly
+  // after the primary — cap 3 named bots total, and only while the
+  // per-channel budget has room for them. Direct address only;
+  // sessions/DMs stay one-bot.
+  if (!isDM && namedEntry
+    && ['wake', 'wake-label', 'mention', 'reply-to'].includes(verdict.reason)) {
+    if (verdict.reason === 'wake' || verdict.reason === 'wake-label') {
+      entry = namedEntry;
+    }
+    const extras = namedEntries
+      .filter((e) => e.id !== entry?.id).slice(0, 2);
+    while (extras.length
+      && !budget.allow(msg.channelId, now, extras.length + 1)) {
+      extras.pop();
+    }
+    plan.alsoBotIds = extras.map((e) => e.id);
+    for (const extra of extras) lastSpokeAt.set(extra.id, now);
+  }
 
   if (!entry) return { ...plan, action: 'ignore', reason: 'no-responder' };
   plan.targetBotId = entry.id;
@@ -600,7 +641,32 @@ export async function onMessage(client, rec, msg) {
   }
 
   const reply = await line(client, rec, msg, plan.text, { replyTo: true, plan });
-  if (reply && msg.guildId) await maybeChimeIn(client, rec, msg, reply);
+  // Other bots named in the same message each add a brief answer of
+  // their own (planned + budget-checked in planFor, re-checked here).
+  if (reply && msg.guildId && plan.alsoBotIds?.length) {
+    const pool = poolFor(client, rec);
+    for (const botId of plan.alsoBotIds) {
+      const extra = pool.find((e) => e.id === botId);
+      if (!extra || !budget.allow(msg.channelId, Date.now())) continue;
+      try {
+        await paceSleep(msg.channelId, 900 + Math.random() * 1200);
+        const channel = await channelFor(extra.client, msg.channelId, null);
+        if (!channel) continue;
+        await channel.sendTyping?.().catch(() => {});
+        const text = voiceFor(extra.rec).reply(plan.text, {
+          speaker: plan.speakerName
+        });
+        const sent = await channel.send(text);
+        budget.record(msg.channelId);
+        noteBotMessage(sent?.id, extra.id, 'name-call', {
+          channelId: msg.channelId, speaker: extra.rec.label, text
+        });
+        lastSpokeAt.set(extra.id, Date.now());
+      } catch (e) { log.warn('name-call', e.message); }
+    }
+  } else if (reply && msg.guildId) {
+    await maybeChimeIn(client, rec, msg, reply);
+  }
 }
 
 // After a bot answers a human, another bot sometimes adds one slang

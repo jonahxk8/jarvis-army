@@ -27,7 +27,7 @@ test('parseWake: a bot label wakes that bot', () => {
   assert.equal(parseWake('EDITH report', LABELS).label, 'edith');
 });
 
-test('parseWake: mid-sentence and partial names never wake', () => {
+test('parseWake: start-of-message only (anywhere = parseNameCalls)', () => {
   assert.equal(parseWake('I told jarvis yesterday', LABELS), null);
   assert.equal(parseWake('that jarvis2 guy', LABELS), null);
   assert.equal(parseWake('jarvison is here', LABELS), null);

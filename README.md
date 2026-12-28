@@ -203,17 +203,27 @@ the pool).
 ## Talking to the army
 
 Anyone in the server can talk to the bots — no commands, no setup.
-Interaction is **on by default** in every channel. Exactly one bot
-answers each message; the whole army never piles on.
+Interaction is **on by default** in every channel. One bot answers
+each message (several only if you name several — see below); the
+whole army never piles on.
 
 | How | Example | Who answers |
 | --- | --- | --- |
-| Say the name | `jarvis what do you think` · `hey jarvis, status?` | One elected bot (whoever spoke least recently, or the one you last talked to) |
-| Use a bot's label or display name | `friday thoughts?` · `big jarvis prime thoughts?` | That bot (old labels keep working after a rename) |
+| Say `jarvis` anywhere | `jarvis what do you think` · `that was crazy jarvis` | One elected bot (whoever spoke least recently, or the one you last talked to) |
+| Say a bot's own name anywhere | `friday thoughts?` · `yo friday you seeing this` · `that was crazy friday` · `ask edith` · `big jarvis prime thoughts?` | **That specific bot**, never a random other (display names and old labels keep working after a rename) |
+| Name several bots | `friday and edith thoughts?` | Each named bot answers briefly, first-named first, max 3, budget permitting |
 | @mention | `@jarvis2 you seeing this` | That bot (one of them, if you mention several) |
 | Reply to a bot's message | (Discord reply) `say more` | That same bot, keeping the thread |
 | DM a bot | `hello` | The bot you DM'd |
 | Pinned session | owner runs `!chat @you` | That bot answers you here for 12 turns; say `stop` or `bye` to end it early |
+
+Names that are common words (a bot called `chat`, `love`, `friday`)
+need to actually be addressed — start of message, after `yo`/`ask`,
+comma-adjacent, or closing the message — so `the chat is dead`,
+`i love this`, and `see you friday` don't wake anybody. Matching is
+case/punctuation/repeated-letter tolerant (`fridaaay` works). Name
+calls respect `!interact off`, `!quiet`, cooldowns, and the message
+budget, and bots never wake each other by name in banter.
 
 Ambient chatter is separate and **off by default**: with `!ai` on in a
 channel, one bot sometimes chimes in on normal conversation — more
