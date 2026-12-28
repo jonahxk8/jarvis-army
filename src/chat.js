@@ -1,13 +1,13 @@
 import { store } from './store.js';
-import { cfg, liveChannels, saveState } from './state.js';
+import { cfg } from './state.js';
 import { speak } from './voice.js';
 import { maySpeak, think } from './brain.js';
 import { log } from './core.js';
 
-const sessions = new Map();      // `${channelId}:${userId}` -> { botId, left, expires }
-const claimed = new Map();       // messageId -> replies claimed
-const reactCount = new Map();    // messageId -> reactions fired
-const running = new Set();       // channelIds with an active convo
+const sessions = new Map();
+const claimed = new Map();
+const reactCount = new Map();
+const running = new Set();
 
 const MAX_REPLIES_PER_MSG = 2;
 const MAX_REACTIONS_PER_MSG = 3;
@@ -24,7 +24,9 @@ const claim = (map, id, cap) => {
 };
 
 export function startSession(channelId, userId, botId, turns = 10) {
-  sessions.set(`${channelId}:${userId}`, { botId, left: Math.min(turns, 25), expires: Date.now() + SESSION_TTL });
+  sessions.set(`${channelId}:${userId}`, {
+    botId, left: Math.min(turns, 25), expires: Date.now() + SESSION_TTL
+  });
 }
 
 export function endSession(channelId, userId) {
@@ -32,9 +34,10 @@ export function endSession(channelId, userId) {
 }
 
 export function sessionOf(channelId, userId) {
-  const s = sessions.get(`${channelId}:${userId}`);
+  const k = `${channelId}:${userId}`;
+  const s = sessions.get(k);
   if (!s) return null;
-  if (Date.now() > s.expires) { sessions.delete(`${channelId}:${userId}`); return null; }
+  if (Date.now() > s.expires) { sessions.delete(k); return null; }
   return s;
 }
 
@@ -60,8 +63,7 @@ export async function onMessage(client, rec, msg) {
     return;
   }
 
-  const mentioned = msg.mentions.users.has(client.user.id);
-  if (mentioned) {
+  if (msg.mentions.users.has(client.user.id)) {
     if (!maySpeak(rec, 4000)) return;
     if (!claim(claimed, msg.id, MAX_REPLIES_PER_MSG)) return;
     await line(client, rec, msg, msg.content.replace(/<@!?\d+>/g, '').trim(), { replyTo: true });
@@ -71,7 +73,7 @@ export async function onMessage(client, rec, msg) {
   if (c.reply && Math.random() < 0.4) {
     if (!maySpeak(rec, 15000)) return;
     if (!claim(claimed, msg.id, 1)) return;
-    await line(client, rec, msg, msg.content, { replyTo: true, voice: false });
+    await line(client, rec, msg, msg.content, { replyTo: true });
     return;
   }
 
@@ -83,14 +85,18 @@ export async function onMessage(client, rec, msg) {
   }
 }
 
-export async function line(client, rec, msg, text, { replyTo = true, voice = false } = {}) {
+export async function line(client, rec, msg, text, { replyTo = true } = {}) {
   const channel = msg.channel;
   try {
     await channel.sendTyping().catch(() => {});
-    const reply = await think(rec, { speaker: msg.member?.displayName ?? msg.author.username, text: text || 'you said nothing' });
+    const reply = await think(rec, {
+      speaker: msg.member?.displayName ?? msg.author.username,
+      text: text || 'you said nothing'
+    });
     await sleep(humanDelay(reply));
-    await channel.send(replyTo ? { content: reply, reply: { messageReference: msg.id, failIfNotExists: false } } : { content: reply });
-    if (voice) speak(client, reply, rec.pitch);
+    await channel.send(replyTo
+      ? { content: reply, reply: { messageReference: msg.id, failIfNotExists: false } }
+      : { content: reply });
   } catch (e) { log.error('chat', e.message); }
 }
 
@@ -122,12 +128,14 @@ export async function reactAll(msg, clients, emoji, count = 6) {
   const picked = [...clients.values()].sort(() => Math.random() - 0.5).slice(0, count);
   let n = 0;
   for (const b of picked) {
-    await b.rest.put(`/channels/${msg.channelId}/messages/${msg.id}/reactions/${encodeURIComponent(emoji)}/@me`)
+    await b.rest
+      .put(`/channels/${msg.channelId}/messages/${msg.id}/reactions/${encodeURIComponent(emoji)}/@me`)
       .then(() => n++).catch(() => {});
     await sleep(140);
   }
   return n;
 }
 
-export function resetChannelMemory() { sessions.clear(); claimed.clear(); reactCount.clear(); }
-export { liveChannels, saveState, store };
+export function resetChannelMemory() {
+  sessions.clear(); claimed.clear(); reactCount.clear();
+}
