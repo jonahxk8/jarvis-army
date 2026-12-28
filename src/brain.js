@@ -1,13 +1,16 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { config, log } from './core.js';
+import { config } from './core.js';
 
 const persona = fs.readFileSync(path.join(process.cwd(), 'persona', 'jarvis.md'), 'utf8');
 const memory = new Map();
 const lastSpoke = new Map();
 const MAX_TURNS = 12;
 
-const history = (id) => (memory.has(id) ? memory.get(id) : memory.set(id, []).get(id));
+const history = (id) => {
+  if (!memory.has(id)) memory.set(id, []);
+  return memory.get(id);
+};
 
 function remember(id, role, content) {
   const h = history(id);
@@ -28,7 +31,11 @@ Others present: ${others.length ? others.join(', ') : 'none'}.`;
     headers: { authorization: `Bearer ${config.llm.key}`, 'content-type': 'application/json' },
     body: JSON.stringify({
       model: config.llm.model, temperature: 0.9, max_tokens: 120,
-      messages: [{ role: 'system', content: sys }, ...history(rec.id), { role: 'user', content: `${speaker}: ${text}` }]
+      messages: [
+        { role: 'system', content: sys },
+        ...history(rec.id),
+        { role: 'user', content: `${speaker}: ${text}` }
+      ]
     })
   });
   if (!r.ok) throw new Error(`llm ${r.status}`);
@@ -44,15 +51,4 @@ export function maySpeak(rec, minMs = 6000) {
   if (now - (lastSpoke.get(rec.id) ?? 0) < minMs) return false;
   lastSpoke.set(rec.id, now);
   return true;
-}
-
-export async function converse(a, b, turns, onLine) {
-  let last = 'the room has gone quiet';
-  let who = 'System';
-  for (let i = 0; i < turns; i++) {
-    const cur = i % 2 === 0 ? a : b;
-    const text = await think(cur, { speaker: who, text: last, others: [a.label, b.label].filter((n) => n !== cur.label) });
-    await onLine(cur, text);
-    last = text; who = cur.label;
-  }
 }
