@@ -1775,7 +1775,7 @@ function act(action, params, opts) {
     }
     if (r.status !== 200) {
       var failText = (r.body.errors
-        || [r.body.error || 'error ' + r.status]).join('\n');
+        || [r.body.error || 'error ' + r.status]).join('\\n');
       if (failText.length > 140) {
         showDataModal('That failed', failText);
       } else {
@@ -3789,7 +3789,7 @@ function tkAct(action, params) {
   }).then(function (r) {
     if (r.status !== 200) {
       var failText = (r.body.errors
-        || [r.body.error || 'error ' + r.status]).join('\n');
+        || [r.body.error || 'error ' + r.status]).join('\\n');
       toast(failText, true);
       return null;
     }
