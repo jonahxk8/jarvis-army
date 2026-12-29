@@ -26,6 +26,7 @@ import { detectNiche, nicheBanter, nicheLine, trendChance } from './trends.js';
 import { hashSeed, seededRng } from './util.js';
 import { cleanTopicWords, isNonTopicWord } from './safety.js';
 import { MEANING_FIRST_CATEGORIES, detectIntent } from './intent.js';
+import { religionReplySync } from './religion.js';
 
 export { hashSeed, seededRng };
 export {
@@ -1135,6 +1136,10 @@ export function replyLine(bot, text, {
   rng = Math.random, recent = null, speaker = null, fromBot = false,
   vibe = 'normal', ownerTrends = []
 } = {}) {
+  // Religion questions get the sourced answer, never a random slang
+  // bank ("tell me about islam" must not come back as "i tried islam").
+  const religious = religionReplySync(text);
+  if (religious) return religious;
   const profile = personalityFor(bot);
   const read = analyzeMessage(text, { names: [bot?.label, speaker].filter(Boolean) });
   let category = meanCategory(read.category, vibe, rng, profile);
