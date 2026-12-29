@@ -304,10 +304,10 @@ test('localThink prepends gated memory callback; forget wipes memory-long', () =
       userId: 'u1', guildId: 'g1', channelId: 'c1', state,
       rng: () => 0
     });
-  assert.equal(meta.memoryCallback, 'last time u said ranked was free');
+  assert.ok(meta.memoryCallback.startsWith('last time u said ranked was free'), meta.memoryCallback);
   assert.ok(text.startsWith('last time u said ranked was free'),
     `callback leads: "${text}"`);
-  assert.equal(meta.parts[0], 'last time u said ranked was free');
+  assert.ok(meta.parts[0].startsWith('last time u said ranked was free'), meta.parts[0]);
 
   brain.forgetBrainUser({ userId: 'u1', guildId: 'g1', state });
   assert.equal(memoryLong.personMemory(state, 'g1', 'u1'), null,

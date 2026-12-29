@@ -133,3 +133,17 @@ export function seededRng(seed) {
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
   };
 }
+
+// A view of a discord.js message as another bot sees it: same
+// id/content/author, but that bot's client + channel so replies post
+// as that bot. Message#channel/client are getter-only on the
+// prototype, so plain assignment throws in ESM strict mode
+// ("Cannot set property channel ... only a getter", live 2026-12-29);
+// define own properties instead.
+export function messageView(msg, client, channel) {
+  const view = Object.create(Object.getPrototypeOf(msg) ?? Object.prototype);
+  Object.assign(view, msg);
+  Object.defineProperty(view, 'client', { value: client, writable: true, configurable: true });
+  Object.defineProperty(view, 'channel', { value: channel, writable: true, configurable: true });
+  return view;
+}

@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  TRAITS, applyMode, claimSlot, cleanLabel, clamp, normalizeBaseUrl,
+  TRAITS, applyMode, claimSlot, cleanLabel, clamp, messageView, normalizeBaseUrl,
   parseCommand, parseEnvInt, pruneMap, redactTokens, traitFor, truncate,
   uniqueLabel
 } from '../src/util.js';
@@ -108,4 +108,17 @@ test('redactTokens and truncate', () => {
   assert.equal(truncate('abcdef', 3), 'abc');
   assert.equal(truncate('ab', 3), 'ab');
   assert.equal(truncate(null, 3), '');
+});
+
+test('messageView overrides getter-only channel/client (live bug 2026-12-29)', () => {
+  class FakeMessage {
+    constructor() { this.id = '1'; this.content = 'cash hi'; }
+    get channel() { return 'mother-channel'; }
+    get client() { return 'mother-client'; }
+  }
+  const view = messageView(new FakeMessage(), 'cash-client', 'cash-channel');
+  assert.equal(view.channel, 'cash-channel');
+  assert.equal(view.client, 'cash-client');
+  assert.equal(view.content, 'cash hi');
+  assert.equal(view.id, '1');
 });

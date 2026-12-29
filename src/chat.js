@@ -63,7 +63,7 @@ import {
   resumeOpenLoop, retentionDecision, updateDialogueState
 } from './engine.js';
 import { config, log } from './core.js';
-import { claimSlot, pruneMap } from './util.js';
+import { claimSlot, messageView, pruneMap } from './util.js';
 import { effectiveSpeed, scaleDelay } from './speed.js';
 import {
   AMBIENT_COOLDOWN_MAX_MS, AMBIENT_COOLDOWN_MIN_MS, CONTINUITY_MS,
@@ -2416,16 +2416,6 @@ function recordStanddown({
   });
 }
 
-// A view of the driving handler's message as the acting bot sees
-// it: same id/content/author, but the acting bot's client + channel
-// so replies/reactions post as that bot, never as mother/driver.
-function messageView(msg, client, channel) {
-  const view = Object.create(Object.getPrototypeOf(msg) ?? Object.prototype);
-  Object.assign(view, msg);
-  view.client = client;
-  view.channel = channel;
-  return view;
-}
 
 // The one human-message treatment path, whoever claimed it: shared
 // plan, wake-decision record, then treatment by the elected/named
