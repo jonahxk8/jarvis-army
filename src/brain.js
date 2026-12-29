@@ -482,7 +482,7 @@ function styledParts(picked, rich) {
 // a correct short answer, debate wants a rebuttal of their last
 // point, chat wants 1-6 words.
 const OPINION_QUESTION = /\b(what do (u|you) think|ur (take|opinion|thoughts)|your (take|opinion|thoughts)|thoughts on|should i|would you rather|best|worst|favou?rite|rate (it|this|that)|do you like|you like|who wins|which is better|better)\b/i;
-const SMALLTALK_QUESTION = /\b(how are (u|you)|whats up|what's up|what is up|where are (u|you)|why are (u|you)|who are (u|you)|what (is|are) (that|this|it))\b/i;
+const SMALLTALK_QUESTION = /\b(how are (u|you)|how (was|is) (ur|your) day|hows it going|how'?s it going|whats up|what's up|what is up|where are (u|you)|why are (u|you)|who are (u|you)|what (is|are) (that|this|it))\b/i;
 const FACTUAL_PATTERNS = [
   /\b(who|when) (invented|wrote|won|founded|discovered|created|painted|built|died|born)\b/i,
   /\bcapital of\b/i,
@@ -512,21 +512,119 @@ export function classifyAiTurn(opts = {}) {
   return 'chat';
 }
 
-// --- free-AI routing (v3.5.1) ----------------------------------------
-// Free budget is finite (~100-500 req/day/model), so AI is spent
-// where the local engine is weakest: complex/factual questions,
-// debates (incl. religion challenges the sourced path didn't
-// settle), long discussions, sarcasm/nuance. Casual turns —
-// greetings, insults, compliments, farewells, smalltalk, short
-// chat — stay local: faster, more personality, zero budget.
-// Pure + exported so routing is unit-testable without a key.
-const LOCAL_INTENTS = new Set([
-  'greeting', 'insult', 'compliment', 'farewell', 'smalltalk',
-  'appearance', 'identity', 'rhetorical', 'venting', 'support'
+// --- free-AI routing (v3.5.1, directed-primary) -----------------------
+// Free AI is the PRIMARY conversational brain for DIRECTED chat —
+// someone actually talking to this bot (named/mentioned/replied to/
+// continuing a thread/DM): casual, banter, follow-ups, clarification,
+// unknown concepts, role requests, questions. Local is the fallback
+// when there is no key, the budget/rate limit is spent, the stack
+// 429s, or the reply is rejected — plus greetings/insults (and
+// venting/identity/appearance), which stay instant-local even when
+// directed: faster, more personality, zero budget. AMBIENT chat
+// (directed false) stays local for casual turns; the pre-existing
+// factual/debate/complex-question AI routes are unchanged.
+// Dashboard toggles: systems.freeAi === false is the master kill
+// (zero AI routes); systems.aiChat === false turns off AI *chat*
+// (directed casual/banter/complex/long) while factual/debate AI
+// still runs. AI_MODE=off never builds a stack (config.llm null),
+// so thinkWithMeta makes zero calls regardless of this decision.
+// Pure + exported so routing is unit-testable without a key; the
+// per-user/channel rate limit and the live budget status are
+// enforced in thinkWithMeta (budgetStatus may be passed in here).
+const INSTANT_LOCAL_INTENTS = new Set([
+  'greeting', 'insult', 'insultReply', 'farewell', 'signoff',
+  'thanksReply', 'identity', 'identityQuestion', 'appearance',
+  'rhetorical', 'venting', 'support', 'distress'
 ]);
+const LOCAL_INTENTS = new Set([...INSTANT_LOCAL_INTENTS, 'smalltalk']);
 const SARCASM_MARKER = /(yeah right|sureee+|great,? another|just what i needed|wow,? thanks|\/s\b|🙄|oh great|fantastic,? another)/i;
 const COMPLEX_QUESTION = /\b(explain|compare|difference between|pros and cons|how come|what happens if|is it worth|should i|recommend|help me (decide|choose|understand)|walk me through|in detail|why do people|what would happen)\b/i;
 const RELIGION_CHALLENGE = /\b(oppress|violent|terror|contradict|prove|why does islam|why do muslims|islam says|quran says|defend|debate|actually|but what about)\b/i;
+const GREETING_TEXT = /^((yo+|hey+|hi+|hello|sup|wassup|gm|gn|hola|salam|salaam|asalam|peace|good (morning|night|evening))\b[\s,]*((whats|what'?s|what is)\s+(good|up|poppin|crackin)\b)?|whats (good|up|poppin)|what'?s (good|up))[\s,]*(\w{1,15})?[!.?\s]*$/i;
+const INSULT_TEXT = /\b(ur|youre|you'?re|u are|you are) (so )?(trash|dumb|stupid|an idiot|a loser|useless|cooked|chopped|ugly|mid|ass|garbage|a clown)\b|^(shut up|stfu|fuck (u|you|off)|kys|idiot|loser|clown|trash|dumbass)\b/i;
+const ROLE_REQUEST = /\b(act as|act like|pretend (to be|ur|youre|you'?re)|roleplay( as)?|be my|you are now|ur now|talk like|answer like|speak like|play the role)\b/i;
+const CLARIFICATION_TEXT = /^(wdym|what do (u|you) mean|huh+|wait what|what\?+|come again|say that again|explain that|how so)\b/i;
+const FOLLOWUP_TEXT = /^(why|how|and then|then what|what about|so|ok and|yeah and|fr\?|really\?|u sure|you sure|since when|like what)\b/i;
+
+// Is this turn directed at this bot? Canonical flag: opts.directed
+// (boolean). Also accepted, so callers can hand over what they
+// already computed: opts.directed as a directedScore() result
+// ({ directed, score, ... }), opts.context.directed /
+// opts.plan.directed / opts.reasoning.directed (boolean or that
+// object), and opts.isDM (a DM to the bot is directed by definition).
+export function isDirectedTurn(opts = {}) {
+  const read = (v) => {
+    if (typeof v === 'boolean') return v;
+    if (v && typeof v === 'object' && typeof v.directed === 'boolean') {
+      return v.directed;
+    }
+    return null;
+  };
+  for (const v of [opts.directed,
+    opts.context && typeof opts.context === 'object'
+      ? opts.context.directed : null,
+    opts.plan?.directed, opts.reasoning?.directed,
+    opts.contextPackage?.directed]) {
+    const got = read(v);
+    if (got !== null) return got;
+  }
+  return opts.isDM === true;
+}
+
+const unknownConceptsOf = (opts = {}) => {
+  const list = opts.reasoning?.unknownConcepts ?? opts.unknownConcepts ?? [];
+  return Array.isArray(list) ? list.filter(Boolean) : [];
+};
+
+// Fraction of today's free budget still remaining, from freestack
+// status rows ({ used, budget, exhausted }). Null when unknown or
+// unlimited (budget 0 = no cap in freestack), so callers never
+// reserve against a budget they cannot see.
+export const AI_BUDGET_RESERVE_FRACTION = 0.15;
+export function aiBudgetFractionRemaining(status) {
+  if (!Array.isArray(status) || !status.length) return null;
+  let total = 0;
+  let remaining = 0;
+  for (const row of status) {
+    const budget = Number(row?.budget) || 0;
+    if (budget <= 0) return null; // an uncapped model = not scarce
+    total += budget;
+    remaining += row.exhausted
+      ? 0 : Math.max(0, budget - (Number(row.used) || 0));
+  }
+  return total > 0 ? remaining / total : null;
+}
+
+// Budget reserve: under the reserve fraction, casual/banter chat
+// goes local so the last calls stay for directed questions,
+// clarification, unknown concepts, role requests, factual, debate.
+function budgetReserveBlocks(opts, reason, question) {
+  if (question) return false;
+  if (!['directed-casual', 'directed-banter', 'directed-followup',
+    'sarcasm-nuance', 'long-discussion'].includes(reason)) return false;
+  const fraction = aiBudgetFractionRemaining(
+    opts.budgetStatus ?? opts.aiBudgetStatus ?? null);
+  if (fraction === null) return false;
+  const reserve = Number.isFinite(opts.budgetReserveFraction)
+    ? opts.budgetReserveFraction : AI_BUDGET_RESERVE_FRACTION;
+  return fraction < reserve;
+}
+
+function directedReason(opts, text, intent, question) {
+  if (unknownConceptsOf(opts).length) return 'directed-unknown-concept';
+  if (ROLE_REQUEST.test(text) || opts.reasoning?.requestedRole
+    || opts.reasoning?.roleRequest) return 'directed-role-request';
+  if (['clarification', 'clarify'].includes(intent)
+    || opts.reasoning?.clarificationNeeded
+    || CLARIFICATION_TEXT.test(text)) return 'directed-clarification';
+  if (['followup', 'follow-up', 'continue', 'continuation'].includes(intent)
+    || FOLLOWUP_TEXT.test(text)) return 'directed-followup';
+  if (['banter', 'tease', 'joke', 'compliment', 'complimentReply']
+    .includes(intent) || /\b(lol|lmao|lmfao)\b/i.test(text)) {
+    return 'directed-banter';
+  }
+  return question ? 'directed-question' : 'directed-casual';
+}
 
 export function aiRouteDecision(opts = {}) {
   const text = String(opts.text ?? '').trim();
@@ -535,46 +633,254 @@ export function aiRouteDecision(opts = {}) {
   const intent = opts.intent ?? opts.perception?.intent
     ?? opts.perception?.category ?? null;
   const recent = (opts.recentLines ?? opts.recentMessages ?? []).length;
-  if (opts.forceAi) return { useAi: true, kind, reason: 'forced' };
-  if (!text) return { useAi: false, kind: 'chat', reason: 'empty' };
+  const directed = isDirectedTurn(opts);
+  const question = /\?\s*$/.test(text)
+    || /^(who|what|when|where|why|how|should|would|could|is|are|do|does|can|explain|compare|tell me|describe)\b/i.test(text)
+    || CLARIFICATION_TEXT.test(text)
+    || unknownConceptsOf(opts).length > 0;
+  const decide = (useAi, k, reason) => ({
+    useAi, kind: k, reason, directed, question,
+    // Directed AI is primary: a cleaned, validated reply is sent,
+    // not ranked against the local candidate (thinkWithMeta).
+    primary: Boolean(useAi && directed)
+  });
+  if (!text) return decide(false, 'chat', 'empty');
+  // Master toggle wins over everything, forceAi included.
+  if (opts.state?.systems?.freeAi === false) {
+    return decide(false, kind, 'free-ai-off');
+  }
+  if (opts.forceAi) return decide(true, kind, 'forced');
   // Religion: sourced path runs first in thinkWithMeta; a challenge
   // that reaches here gets AI debate WITH citation guardrails.
   try {
     if (detectReligion(text) && RELIGION_CHALLENGE.test(text)) {
-      return { useAi: true, kind: 'debate', reason: 'religion-debate' };
+      return decide(true, 'debate', 'religion-debate');
     }
   } catch { /* detector is best-effort */ }
-  if (kind === 'factual') return { useAi: true, kind, reason: 'factual' };
-  if (kind === 'debate') return { useAi: true, kind, reason: 'debate' };
+  // Greetings/insults (and venting/identity/appearance/farewell)
+  // are instant-local even when directed — unless a real factual/
+  // debate/complex question rides along, which still gets answered.
+  const instantIntent = intent && INSTANT_LOCAL_INTENTS.has(intent);
+  const instantText = kind === 'chat' && !COMPLEX_QUESTION.test(text)
+    && ((words <= 6 && GREETING_TEXT.test(text))
+      || (words <= 8 && INSULT_TEXT.test(text)));
+  if ((instantIntent || instantText) && kind === 'chat'
+    && !COMPLEX_QUESTION.test(text)) {
+    return decide(false, 'chat',
+      `local-${instantIntent ? intent : GREETING_TEXT.test(text) && words <= 6 ? 'greeting' : 'insult'}`);
+  }
+  if (kind === 'factual') return decide(true, kind, 'factual');
+  if (kind === 'debate') return decide(true, kind, 'debate');
+  // AI-chat toggle: no conversational AI at all (factual/debate
+  // above still run; systems.freeAi off kills those too).
+  if (opts.state?.systems?.aiChat === false) {
+    return decide(false, 'chat', 'ai-chat-off');
+  }
+  // Directed chat: AI primary for casual/banter/follow-up/
+  // clarification/unknown-concept/role-request/question turns.
+  if (directed) {
+    const reason = directedReason(opts, text, intent, question);
+    if (budgetReserveBlocks(opts, reason, question)) {
+      return decide(false, 'chat', 'budget-reserve');
+    }
+    return decide(true, 'chat', reason);
+  }
+  // Ambient: casual stays local; only the old nuance routes spend.
   if (intent && LOCAL_INTENTS.has(intent)) {
-    return { useAi: false, kind: 'chat', reason: `local-${intent}` };
+    return decide(false, 'chat', `local-${intent}`);
   }
   if (SARCASM_MARKER.test(text)) {
-    return { useAi: true, kind: 'chat', reason: 'sarcasm-nuance' };
+    if (budgetReserveBlocks(opts, 'sarcasm-nuance', question)) {
+      return decide(false, 'chat', 'budget-reserve');
+    }
+    return decide(true, 'chat', 'sarcasm-nuance');
   }
-  const question = /\?\s*$/.test(text)
-    || /^(who|what|when|where|why|how|should|would|could|is|are|do|does|can|explain|compare|tell me|describe)\b/i.test(text);
   if (question && (COMPLEX_QUESTION.test(text) || words >= 14)) {
-    return { useAi: true, kind: 'chat', reason: 'complex-question' };
+    return decide(true, 'chat', 'complex-question');
   }
   if (words >= 28 || (recent >= 6 && words >= 12)) {
-    return { useAi: true, kind: 'chat', reason: 'long-discussion' };
+    if (budgetReserveBlocks(opts, 'long-discussion', question)) {
+      return decide(false, 'chat', 'budget-reserve');
+    }
+    return decide(true, 'chat', 'long-discussion');
   }
   if (question && /\b(because|but|however|although|instead|rather)\b/i.test(text)
     && words >= 10) {
-    return { useAi: true, kind: 'chat', reason: 'nuanced-question' };
+    return decide(true, 'chat', 'nuanced-question');
   }
-  return { useAi: false, kind: 'chat', reason: 'casual-local' };
+  return decide(false, 'chat', 'casual-local');
 }
 
-// Reject AI output that invents memory or scripture. Memory claims
-// need a retrieved snippet behind them; verse citations must be in
-// the embedded verified table (the Quran.com path supplies real
-// verses — the model never gets to fabricate a reference).
+// --- AI chat rate limits (in-memory) ----------------------------------
+// One person (or one busy channel) must not burn the day's free
+// budget now that directed chat is AI-primary. Sliding hour window;
+// exceeded -> local engine, never silence. Fields are mutable so
+// tests/dashboard wiring can retune without a code change; a single
+// call may also pass opts.aiRateLimits to thinkWithMeta.
+export const AI_CHAT_RATE_LIMITS = {
+  userPerHour: 20, channelPerHour: 60, windowMs: 60 * 60_000
+};
+const aiChatHits = { user: new Map(), channel: new Map() };
+export function resetAiChatRateLimits() {
+  aiChatHits.user.clear();
+  aiChatHits.channel.clear();
+}
+function pruneHits(map, now, windowMs) {
+  for (const [k, hits] of map) {
+    const kept = hits.filter((at) => now - at < windowMs);
+    if (kept.length) map.set(k, kept);
+    else map.delete(k);
+  }
+  while (map.size > 1000) map.delete(map.keys().next().value);
+}
+// { allowed, reason, userCount, channelCount } — consume:true records
+// this attempt (attempts count, same as the freestack budget: a 429
+// still spent a request). Missing user/channel ids skip that limit.
+export function aiChatRateLimitDecision({
+  userId = null, channelId = null, now = Date.now(),
+  consume = false, limits = null
+} = {}) {
+  const lim = { ...AI_CHAT_RATE_LIMITS, ...(limits ?? {}) };
+  pruneHits(aiChatHits.user, now, lim.windowMs);
+  pruneHits(aiChatHits.channel, now, lim.windowMs);
+  const userKey = userId ? String(userId) : null;
+  const channelKey = channelId ? String(channelId) : null;
+  const userCount = userKey ? (aiChatHits.user.get(userKey)?.length ?? 0) : 0;
+  const channelCount = channelKey
+    ? (aiChatHits.channel.get(channelKey)?.length ?? 0) : 0;
+  if (userKey && lim.userPerHour > 0 && userCount >= lim.userPerHour) {
+    return { allowed: false, reason: 'rate-limited-user', userCount, channelCount };
+  }
+  if (channelKey && lim.channelPerHour > 0
+    && channelCount >= lim.channelPerHour) {
+    return { allowed: false, reason: 'rate-limited-channel', userCount, channelCount };
+  }
+  if (consume) {
+    if (userKey) {
+      aiChatHits.user.set(userKey,
+        [...(aiChatHits.user.get(userKey) ?? []), now]);
+    }
+    if (channelKey) {
+      aiChatHits.channel.set(channelKey,
+        [...(aiChatHits.channel.get(channelKey) ?? []), now]);
+    }
+  }
+  return {
+    allowed: true, reason: null,
+    userCount: userCount + (consume && userKey ? 1 : 0),
+    channelCount: channelCount + (consume && channelKey ? 1 : 0)
+  };
+}
+
+// Reasoning package (opts.reasoning) -> bounded prompt block. Fields:
+// thread (string | { topic, summary, lastPoint }), topic,
+// participants ([name | { name, role }]), relationship (string |
+// { label, level, summary }), personality (string | { archetype,
+// traits, voice, summary }), unknownConcepts ([string]), intent,
+// requestedRole/roleRequest, clarificationNeeded. Names only, never
+// ids; every field clipped so a fat package can't blow the prompt.
+export function renderReasoningPackage(reasoning) {
+  if (!reasoning) return null;
+  const clip = (v, n) => stripDelimiter(String(v ?? ''))
+    .replace(/\s+/g, ' ').trim().slice(0, n);
+  if (typeof reasoning === 'string') {
+    const s = clip(reasoning, 800);
+    return s ? `Reasoning package: ${s}` : null;
+  }
+  if (typeof reasoning !== 'object') return null;
+  const lines = [];
+  const thread = reasoning.thread;
+  if (typeof thread === 'string' && clip(thread, 300)) {
+    lines.push(`Thread: ${clip(thread, 300)}`);
+  } else if (thread && typeof thread === 'object') {
+    const bits = [thread.topic && `topic ${clip(thread.topic, 80)}`,
+      thread.summary && clip(thread.summary, 300),
+      thread.lastPoint && `last point: ${clip(thread.lastPoint, 200)}`]
+      .filter(Boolean);
+    if (bits.length) lines.push(`Thread: ${bits.join(' — ')}`);
+  }
+  if (reasoning.topic) lines.push(`Topic: ${clip(reasoning.topic, 80)}`);
+  if (Array.isArray(reasoning.participants)
+    && reasoning.participants.length) {
+    const names = reasoning.participants.slice(0, 8).map((p) => {
+      if (typeof p === 'string') return clip(p, 40);
+      const name = clip(p?.name ?? p?.label ?? '', 40);
+      return name && p?.role ? `${name} (${clip(p.role, 40)})` : name;
+    }).filter(Boolean);
+    if (names.length) lines.push(`Participants: ${names.join(', ')}`);
+  }
+  const rel = reasoning.relationship;
+  if (typeof rel === 'string' && clip(rel, 200)) {
+    lines.push(`Relationship: ${clip(rel, 200)}`);
+  } else if (rel && typeof rel === 'object') {
+    const bits = [rel.label, rel.level, rel.summary]
+      .map((v) => clip(v, 200)).filter(Boolean);
+    if (bits.length) lines.push(`Relationship: ${bits.join(' — ')}`);
+  }
+  const pers = reasoning.personality;
+  if (typeof pers === 'string' && clip(pers, 200)) {
+    lines.push(`Personality: ${clip(pers, 200)}`);
+  } else if (pers && typeof pers === 'object') {
+    const bits = [pers.archetype,
+      Array.isArray(pers.traits) ? pers.traits.join(', ') : pers.traits,
+      pers.voice, pers.summary].map((v) => clip(v, 200)).filter(Boolean);
+    if (bits.length) lines.push(`Personality: ${bits.join(' — ')}`);
+  }
+  if (reasoning.intent) lines.push(`Intent: ${clip(reasoning.intent, 60)}`);
+  const role = reasoning.requestedRole ?? reasoning.roleRequest;
+  if (role) lines.push(`Requested role: ${clip(role, 120)}`);
+  const unknown = unknownConceptsOf({ reasoning })
+    .map((c) => clip(c, 60)).filter(Boolean).slice(0, 6);
+  if (unknown.length) {
+    lines.push(`Unknown concepts (do NOT pretend to know these — ask what they mean): ${unknown.join(', ')}`);
+  }
+  if (reasoning.clarificationNeeded) {
+    lines.push('Clarification needed: ask one short question instead of guessing.');
+  }
+  if (!lines.length) return null;
+  return `Reasoning package:\n${lines.join('\n')}`.slice(0, 1400);
+}
+
+// Echo detection: the model parroting the request back ("ranked is
+// trash and ur wrong about it" -> same line) is the classic directed-
+// chat failure. Normalized containment either way, or >=85% word
+// overlap on a 4+ word reply, rejects. Short agreements ("yeah" ->
+// "yeah") and real answers that reuse question words ("what is the
+// capital of france" -> "the capital of france is paris", 67%
+// overlap) pass.
+const normWords = (s) => String(s ?? '').toLowerCase()
+  .replace(/['’]/g, '').replace(/[^a-z0-9\s]/g, ' ')
+  .split(/\s+/).filter(Boolean);
+export function isEchoReply(reply, userText) {
+  const r = normWords(reply);
+  const u = normWords(userText);
+  if (!r.length || !u.length) return false;
+  const rStr = r.join(' ');
+  const uStr = u.join(' ');
+  if (u.length >= 3 && rStr.includes(uStr)) return true;
+  if (r.length >= 4 && uStr.includes(rStr)) return true;
+  const min = Math.min(r.length, u.length);
+  if (min >= 4) {
+    const uSet = new Set(u);
+    const shared = r.filter((w) => uSet.has(w)).length;
+    if (shared / min >= 0.85) return true;
+  }
+  return false;
+}
+
+// Reject AI output that echoes the user, invents memory, or invents
+// scripture. Memory claims need a retrieved snippet behind them;
+// verse citations must be in the embedded verified table (the
+// Quran.com path supplies real verses — the model never gets to
+// fabricate a reference).
 const MEMORY_CLAIM_RE = /\b(last time you|you (said|told me|mentioned) (that|last|before)|remember when you|as you said earlier)\b/i;
-export function validateAiReply(text, { memorySnippet = null } = {}) {
+export function validateAiReply(text,
+  { memorySnippet = null, userText = null, input = null } = {}) {
   const out = String(text ?? '');
   if (!out.trim()) return { ok: false, reason: 'empty' };
+  if (isEchoReply(out, userText ?? input)) {
+    return { ok: false, reason: 'echo' };
+  }
   if (containsSlur(out)) return { ok: false, reason: 'slur' };
   if (MEMORY_CLAIM_RE.test(out) && !memorySnippet) {
     return { ok: false, reason: 'hallucinated-memory' };
@@ -1097,6 +1403,8 @@ export function buildSystemPrompt(rec, opts = {}) {
     longSnippet ? `Long memory on the person talking: ${stripDelimiter(longSnippet)}. Only bring it up if the topic actually returns, dry and short ("last time u said..."), never list it.` : null,
     dialogueSummary ? `Dialogue so far: ${stripDelimiter(dialogueSummary)}` : null,
     rich.contextSummary ? `Recent chat:\n${stripDelimiter(rich.contextSummary)}` : null,
+    renderReasoningPackage(opts.reasoning),
+    'Hard rules: never echo or parrot their message/request back at them, and never restate the request as your reply. Answer what was actually asked. If a name, concept, or slang term is unknown to you — especially anything listed as unknown above — do not pretend to understand it or invent a meaning: ask one short, natural clarification ("wait whats that mean") and stop there. If they ask you to take a role/persona, step into it for this chat while staying yourself, and actually do the thing they asked. Natural Discord voice, length by situation: banter/follow-up = a few words to one line, real question or role request = as much as the answer needs, never an essay.',
     (() => { try {
       return detectReligion(opts.text ?? '')
         ? 'Religion topic: respectful and firm, no profanity, no insults. Cite Quran only as Surah:Ayah you are certain of (e.g. 2:153, 94:5, 49:13, 5:32, 8:61) — NEVER invent a verse, hadith, or reference; if unsure, explain without a citation. No fatwas: personal rulings go to scholars.'
@@ -1161,13 +1469,33 @@ export async function thinkWithMeta(rec, opts = {}) {
     }
   }
   // Free AI gates, in order: configured stack (auto-enabled from a
-  // key or AI_MODE=free; AI_MODE=off never builds one), dashboard
-  // toggle (systems.freeAi), then per-turn routing — casual turns
-  // stay local even when AI is on.
-  const route = aiRouteDecision(opts);
-  if (!config.llm || opts.state?.systems?.freeAi === false || !route.useAi) {
+  // key or AI_MODE=free; AI_MODE=off never builds one, zero calls),
+  // dashboard toggles (systems.freeAi master, systems.aiChat for
+  // conversational AI), per-turn routing (directed chat is
+  // AI-primary, ambient casual + greetings/insults stay local,
+  // budget reserve protects the last calls for questions), then
+  // per-user/channel rate limits. Every gate falls back local.
+  let budgetStatus = opts.budgetStatus ?? opts.aiBudgetStatus ?? null;
+  if (!budgetStatus && config.llm) {
+    try { budgetStatus = freeStack().status(); } catch { budgetStatus = null; }
+  }
+  const route = aiRouteDecision({ ...opts, budgetStatus });
+  if (!config.llm || opts.state?.systems?.freeAi === false
+    || (opts.state?.systems?.aiChat === false && route.kind === 'chat')
+    || !route.useAi) {
     const { text: out, meta } = localThinkWithMeta(rec, opts);
     return finish(out, { ...meta, aiRoute: route.reason });
+  }
+  const rate = aiChatRateLimitDecision({
+    userId,
+    channelId: opts.channelId ?? idOf(opts.channel) ?? contextId,
+    now: opts.now ?? Date.now(), consume: true,
+    limits: opts.aiRateLimits ?? null
+  });
+  if (!rate.allowed) {
+    const { text: out, meta } = localThinkWithMeta(rec, opts);
+    return finish(out,
+      { ...meta, aiRoute: rate.reason, rateLimited: true });
   }
 
   const kind = route.kind;
@@ -1193,12 +1521,14 @@ export async function thinkWithMeta(rec, opts = {}) {
     ? cleanAiReply(hit.text, {
       kind,
       profile: opts.personality ? rich.profile : null,
-      full: rich.full
+      // Role requests may need a real paragraph, not a one-liner.
+      full: rich.full || route.reason === 'directed-role-request'
     })
     : (hit?.text?.trim() || null);
   if (cleaned) {
     const verdict = validateAiReply(cleaned, {
-      memorySnippet: opts.memoryLongSnippet ?? null
+      memorySnippet: opts.memoryLongSnippet ?? null,
+      userText: text
     });
     if (!verdict.ok) {
       logFallback(`free ai reply rejected (${verdict.reason})`);
@@ -1206,7 +1536,10 @@ export async function thinkWithMeta(rec, opts = {}) {
     }
   }
   if (cleaned) {
-    const ranked = rankAiVsLocal({
+    // Directed chat: AI is primary — a cleaned, validated reply is
+    // sent as-is; local only covers no-key/budget/429/rejection.
+    // Ambient factual/debate/complex keeps the ranking guard.
+    const ranked = route.primary ? { winner: 'free-ai' } : rankAiVsLocal({
       aiText: cleaned, localText: local.text, kind,
       input: text, topic: rich.topic,
       memories: opts.memoryLongSnippet ? [opts.memoryLongSnippet] : []
@@ -1220,7 +1553,7 @@ export async function thinkWithMeta(rec, opts = {}) {
         return finish(parts.join(' '), {
           source: 'free-ai', category: null, style: null, parts,
           archetype: rich.profile?.archetype ?? null,
-          aiKind: kind, aiRoute: route.reason,
+          aiKind: kind, aiRoute: route.reason, directed: route.directed,
           aiProvider: hit.provider ?? null, aiModel: hit.model ?? null,
           memoryCallback: memoryLine
         });

@@ -42,7 +42,7 @@ import {
 export const SYSTEM_KEYS = Object.freeze([
   'activity', 'events', 'converse', 'advanced', 'realism', 'content',
   'retention', 'voiceLife', 'slangLearning', 'progression', 'engine',
-  'religionHelp', 'freeAi'
+  'religionHelp', 'freeAi', 'aiChat'
 ]);
 
 export const SYSTEM_DEFAULTS = Object.freeze(

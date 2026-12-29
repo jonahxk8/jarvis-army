@@ -1268,7 +1268,8 @@ const SYSTEM_LABELS = {
   advanced: 'Advanced', realism: 'Realism', content: 'Content',
   retention: 'Retention', voiceLife: 'Voice life',
   slangLearning: 'Slang learning', progression: 'Progression',
-  engine: 'Engine', religionHelp: 'Religion', freeAi: 'Free AI'
+  engine: 'Engine', religionHelp: 'Religion', freeAi: 'Free AI',
+  aiChat: 'AI chat'
 };
 
 const compactStats = (obj, keys) => {

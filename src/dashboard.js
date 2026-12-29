@@ -140,7 +140,7 @@ export const DASHBOARD_CATEGORIES = Object.freeze([
 export const SYSTEM_KEYS = Object.freeze([
   'activity', 'events', 'converse', 'advanced', 'realism', 'content',
   'retention', 'voiceLife', 'slangLearning', 'progression', 'engine',
-  'religionHelp', 'freeAi'
+  'religionHelp', 'freeAi', 'aiChat'
 ]);
 
 export const LOG_LEVELS = Object.freeze(['debug', 'info', 'warn', 'error']);
@@ -3632,7 +3632,8 @@ var SYSTEM_INFO = {
   progression: ['Progression', 'XP, levels and onboarding'],
   engine: ['Engine', 'The core reply engine. Off means silence.'],
   religionHelp: ['Religion help', 'Sourced answers to religion questions'],
-  freeAi: ['Free AI', 'Free-tier AI for complex turns (needs a free key)']
+  freeAi: ['Free AI', 'Free-tier AI master switch (needs a free key)'],
+  aiChat: ['AI chat', 'Free AI as primary brain for directed conversation']
 };
 var SEARCH_INDEX = [
   ['Quiet mode / wake all', 'panic stop and restart', 'overview', null],

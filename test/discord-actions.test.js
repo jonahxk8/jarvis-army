@@ -353,3 +353,223 @@ test('discordConceptReply: accurate short answers, null otherwise', () => {
   assert.equal(discordConceptReply('ping arab'), null);
   assert.equal(discordConceptReply(''), null);
 });
+
+// --- role requests: self-service, fail closed ---
+const { createRoleLimiter } = await import('../src/discord-actions.js');
+
+const GONE_QUIET = {
+  id: 'r-gq', name: 'Gone Quiet',
+  permissions: ['ViewChannel', 'SendMessages', 'ReadMessageHistory'],
+  position: 2, managed: false
+};
+
+function roleEnv(overrides = {}) {
+  const { env, calls } = fakeEnv({
+    roles: [GONE_QUIET],
+    botHighestRolePosition: 10,
+    memberRoleIds: [],
+    roleLimiter: createRoleLimiter(),
+    ...overrides
+  });
+  if (!overrides.assignRole) {
+    env.assignRole = async (x) => calls.push(['assignRole', x]);
+  }
+  return { env, calls };
+}
+const assigns = (calls) => calls.filter(([k]) => k === 'assignRole');
+
+test('roleRequest parse variants incl multiword Gone Quiet + bot prefix', () => {
+  const cases = [
+    ['put me on Gone Quiet', 'Gone Quiet'],
+    ['cash put me on Gone Quiet', 'Gone Quiet'],
+    ['@cash put me on the Gone Quiet role pls', 'Gone Quiet'],
+    ['yo cash can u put me on Gone Quiet rn', 'Gone Quiet'],
+    ['give me Gone Quiet role', 'Gone Quiet'],
+    ['give me the Gone Quiet role', 'Gone Quiet'],
+    ['can i get Gone Quiet', 'Gone Quiet'],
+    ['can i get the Gone Quiet role?', 'Gone Quiet'],
+    ['add me to Gone Quiet', 'Gone Quiet'],
+    ['add me to the Gone Quiet role bro', 'Gone Quiet'],
+    ['put me on booster', 'booster']
+  ];
+  for (const [text, roleQuery] of cases) {
+    const a = parseDiscordAction(text, CTX);
+    assert.equal(a.type, 'roleRequest', text);
+    assert.equal(a.action, 'roleRequest', text);
+    assert.equal(a.roleQuery, roleQuery, text);
+    assert.equal(a.target, 'self', text);
+  }
+  // Ordinary conversation / negations are not role requests.
+  for (const s of ['give me water', 'can i get a break', 'dont put me on Gone Quiet',
+    'can i get in vc', 'add me to the vc']) {
+    assert.equal(parseDiscordAction(s, CTX), null, s);
+  }
+});
+
+test('roleRequest safe assign: array perms and bitfield perms', async () => {
+  const { env, calls } = roleEnv();
+  const r = await executeDiscordAction(
+    parseDiscordAction('put me on Gone Quiet', CTX), env);
+  assert.equal(r.ok, true);
+  assert.match(r.reply, /Gone Quiet/);
+  assert.deepEqual(assigns(calls).map(([, x]) => x),
+    [{ roleId: 'r-gq', userId: '9' }]);
+  const audit = calls.find(([k]) => k === 'audit')[1];
+  assert.equal(audit.type, 'roleRequest');
+  assert.equal(audit.roleId, 'r-gq');
+  assert.equal(audit.ok, true);
+
+  // Bitfield string: ViewChannel (1<<10) | SendMessages (1<<11).
+  const bitfield = roleEnv({
+    roles: [{ ...GONE_QUIET, permissions: String((1 << 10) | (1 << 11)) }]
+  });
+  const r2 = await executeDiscordAction(
+    { type: 'roleRequest', roleQuery: 'gone quiet', target: 'self' },
+    bitfield.env);
+  assert.equal(r2.ok, true);
+  assert.equal(assigns(bitfield.calls).length, 1);
+});
+
+test('roleRequest privileged refuse: Administrator + MentionEveryone', async () => {
+  const admin = roleEnv({
+    roles: [{
+      id: 'r-admin', name: 'Admin', permissions: ['Administrator'],
+      position: 3, managed: false
+    }]
+  });
+  const r = await executeDiscordAction(
+    parseDiscordAction('give me Admin role', CTX), admin.env);
+  assert.equal(r.ok, false);
+  assert.equal(r.reason, 'privileged_role');
+  assert.match(r.reply, /ask staff/);
+  assert.equal(assigns(admin.calls).length, 0);
+
+  // MentionEveryone (1<<17) smuggled into an otherwise benign bitfield.
+  const mention = roleEnv({
+    roles: [{
+      ...GONE_QUIET,
+      permissions: String((1 << 10) | (1 << 17))
+    }]
+  });
+  const r2 = await executeDiscordAction(
+    parseDiscordAction('can i get Gone Quiet', CTX), mention.env);
+  assert.equal(r2.ok, false);
+  assert.equal(r2.reason, 'privileged_role');
+  assert.match(r2.reply, /ask staff/);
+  assert.equal(assigns(mention.calls).length, 0);
+
+  // Unknown permission flags fail closed too.
+  const weird = roleEnv({
+    roles: [{ ...GONE_QUIET, permissions: ['ViewChannel', 'FlyToMoon'] }]
+  });
+  const r3 = await executeDiscordAction(
+    parseDiscordAction('add me to Gone Quiet', CTX), weird.env);
+  assert.equal(r3.ok, false);
+  assert.equal(assigns(weird.calls).length, 0);
+});
+
+test('roleRequest unknown clarifies, ambiguous asks which', async () => {
+  const { env, calls } = roleEnv();
+  const unknown = await executeDiscordAction(
+    parseDiscordAction('put me on Gone Quiet', CTX),
+    { ...env, roles: [] });
+  assert.equal(unknown.ok, false);
+  assert.equal(unknown.reason, 'not_found');
+  assert.equal(unknown.reply, 'gone quiet is a role or what? i dont see it');
+  assert.equal(assigns(calls).length, 0);
+
+  const amb = roleEnv({
+    roles: [GONE_QUIET, { ...GONE_QUIET, id: 'r-gl', name: 'Gone Loud' }]
+  });
+  const r = await executeDiscordAction(
+    parseDiscordAction('put me on gone', CTX), amb.env);
+  assert.equal(r.ok, false);
+  assert.equal(r.reason, 'ambiguous');
+  assert.match(r.reply, /which one, Gone Quiet or Gone Loud\?/);
+  assert.equal(assigns(amb.calls).length, 0);
+});
+
+test('roleRequest hierarchy + managed + unverified refuse', async () => {
+  // Equal position is not below the bot: refuse.
+  const high = roleEnv({ roles: [{ ...GONE_QUIET, position: 10 }] });
+  const r = await executeDiscordAction(
+    parseDiscordAction('put me on Gone Quiet', CTX), high.env);
+  assert.equal(r.ok, false);
+  assert.equal(r.reason, 'hierarchy');
+  assert.match(r.reply, /ask staff/);
+  assert.equal(assigns(high.calls).length, 0);
+
+  const managed = roleEnv({ roles: [{ ...GONE_QUIET, managed: true }] });
+  const r2 = await executeDiscordAction(
+    parseDiscordAction('put me on Gone Quiet', CTX), managed.env);
+  assert.equal(r2.reason, 'managed_role');
+  assert.equal(assigns(managed.calls).length, 0);
+
+  // Missing permissions or hierarchy data: cannot verify, refuse.
+  for (const overrides of [
+    { roles: [{ id: 'r-gq', name: 'Gone Quiet', position: 2 }] },
+    { roles: [{ ...GONE_QUIET, position: undefined }] },
+    { botHighestRolePosition: undefined }
+  ]) {
+    const unverified = roleEnv(overrides);
+    const r3 = await executeDiscordAction(
+      parseDiscordAction('put me on Gone Quiet', CTX), unverified.env);
+    assert.equal(r3.ok, false);
+    assert.equal(r3.reason, 'unverified_role');
+    assert.equal(assigns(unverified.calls).length, 0);
+  }
+});
+
+test('roleRequest rate limit: 3/hour per user, then blocked', async () => {
+  const { env, calls } = roleEnv();
+  const a = parseDiscordAction('put me on Gone Quiet', CTX);
+  for (let i = 0; i < 3; i++) {
+    assert.equal((await executeDiscordAction(a, env)).ok, true, `assign ${i}`);
+  }
+  const fourth = await executeDiscordAction(a, env);
+  assert.equal(fourth.ok, false);
+  assert.equal(fourth.reason, 'rate_limited');
+  assert.match(fourth.reply, /chill/);
+  assert.equal(assigns(calls).length, 3);
+
+  // Refused requests do not burn quota; another user is unaffected.
+  const other = roleEnv({
+    roles: [{
+      id: 'r-admin', name: 'Admin', permissions: ['Administrator'],
+      position: 3, managed: false
+    }, GONE_QUIET]
+  });
+  for (let i = 0; i < 4; i++) {
+    const refused = await executeDiscordAction(
+      parseDiscordAction('give me Admin role', CTX), other.env);
+    assert.equal(refused.reason, 'privileged_role');
+  }
+  assert.equal((await executeDiscordAction(a, other.env)).ok, true);
+
+  // Default in-module limiter applies when none is injected.
+  const def = roleEnv({ authorId: 'rate-default-user', roleLimiter: undefined });
+  for (let i = 0; i < 3; i++) {
+    assert.equal((await executeDiscordAction(a, def.env)).ok, true);
+  }
+  assert.equal((await executeDiscordAction(a, def.env)).reason, 'rate_limited');
+  assert.equal(assigns(def.calls).length, 3);
+});
+
+test('roleRequest already-has + assign failure is honest', async () => {
+  const has = roleEnv({ memberRoleIds: ['r-gq'] });
+  const r = await executeDiscordAction(
+    parseDiscordAction('put me on Gone Quiet', CTX), has.env);
+  assert.equal(r.ok, false);
+  assert.equal(r.reason, 'already_has');
+  assert.match(r.reply, /already got Gone Quiet/);
+  assert.equal(assigns(has.calls).length, 0);
+
+  const failing = roleEnv({
+    assignRole: async () => { throw new Error('Missing Permissions'); }
+  });
+  const r2 = await executeDiscordAction(
+    parseDiscordAction('put me on Gone Quiet', CTX), failing.env);
+  assert.equal(r2.ok, false);
+  assert.equal(r2.reason, 'assign_failed');
+  assert.match(r2.reply, /discord said no/);
+});

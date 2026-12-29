@@ -108,6 +108,7 @@ import {
 } from './alert-sink.js';
 import { shouldBypassSchedule } from './schedule.js';
 import { bumpUserStat, userControlsFor } from './ragebait.js';
+import { qualityGate, reasonTurn } from './reasoning.js';
 
 // --- send-boundary delimiter + light-touch (greeting) guards --------
 // `|||` is an internal split marker (brain parts, absence/callback
@@ -2674,7 +2675,9 @@ const pingLimiter = createPingLimiter({});
 async function tryDiscordAction(entry, msg, actingChannel, plan) {
   if (!msg.guildId || !actingChannel) return null;
   const text = plan.text ?? msg.content ?? '';
-  const action = parseDiscordAction(text, {});
+  const action = parseDiscordAction(text, {
+    botNames: [entry.rec.label, entry.rec.displayName].filter(Boolean)
+  });
   const concept = action ? null : discordConceptReply(text);
   if (!action && !concept) return null;
   if (concept) {
@@ -2692,11 +2695,18 @@ async function tryDiscordAction(entry, msg, actingChannel, plan) {
       id: m.id, name: m.displayName, nickname: m.nickname,
       username: m.user?.username, bot: Boolean(m.user?.bot)
     })) : [];
-  const roles = guild?.roles?.cache
-    ? [...guild.roles.cache.values()].map((r) => ({
+  const actingGuild = entry.client?.guilds?.cache?.get(msg.guildId)
+    ?? guild;
+  const roles = actingGuild?.roles?.cache
+    ? [...actingGuild.roles.cache.values()].map((r) => ({
       id: r.id, name: r.name, mentionable: r.mentionable,
-      memberCount: r.members?.size ?? null
+      memberCount: r.members?.size ?? null,
+      permissions: r.permissions?.toArray?.() ?? null,
+      position: r.position ?? null, managed: Boolean(r.managed)
     })) : [];
+  const botMe = actingGuild?.members?.cache?.get(entry.client.user?.id);
+  const authorMember = actingGuild?.members?.cache?.get(msg.author.id)
+    ?? msg.member;
   const channels = guild?.channels?.cache
     ? [...guild.channels.cache.values()].map((c) => ({
       id: c.id, name: c.name, type: c.type
@@ -2714,6 +2724,13 @@ async function tryDiscordAction(entry, msg, actingChannel, plan) {
     authorName: msg.member?.displayName ?? msg.author.username,
     referencedMessageId: msg.reference?.messageId ?? null,
     members, roles, channels, pingLimiter,
+    botHighestRolePosition: botMe?.roles?.highest?.position ?? null,
+    memberRoleIds: authorMember?.roles?.cache
+      ? [...authorMember.roles.cache.keys()] : [],
+    assignRole: async ({ roleId, userId }) => {
+      const member = await actingGuild.members.fetch(userId);
+      await member.roles.add(roleId, 'jarvis-army role request');
+    },
     isBlacklisted: (id) => !gateAllows(msg.guildId, id),
     audit: (a) => logEvent('discord-action',
       { bot: entry.rec.label, detail: `${a.action} ok=${a.ok}` }),
@@ -3022,7 +3039,7 @@ async function treatPlan({ source, client, rec, msg, plan }) {
           familiarity: sysOn('advanced') ? familiarityFor(state, {
             botId: extra.id, guildId: msg.guildId, userId: msg.author.id
           }) : null,
-          debate: plan.debate ?? null
+          debate: plan.debate ?? null, directed: true
         });
         await sendAsBot(extra.client, extra.rec, channel,
           shortenLightReply(text, 110), 'name-call', {
@@ -3514,7 +3531,32 @@ export async function line(client, rec, msg, text,
     }
     await channel.sendTyping().catch(() => {});
     const opinionScore = topic ? opinionFor(state.botSocial, rec, topic) : null;
-    const { text: thought, meta } = await thinkWithMeta(rec, {
+    // v3.6 reasoning layer: one structured read of the turn
+    // (who/addressed/previous/intention/unknown concepts/social)
+    // feeds generation; comprehension honesty short-circuits
+    // pretend-understanding before any generator runs.
+    const recentForReasoning = plan?.recentLines
+      ?? (isDM ? [] : threadOf(msg.channelId).slice(-12));
+    let reasoning = null;
+    try {
+      reasoning = reasonTurn({
+        text, speaker: plan?.speakerName
+          ?? msg.member?.displayName ?? msg.author.username,
+        addressedBot: rec.label, recentLines: recentForReasoning,
+        topic, participants: plan?.others ?? [],
+        roles: msg.guild?.roles?.cache
+          ? [...msg.guild.roles.cache.values()].map((r) => r.name) : []
+      });
+    } catch { reasoning = null; }
+    const mustClarify = reasoning?.comprehension?.honestAnswer
+      ?.mustClarify
+      && ['comprehension-check', 'role-request'].includes(reasoning.type);
+    let thought; let meta;
+    if (mustClarify && reasoning.clarificationLine) {
+      thought = reasoning.clarificationLine;
+      meta = { source: 'reasoning-clarify', category: reasoning.type };
+    } else {
+    ({ text: thought, meta } = await thinkWithMeta(rec, {
       speaker: plan?.speakerName
         ?? msg.member?.displayName ?? msg.author.username,
       text: text || 'hello',
@@ -3551,8 +3593,48 @@ export async function line(client, rec, msg, text,
       battery: fx.battery,
       role: plan?.entryStyle ?? null,
       debate: plan?.debate ?? null,
-      stance: plan?.debate?.stance ?? null
-    });
+      stance: plan?.debate?.stance ?? null,
+      directed: true, reasoning
+    }));
+    // Anti-echo quality gate: regenerate once, else clarify/silence.
+    try {
+      const gate = qualityGate(thought, {
+        userText: text, reasoning,
+        recentBotLines: reasoning?.recentBotLines ?? [],
+        requireActionConfirmation: true
+      });
+      if (!gate.ok && gate.action !== 'send') {
+        logEvent('quality-gate', { bot: rec.label,
+          detail: gate.problemCodes.join(',') });
+        if (reasoning?.clarificationLine
+          && gate.problemCodes.some((c) => ['echo',
+            'paraphrase-no-value', 'pretend-understanding',
+            'not-addressing', 'false-action-claim'].includes(c))) {
+          thought = reasoning.clarificationLine;
+        } else if (gate.action === 'silence') {
+          return null;
+        } else {
+          const retry = await thinkWithMeta(rec, {
+            speaker: plan?.speakerName ?? msg.author.username,
+            text, state: isDM ? null : state,
+            guildId: msg.guildId ?? null, channelId: msg.channelId,
+            userId: msg.author.id, directed: true, reasoning,
+            recentLines: recentForReasoning, topic,
+            personality: profile, mood, vibe: plan?.vibe ?? 'normal'
+          });
+          const gate2 = qualityGate(retry.text, {
+            userText: text, reasoning,
+            recentBotLines: reasoning?.recentBotLines ?? [],
+            requireActionConfirmation: true
+          });
+          if (gate2.ok) { thought = retry.text; meta = retry.meta; }
+          else if (reasoning?.clarificationLine) {
+            thought = reasoning.clarificationLine;
+          } else return null;
+        }
+      }
+    } catch { /* gate never breaks chat */ }
+    }
     let reply = thought;
     const support = ['venting', 'sad', 'serious'].includes(sentiment.mood);
     const lightTouch = !support && (plan?.lightTouch
@@ -4140,6 +4222,11 @@ async function maybeRepeat(client, rec, msg, plan) {
   if (plan.userControls?.repeatMe === false
     || plan.userControls?.ignore) return false;
   if (plan.lightTouch || greetingRecentlyAnswered(msg.channelId)) return false;
+  try {
+    const r = reasonTurn({ text: msg.content, addressedToBot: false });
+    if (['role-request', 'comprehension-check', 'command', 'question']
+      .includes(r.type)) return false;
+  } catch { /* repeat guard never breaks chat */ }
   const c = cfg(msg.channelId);
   if (c.repeatEnabled === false || c.interact === false) return false;
   if (!gateAllows(msg.guildId, msg.channelId)) return false;

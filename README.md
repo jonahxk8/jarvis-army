@@ -327,12 +327,21 @@ try the next on 429, and fall back to the local engine
 seamlessly when everything is spent. `!doctor` and the dashboard
 **Free AI** page show mode, providers, budget left, and a test
 button. Disable anytime: `AI_MODE=off` (hard off, zero calls) or
-the dashboard toggle. AI is spent where it helps — complex/factual
-questions, debates (religion debates keep citation guardrails),
-long discussions, sarcasm/nuance — while greetings, insults and
-casual chat stay local. AI replies are candidate-ranked against
-the local reply and rejected for dead slang, essays, slurs, or
-invented memory/scripture.
+the dashboard toggle. **Directed chat is AI-primary** (v3.6):
+casual conversation, banter, follow-ups, clarification and
+role-request reasoning go to the free stack with the full
+reasoning package (thread, participants, topic, unknown
+concepts); greetings/insults stay instant-local, ambient/banter
+stays local, per-user (20/hr) and per-channel (60/hr) limits plus
+a 15% budget reserve keep one person from burning the day.
+Toggle conversational AI separately: dashboard Settings → AI chat
+(`!systems aiChat off`); factual/debate AI keeps running.
+Every reply passes an anti-echo quality gate (echo/paraphrase/
+pretend-understanding/circling = regenerate or silence), and
+"put me on <role>" actually assigns safe roles only — any
+elevated permission, managed role, or hierarchy problem is
+refused with a staff suggestion; unknown roles get a clarification,
+never a pretend-yes.
 
 **Recommended stack:** Groq (chat rotation + Whisper ears, one key)
 + Gemini Flash-Lite (volume).

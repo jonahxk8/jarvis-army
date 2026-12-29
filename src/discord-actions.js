@@ -13,6 +13,11 @@
 //     (Jiah, 2026-12-29). They parse as a refused action, execute
 //     re-checks, and relayed text has role-mention syntax stripped.
 //   - Pings are rate-limited per target and per requester.
+//   - Role requests are self-only and fail closed: a role is
+//     assigned only when it resolves unambiguously, carries no
+//     permission beyond the benign set, is not managed, sits below
+//     the bot's highest role, and passes the per-user rate limit.
+//     Unknown permissions/position refuse rather than guess.
 //   - Blacklisted channels gate every action.
 //   - Every execution attempt is audited via env.audit.
 
@@ -81,7 +86,7 @@ function stripAddress(raw, botNames) {
     }
     // "@anyone ping arab" — a leading @name before a command verb is
     // addressing the bot, whoever it names.
-    s = s.replace(/^@[\w.-]+\s+(?=(ping|tag|mention|react|pin|delete|join|hop|leave|mute|unmute|check|reply|edit)\b)/i, '');
+    s = s.replace(/^@[\w.-]+\s+(?=(ping|tag|mention|react|pin|delete|join|hop|leave|mute|unmute|check|reply|edit|put|give|add)\b)/i, '');
     s = s.replace(/^(can|could|would|will)\s+(u|you|ya)\s+/i, '');
     s = s.replace(/^(pls|plz|please)\s+/i, '');
     if (s === before) break;
@@ -200,6 +205,183 @@ export function createPingLimiter({
 }
 
 // ------------------------------------------------------------------
+// Role requests: self-service only, fail closed.
+//
+// A role is assignable ONLY when every check is positively
+// established: unambiguous resolution, permissions known and entirely
+// within the benign set below, not managed, position strictly below
+// the bot's highest role, and inside the per-user rate limit.
+// Anything unknown (missing permissions, missing position, malformed
+// limiter) refuses — never assign on a guess.
+// ------------------------------------------------------------------
+
+// The only permissions a self-service role may carry. Anything else
+// (Administrator, ManageGuild, ManageRoles, ManageChannels,
+// KickMembers, BanMembers, ModerateMembers, MentionEveryone,
+// ManageMessages, ManageNicknames, ManageWebhooks,
+// ManageEmojisAndStickers, ManageEvents, ManageThreads, ViewAuditLog,
+// MoveMembers, MuteMembers, DeafenMembers, PrioritySpeaker, and every
+// other flag, known or not) is elevated.
+export const BENIGN_ROLE_PERMISSIONS = [
+  'ViewChannel', 'SendMessages', 'ReadMessageHistory', 'AddReactions',
+  'Connect', 'Speak', 'Stream', 'UseApplicationCommands', 'EmbedLinks',
+  'AttachFiles', 'ChangeNickname'
+];
+
+// Discord permission bit positions for the benign set.
+const BENIGN_PERMISSION_BITS = [10, 11, 16, 6, 20, 21, 9, 31, 14, 15, 26];
+const BENIGN_PERMISSION_MASK = BENIGN_PERMISSION_BITS
+  .reduce((mask, bit) => mask | (1n << BigInt(bit)), 0n);
+
+const permKey = (name) => String(name).toLowerCase().replace(/[^a-z0-9]/g, '');
+const BENIGN_PERMISSION_KEYS = new Set(BENIGN_ROLE_PERMISSIONS.map(permKey));
+
+// -> { status: 'safe' | 'elevated' | 'unknown', elevated: [...] }
+// Accepts flag-name arrays, a single flag name, comma-separated flag
+// names, a bitfield string/number/bigint, a Set, or a discord.js
+// PermissionsBitField-like { bitfield } / { toArray() }.
+export function rolePermissionVerdict(role) {
+  const perms = role?.permissions;
+  if (perms == null) return { status: 'unknown', elevated: [] };
+
+  const fromBitfield = (value) => {
+    let bits;
+    try {
+      if (typeof value === 'bigint') bits = value;
+      else if (typeof value === 'number') {
+        if (!Number.isFinite(value) || value < 0) return null;
+        bits = BigInt(Math.trunc(value));
+      } else if (typeof value === 'string' && /^\d+$/.test(value.trim())) {
+        bits = BigInt(value.trim());
+      } else return null;
+    } catch { return null; }
+    if (bits < 0n) return null;
+    const elevatedBits = bits & ~BENIGN_PERMISSION_MASK;
+    return elevatedBits === 0n
+      ? { status: 'safe', elevated: [] }
+      : { status: 'elevated', elevated: [`bitfield:${elevatedBits}`] };
+  };
+
+  if (typeof perms === 'number' || typeof perms === 'bigint') {
+    return fromBitfield(perms) ?? { status: 'unknown', elevated: [] };
+  }
+  if (typeof perms === 'string') {
+    const bitfield = fromBitfield(perms);
+    if (bitfield) return bitfield;
+    const names = perms.split(',').map((s) => s.trim()).filter(Boolean);
+    if (!names.length) return { status: 'unknown', elevated: [] };
+    const elevated = names.filter((n) => !BENIGN_PERMISSION_KEYS.has(permKey(n)));
+    return elevated.length
+      ? { status: 'elevated', elevated }
+      : { status: 'safe', elevated: [] };
+  }
+  if (typeof perms === 'object') {
+    if (perms.bitfield != null) {
+      return fromBitfield(perms.bitfield) ?? { status: 'unknown', elevated: [] };
+    }
+    const list = perms instanceof Set ? [...perms]
+      : Array.isArray(perms) ? perms
+      : typeof perms.toArray === 'function' ? perms.toArray()
+      : null;
+    if (!list) return { status: 'unknown', elevated: [] };
+    const elevated = [];
+    for (const entry of list) {
+      if (typeof entry === 'number' || typeof entry === 'bigint'
+        || (typeof entry === 'string' && /^\d+$/.test(entry.trim()))) {
+        const verdict = fromBitfield(entry);
+        if (!verdict) return { status: 'unknown', elevated: [] };
+        elevated.push(...verdict.elevated);
+      } else if (!BENIGN_PERMISSION_KEYS.has(permKey(entry))) {
+        // Unknown flag names are elevated by definition: fail closed.
+        elevated.push(String(entry));
+      }
+    }
+    return elevated.length
+      ? { status: 'elevated', elevated }
+      : { status: 'safe', elevated: [] };
+  }
+  return { status: 'unknown', elevated: [] };
+}
+
+// Per-user role-request limiter: default 3 successful-path acquires
+// per hour. check() peeks, record() consumes, tryAcquire() does both.
+export function createRoleLimiter({
+  limit = 3, windowMs = 3_600_000, now = Date.now
+} = {}) {
+  const hits = new Map(); // key -> [timestamps]
+  const keyOf = (args) => {
+    const a = typeof args === 'string' ? { userId: args } : (args ?? {});
+    const userId = a.userId ?? a.requesterId ?? null;
+    return userId == null ? null : `${a.guildId ?? ''}:${userId}`;
+  };
+  const prune = (key, t) => {
+    const kept = (hits.get(key) ?? []).filter((ts) => t - ts < windowMs);
+    if (kept.length) hits.set(key, kept); else hits.delete(key);
+    return kept;
+  };
+  const check = (args) => {
+    const key = keyOf(args);
+    if (key == null) return { allowed: false, retryAfterMs: windowMs };
+    const t = now();
+    const kept = prune(key, t);
+    if (kept.length >= limit) {
+      return { allowed: false, retryAfterMs: Math.max(0, kept[0] + windowMs - t) };
+    }
+    return { allowed: true, retryAfterMs: 0 };
+  };
+  const record = (args) => {
+    const key = keyOf(args);
+    if (key == null) return;
+    const t = now();
+    hits.set(key, [...prune(key, t), t]);
+  };
+  return {
+    check,
+    record,
+    tryAcquire(args) {
+      const verdict = check(args);
+      if (verdict.allowed) record(args);
+      return verdict;
+    },
+    reset() { hits.clear(); }
+  };
+}
+
+// Shared default when env.roleLimiter is not injected. Inject a fresh
+// createRoleLimiter() per guild/process (and per test) to isolate it.
+const defaultRoleLimiter = createRoleLimiter();
+export function resetDefaultRoleLimiter() { defaultRoleLimiter.reset(); }
+
+// env.roleLimiter contract: { tryAcquire({userId, requesterId,
+// guildId}) -> {allowed, retryAfterMs?} | boolean }, or
+// { check(args), record(args) }, or a function (args) -> verdict.
+// Returns { allowed, retryAfterMs }; throws on a malformed limiter
+// so the caller can fail closed instead of assigning unlimited.
+async function acquireRoleSlot(env, userId) {
+  const limiter = env.roleLimiter ?? defaultRoleLimiter;
+  const args = { userId, requesterId: userId, guildId: env.guildId ?? null };
+  let verdict;
+  if (typeof limiter === 'function') {
+    verdict = await limiter(args);
+  } else if (limiter && typeof limiter.tryAcquire === 'function') {
+    verdict = await limiter.tryAcquire(args);
+  } else if (limiter && typeof limiter.check === 'function') {
+    verdict = await limiter.check(args);
+    const allowed = typeof verdict === 'boolean' ? verdict
+      : verdict?.allowed ?? verdict?.ok;
+    if (allowed && typeof limiter.record === 'function') {
+      await limiter.record(args);
+    }
+  } else {
+    throw new Error('malformed roleLimiter');
+  }
+  if (typeof verdict === 'boolean') return { allowed: verdict, retryAfterMs: 0 };
+  const allowed = verdict?.allowed ?? verdict?.ok ?? verdict?.success;
+  if (typeof allowed !== 'boolean') throw new Error('malformed roleLimiter verdict');
+  return { allowed, retryAfterMs: verdict.retryAfterMs ?? 0 };
+}
+
+// ------------------------------------------------------------------
 // Parsing.
 // ctx: { botNames?, authorId?, authorName?, referencedMessageId?,
 //        referencedAuthor?: {id,name}, lastMentioned?: {id,name},
@@ -218,7 +400,7 @@ export function parseDiscordAction(text, ctx = {}) {
 
   // Negations / past tense / latency talk are conversation, not commands.
   if (/^(don'?t|do not|never|stop|quit|no)\b/.test(lower)
-    && /\b(ping|tag|mention|react|pin|delete|mute)\b/.test(lower)) return null;
+    && /\b(ping|tag|mention|react|pin|delete|mute|put|give|add)\b/.test(lower)) return null;
   if (/^(my|your|ur|the|this|that)\s+ping\b/.test(lower)
     || /\bping\s+(is|was|so|too)\b/.test(lower)
     || /^(what'?s|what is|how'?s|hows)\s+(your|ur|the)?\s*ping\b/.test(lower)
@@ -237,6 +419,39 @@ export function parseDiscordAction(text, ctx = {}) {
   }
 
   let m;
+
+  // roleRequest (self only): "put me on Gone Quiet",
+  // "give me the Gone Quiet role", "can i get Gone Quiet",
+  // "add me to Gone Quiet". Bot-name prefix already stripped by
+  // stripAddress via ctx.botNames. X keeps its typed casing
+  // (multiword names included); a trailing "role"/filler comes off.
+  // "give me X" without "role" and "can i get a break" are not role
+  // requests — too easily ordinary conversation.
+  {
+    const clean = body.replace(/[?!.]+$/, '').trim();
+    let roleQuery = null;
+    m = clean.match(/^put me on\s+(.+)$/i)
+      || clean.match(/^add me to\s+(.+)$/i)
+      || clean.match(/^give me\s+(?:the\s+)?role\s+(.+)$/i)
+      || clean.match(/^(?:give me|gimme)\s+(?:the\s+)?(.+?)\s+role$/i)
+      || clean.match(/^(?:can|could) i get\s+(.+)$/i)
+      || clean.match(/^(?:can|could) i have\s+(?:the\s+)?(.+?)\s+role$/i);
+    if (m) {
+      const captured = m[1].trim();
+      // "can i get a/some ..." is asking for a thing, not a named role.
+      if (!/^(a|an|some|any|more)\s+/i.test(captured)) {
+        roleQuery = stripTail(captured.replace(/^(the|a|an)\s+/i, ''));
+        roleQuery = stripTail(roleQuery.replace(/\s+role$/i, '').trim());
+      }
+    }
+    if (roleQuery
+      && !/^(me|him|her|them|that|this|it|role|vc|voice|call|help)$/i.test(roleQuery)
+      && !/^(in|on|to|into)\s+(the\s+)?(vc|voice|call)$/i.test(roleQuery)) {
+      return act('roleRequest', {
+        type: 'roleRequest', roleQuery, target: 'self'
+      });
+    }
+  }
 
   // sendInChannel: "say hi in #general", "post in #announcements: x",
   // "send 'yo' to #chat", "tell #general we're live"
@@ -499,9 +714,17 @@ export function discordConceptReply(text) {
 //   listOnline() -> [name|{name}]             listInVc() -> [name|{name}]
 //   roleInfo(role) -> string|{memberCount,mentionable,color}
 //   sendInChannel({channel,channelId,text})   getSlowmode() -> seconds
-//   isBlacklisted(channelId) -> bool          audit(record)
+//   assignRole({roleId, userId})              isBlacklisted(channelId)
+//   audit(record)
 // env data: { channelId, guildId, authorId, authorName, members,
-//             roles, channels, pingLimiter, referencedMessageId }
+//             roles, channels, pingLimiter, referencedMessageId,
+//             memberRoleIds (array|Set of the author's role ids),
+//             botHighestRolePosition, roleLimiter? }
+// role entries: { id, name, permissions (flag-name array or bitfield
+//   string/number), position, managed } — permissions, position and
+//   botHighestRolePosition are required for a roleRequest assign;
+//   missing/unverifiable values refuse (fail closed). roleLimiter
+//   defaults to a shared in-module limiter, 3/hour per user.
 // Returns { ok, reply, reason? } — reply is a dry in-character line
 // (null only when there is nothing worth saying).
 // ------------------------------------------------------------------
@@ -521,14 +744,21 @@ function formatList(items, empty, label) {
 }
 
 export async function executeDiscordAction(action, env = {}) {
-  const done = async (ok, reply, reason) => {
+  const done = async (ok, reply, reason, extra = {}) => {
     const result = reason ? { ok, reply, reason } : { ok, reply };
-    try { await env.audit?.({ ...action, ok, reason: reason ?? null }); }
-    catch { /* audit must never break the action */ }
+    try {
+      await env.audit?.({
+        type: action?.type ?? action?.action ?? null,
+        ...action, ...extra, ok, reason: reason ?? null
+      });
+    } catch { /* audit must never break the action */ }
     return result;
   };
-  if (!action?.action) return done(false, null, 'no_action');
-  if (action.action === 'refused') {
+  // Actions carry `action`; roleRequest also carries `type`, and a
+  // type-only action object is accepted for it.
+  const actionType = action?.action ?? action?.type;
+  if (!actionType) return done(false, null, 'no_action');
+  if (actionType === 'refused') {
     return done(false, action.reply ?? EVERYONE_REFUSAL, action.reason ?? 'refused');
   }
   if (env.isBlacklisted?.(env.channelId)) {
@@ -537,7 +767,7 @@ export async function executeDiscordAction(action, env = {}) {
   const unsupported = () => done(false, 'cant do that from here', 'unsupported');
 
   try {
-    switch (action.action) {
+    switch (actionType) {
       case 'pingRole':
         // Legacy/direct actions included: roles are never pinged.
         return done(false, ROLE_REFUSAL, 'rolePing');
@@ -545,7 +775,7 @@ export async function executeDiscordAction(action, env = {}) {
       case 'pingUser': {
         let targetId = action.targetId ?? null;
         let label = action.name ?? null;
-        if (action.action === 'pingMe') {
+        if (actionType === 'pingMe') {
           targetId = env.authorId ?? null;
           label = env.authorName ?? 'you';
           if (!targetId) return done(false, 'ping who. i dont even know who you are', 'no_target');
@@ -587,7 +817,7 @@ export async function executeDiscordAction(action, env = {}) {
           mentions: [targetId],
           roleMentions: []
         });
-        return done(true, action.action === 'pingMe' ? 'there. happy?' : 'done');
+        return done(true, actionType === 'pingMe' ? 'there. happy?' : 'done');
       }
 
       case 'react': {
@@ -754,6 +984,108 @@ export async function executeDiscordAction(action, env = {}) {
         const secs = await env.getSlowmode();
         if (!secs) return done(true, 'slowmodes off in here');
         return done(true, `slowmode is ${secs}s in here`);
+      }
+
+      case 'roleRequest': {
+        // Self-service only, fail closed at every step. The order
+        // matters: clarify/refuse before touching the rate limiter,
+        // so refused or unknown requests never burn a user's quota,
+        // and assignRole is reached only after every check passes.
+        const query = String(action.roleQuery ?? action.name ?? '').trim();
+        const userId = env.authorId ?? null;
+        if (action.target != null && action.target !== 'self') {
+          return done(false, 'nah, i only put people on roles they asked for themselves', 'not_self');
+        }
+        if (!userId) {
+          return done(false, 'give it to who, i dont know who you are', 'no_target');
+        }
+        if (!query) {
+          return done(false, 'which role. you didnt name one', 'no_target');
+        }
+        if (/^(everyone|here)$/i.test(norm(query))) {
+          return done(false, 'nah thats not a role i hand out. ask staff', 'privileged_role');
+        }
+        const resolved = resolveRole(query, env.roles ?? []);
+        if (resolved.status === 'ambiguous') {
+          const names = resolved.candidates.map(displayName).join(' or ');
+          return done(false, `which one, ${names}?`, 'ambiguous',
+            { roleQuery: query, userId });
+        }
+        if (resolved.status !== 'found') {
+          return done(false,
+            `${query.toLowerCase()} is a role or what? i dont see it`,
+            'not_found', { roleQuery: query, userId });
+        }
+        const role = resolved.match;
+        const auditExtra = {
+          roleQuery: query, roleId: role.id ?? null,
+          roleName: role.name ?? null, userId
+        };
+        const memberRoleIds = new Set(
+          [...(env.memberRoleIds ?? [])].map(String));
+        if (role.id != null && memberRoleIds.has(String(role.id))) {
+          return done(false, `you already got ${role.name}`, 'already_has', auditExtra);
+        }
+        if (role.id == null
+          || (env.guildId != null && String(role.id) === String(env.guildId))
+          || norm(role.name) === 'everyone') {
+          return done(false, 'nah thats not a role i hand out. ask staff',
+            'privileged_role', auditExtra);
+        }
+        if (role.managed) {
+          return done(false,
+            `nah ${role.name} is a bot/integration role, i cant hand that out. ask staff`,
+            'managed_role', auditExtra);
+        }
+        const verdict = rolePermissionVerdict(role);
+        if (verdict.status === 'elevated') {
+          return done(false,
+            `nah ${role.name} has actual perms attached, im not handing that out. ask staff if you need it`,
+            'privileged_role',
+            { ...auditExtra, elevatedPermissions: verdict.elevated });
+        }
+        const position = Number(role.position);
+        const botHighest = Number(env.botHighestRolePosition);
+        if (verdict.status !== 'safe'
+          || role.position == null || !Number.isFinite(position)
+          || env.botHighestRolePosition == null || !Number.isFinite(botHighest)) {
+          return done(false,
+            `nah i cant verify ${role.name} is safe to hand out, ask staff`,
+            'unverified_role', auditExtra);
+        }
+        if (position >= botHighest) {
+          return done(false,
+            `nah ${role.name} sits above me, i cant touch it. ask staff`,
+            'hierarchy', auditExtra);
+        }
+        if (!env.assignRole) {
+          return done(false, 'i see it but i cant assign roles from here',
+            'unsupported', auditExtra);
+        }
+        let slot;
+        try {
+          slot = await acquireRoleSlot(env, userId);
+        } catch {
+          return done(false, 'nah, role assigning is acting up rn. ask staff',
+            'rate_limiter_error', auditExtra);
+        }
+        if (!slot.allowed) {
+          const mins = Math.max(1, Math.ceil((slot.retryAfterMs || 0) / 60_000));
+          const wait = mins >= 60
+            ? `${Math.ceil(mins / 60)}h` : `${mins}m`;
+          return done(false,
+            `chill, thats enough role swapping for now. try again in ${wait}`,
+            'rate_limited', auditExtra);
+        }
+        try {
+          await env.assignRole({ roleId: role.id, userId });
+        } catch (err) {
+          return done(false,
+            `tried to put you on ${role.name} and discord said no. not gonna pretend it worked`,
+            'assign_failed',
+            { ...auditExtra, error: String(err?.message ?? err) });
+        }
+        return done(true, `bet, youre on ${role.name}`, null, auditExtra);
       }
 
       default:
