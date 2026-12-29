@@ -4,8 +4,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       python3 make g++ ca-certificates && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
-COPY package.json ./
-RUN npm install --omit=dev --no-audit --no-fund
+COPY package.json package-lock.json* ./
+RUN if [ -f package-lock.json ]; then npm ci --omit=dev --no-audit --no-fund; \
+      else npm install --omit=dev --no-audit --no-fund; fi
 
 COPY . .
 
