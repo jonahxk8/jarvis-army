@@ -762,7 +762,7 @@ export function generateLine(bot, {
   // Drastically sparse: opener ~10-25%, tail ~5-20%, scaled by the
   // bot's slang. Greeting/smalltalk cores already ARE the opener,
   // so they get almost none. Support lines stay plain.
-  const bareCat = ['greeting', 'howAreYou', 'smalltalk', 'welcomeBack', 'newPerson'].includes(cat);
+  const bareCat = ['greeting', 'howAreYou', 'smalltalk', 'welcomeBack', 'newPerson', 'confusion'].includes(cat);
   const openerChance = bareCat ? 0.02 : support ? 0.04 + prof.slang * 0.06
     : 0.16 + prof.slang * 0.18;
   const tailChance = bareCat ? 0.04 : support ? 0.03
@@ -1132,6 +1132,15 @@ const DISLIKE_TOPIC = [
 ];
 
 // A contextual slang reply to a human (or bot) message.
+// A question or a direct request, with the bot's name stripped off the front.
+export function looksLikeAskOrCommand(text, bot = null) {
+  let t = String(text).toLowerCase().trim();
+  const label = String(bot?.label ?? '').toLowerCase();
+  if (label) t = t.replace(new RegExp(`^@?${label}[ ,:]*`), '');
+  return /\?/.test(t)
+    || /^(can|could|do|does|did|are|is|what|who|why|how|when|where|will|would|should|speak|tell|explain|put|show|give|say|talk)\b/.test(t);
+}
+
 export function replyLine(bot, text, {
   rng = Math.random, recent = null, speaker = null, fromBot = false,
   vibe = 'normal', ownerTrends = []
@@ -1144,6 +1153,13 @@ export function replyLine(bot, text, {
   const read = analyzeMessage(text, { names: [bot?.label, speaker].filter(Boolean) });
   let category = meanCategory(read.category, vibe, rng, profile);
   if (category === 'yesNo') category = rng() < 0.62 ? 'yes' : 'no';
+  // A question or command the engine could not read must not get an
+  // agree/hype/statement reply ("cash can u die" -> "not a chance bro").
+  // Ask for a clearer version instead.
+  if (looksLikeAskOrCommand(text, bot)
+    && ['agree', 'disagree', 'statement', 'hype', 'storyReact', 'bragging', 'reactLaugh'].includes(category)) {
+    category = 'confusion';
+  }
   if (fromBot && ['statement', 'agree', 'disagree', 'question'].includes(category)) {
     // Banter role: instigators clap back, reactors react, deadpan
     // bots mostly let it sit.
