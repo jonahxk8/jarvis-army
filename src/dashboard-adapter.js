@@ -153,6 +153,10 @@ export function createDashboardAdapter({
           .map((u) => ({
             id: String(u.id),
             name: str(u.name),
+            displayName: str(u.displayName) ?? str(u.name),
+            nickname: str(u.nickname),
+            username: str(u.username),
+            globalName: str(u.globalName),
             avatarUrl: str(u.avatarUrl)
           }))
       }));
@@ -514,7 +518,7 @@ export function createDashboardAdapter({
     const stats = statsToday();
     return {
       meta: {
-        version: process.env.npm_package_version || '3.6.4',
+        version: process.env.npm_package_version || '3.6.5',
         uptimeSec: Math.floor(process.uptime())
       },
       servers: serverList,
@@ -806,7 +810,7 @@ export function createDashboardAdapter({
     'restoreBackup', 'alertsTest', 'aiTest', 'renameBot', 'pfpBot',
     'addBot', 'removeBot', 'takeoverStart', 'takeoverRelease',
     'takeoverFeed', 'takeoverSend', 'takeoverTyping',
-    'takeoverReact', 'takeoverDelete', 'liveFeed'
+    'takeoverReact', 'takeoverDelete', 'mentionSearch', 'liveFeed'
   ]);
 
   function normalizeActionResult(result, action) {

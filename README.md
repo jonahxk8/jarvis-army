@@ -422,6 +422,10 @@ auto-expires after 30 minutes idle, or hit **Release**. Sends go
 through the bot's own client, people-only pings (@everyone/@here/
 role mentions neutralized), rate-limited, and audit-logged on the
 Logs page. Blacklisted channels warn first — owner override only.
+In compose (Takeover and Live Chat), type `@` for a member picker
+(search name/nickname/username, recent talkers first) or `#` for
+a channel; the box shows the readable name and the send carries a
+real `<@userId>` ping. People pings cap at 10/min per bot+channel.
 The taken-over state is dashboard-only; nothing public changes.
 
 **Live Chat page**: a Discord-like full-height chat (fullscreen
@@ -564,7 +568,13 @@ categories: **Chat, Channels, Voice, Presence, Welcome, Pack &
 Games, Personality, Activity, Progression, Systems, Automation,
 Groups, Presets, Pool**. Toggles and selects apply immediately
 and persist. Owner-only clicks; panels expire after 10 minutes.
-All the old commands keep working.
+All the old commands keep working. Command replies (help, doctor,
+profile, panel, `/token`, …) use the bleed look: plain title,
+fields per item, no color/author/footer/timestamp — a Components
+V2 container for message sends when the installed discord.js
+supports it, a matching classic embed otherwise (interaction
+replies stay classic so edits keep working). Bot chat replies
+stay plain human text.
 
 **Presets** are one-tap setting bundles: `chill`, `normal`,
 `chaotic`, `dead-chat`, `vc-party`, `ghost` (quiet but awake),

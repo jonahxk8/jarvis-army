@@ -3,9 +3,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  createSendRateLimiter, createTakeoverRegistry, isTakeoverPaused,
-  sanitizeTakeoverMentions, shapeFeedMessage, TAKEOVER_TTL_MS,
-  validateTakeoverText
+  createSendRateLimiter, createTakeoverRegistry, findMentionTrigger,
+  insertMentionToken, isTakeoverPaused, mentionTokenFor,
+  sanitizeTakeoverMentions, searchMentionChannels,
+  searchMentionMembers, serializeComposeMentions, shapeFeedMessage,
+  TAKEOVER_PING_LIMIT, TAKEOVER_TTL_MS, validateTakeoverText
 } from '../src/takeover.js';
 import {
   sanitizeSettings, sanitizeTakeoverFeed, validateAction
@@ -165,4 +167,109 @@ test('snapshot + feed sanitizers: sessions pass, secrets do not', () => {
   assert.equal(feed.messages[0].avatarUrl, null, 'CDN only');
   assert.equal(feed.messages[0].content.length, 2000);
   assert.ok(!JSON.stringify(feed).includes('SECRET'));
+});
+
+test('mention trigger: @/# open picker, emails and mid-word do not', () => {
+  assert.deepEqual(findMentionTrigger('yo @ja', 6), {
+    kind: 'user', trigger: '@', query: 'ja', start: 3, end: 6
+  });
+  assert.equal(findMentionTrigger('@', 1).query, '');
+  assert.equal(findMentionTrigger('check #cha', 10).kind, 'channel');
+  assert.equal(findMentionTrigger('mail me a@b.com', 16), null);
+  assert.equal(findMentionTrigger('word#tag', 8), null);
+  assert.equal(findMentionTrigger('yo @jan. next', 13), null,
+    'sentence punctuation closes the picker');
+  assert.equal(findMentionTrigger('#two words', 10), null,
+    'channel names have no spaces');
+  assert.equal(findMentionTrigger('@two words', 10).query, 'two words',
+    'display names may have spaces');
+});
+
+test('mention insertion + serialization: picker token becomes real ping', () => {
+  const trigger = findMentionTrigger('yo @ja pull up', 6);
+  const inserted = insertMentionToken('yo @ja pull up', trigger, '@Jan Dark');
+  assert.equal(inserted.text, 'yo @Jan Dark pull up');
+  assert.equal(inserted.caret, 12);
+  const meta = [{
+    kind: 'user', id: '123456789012345678',
+    token: '@Jan Dark', guildId: '999'
+  }, {
+    kind: 'channel', id: '222222222222222222',
+    token: '#chat', guildId: '999'
+  }];
+  const out = serializeComposeMentions(
+    'yo @Jan Dark check #chat', meta, { guildId: '999' });
+  assert.equal(out.content,
+    'yo <@123456789012345678> check <#222222222222222222>');
+  assert.deepEqual(out.userIds, ['123456789012345678']);
+  assert.deepEqual(out.channelIds, ['222222222222222222']);
+  assert.equal(out.pingCount, 1);
+  // Edited token no longer pings; hand-typed lookalike never did.
+  const edited = serializeComposeMentions('yo @Jan Dar', meta, { guildId: '999' });
+  assert.equal(edited.content, 'yo @Jan Dar');
+  assert.deepEqual(edited.userIds, []);
+  // Cross-guild metadata is ignored.
+  assert.deepEqual(
+    serializeComposeMentions('yo @Jan Dark', meta, { guildId: '111' }).userIds, []);
+  // Duplicate display names disambiguate by username.
+  const dupRows = [
+    { id: '1', displayName: 'Jan', username: 'jan1' },
+    { id: '2', displayName: 'Jan', username: 'jan2' }
+  ];
+  assert.equal(mentionTokenFor(dupRows[0], { disambiguate: true }), '@Jan (jan1)');
+  assert.equal(mentionTokenFor(dupRows[1], { disambiguate: true }), '@Jan (jan2)');
+});
+
+test('member search: name/nickname/username, recent first, bots out', () => {
+  const members = [
+    { id: '111111', displayName: 'Zed', username: 'zed', bot: false },
+    { id: '222222', displayName: 'Jan Dark', nickname: 'janny',
+      username: 'jandark', bot: false },
+    { id: '333333', displayName: 'Jan Bot', username: 'janbot', bot: true },
+    { id: '444444', displayName: 'Pretz', username: 'pretz', bot: false }
+  ];
+  const empty = searchMentionMembers(members, {
+    query: '', recentIds: ['444444', '111111']
+  });
+  assert.deepEqual(empty.map((m) => m.id), ['444444', '111111', '222222'],
+    'recent talkers first, then alphabetical, bot excluded');
+  assert.equal(empty[0].recent, true);
+  assert.equal(searchMentionMembers(members, { query: 'janny' })[0].id,
+    '222222', 'nickname search');
+  assert.equal(searchMentionMembers(members, { query: 'jandark' })[0].id,
+    '222222', 'username search');
+  assert.equal(searchMentionMembers(members, { query: 'jan' })
+    .some((m) => m.id === '333333'), false, 'bots never pickable');
+  const chans = searchMentionChannels([
+    { id: '100000000000000001', name: 'chat' },
+    { id: '100000000000000002', name: 'cmd' },
+    { id: '100000000000000003', name: 'chatter' }
+  ], { query: 'chat' });
+  assert.deepEqual(chans.map((c) => c.name), ['chat', 'chatter']);
+});
+
+test('ping rate limiter: 10/min atomic multi-ping budget', () => {
+  let clock = 0;
+  const limiter = createSendRateLimiter({
+    limit: TAKEOVER_PING_LIMIT, windowMs: 60_000, now: () => clock
+  });
+  assert.equal(TAKEOVER_PING_LIMIT, 10);
+  assert.equal(limiter.allowN('zo:chat', 6), true);
+  assert.equal(limiter.allowN('zo:chat', 5), false,
+    'over budget denied whole, nothing consumed');
+  assert.equal(limiter.allowN('zo:chat', 4), true, 'exactly 10 total');
+  assert.equal(limiter.allowN('zo:chat', 1), false);
+  assert.equal(limiter.allowN('jo:chat', 10), true,
+    'per bot+channel key');
+  clock += 60_001;
+  assert.equal(limiter.allowN('zo:chat', 10), true, 'window resets');
+  // Serialized mentions still pass people-only sanitization, and
+  // everyone/role text typed alongside stays neutralized.
+  const mixed = validateTakeoverText(
+    '<@123456789012345678> @everyone <@&999999999999999999>');
+  assert.equal(mixed.ok, true);
+  assert.deepEqual(mixed.userIds, ['123456789012345678']);
+  assert.equal(mixed.neutralized, true);
+  assert.equal(mixed.content.includes('@everyone'), false);
+  assert.equal(mixed.content.includes('<@&'), false);
 });

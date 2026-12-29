@@ -1,9 +1,11 @@
 // Config panel — bleed-style category panels as pure view models.
 //
 // Inspired by Jiah's other builds (sniper4L panel/configStyle,
-// watchdog): clean dark embed, plain title, field rows with
-// green/grey toggle indicators, a category select, label-left /
-// control-right rows, Back last, minimal emojis. This module
+// watchdog): bleed look (no color/author/footer/timestamp, plain
+// title, field rows with green/grey toggle indicators), a category
+// select, label-left / control-right rows, Back last, minimal
+// emojis. Components V2 container when builders support it,
+// classic embed otherwise. This module
 // never imports discord.js: it builds plain view objects and
 // handles actions against state; commands.js/index.js convert
 // views to real components with toPayload() + discord.js builders,
@@ -60,6 +62,7 @@ import {
 } from './voice-profile.js';
 import { speedLabel } from './speed.js';
 import { describeSchedule, formatSchedule } from './schedule.js';
+import { bleedPayload } from './ui.js';
 
 export const PANEL_TTL_MS = 10 * 60_000;
 export const toggleGlyph = (on) => (on ? '🟢' : '⚪');
@@ -2098,22 +2101,14 @@ export const dropPanel = (messageId) => sessions.delete(String(messageId));
 
 // Convert a view to a discord.js payload. Builders are injected so
 // this module stays importable (and testable) without discord.js.
-export function toPayload(view, {
-  EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle,
-  StringSelectMenuBuilder, ChannelSelectMenuBuilder, ChannelType
-}) {
-  const embed = new EmbedBuilder()
-    .setColor(0x2b2d31) // bleed dark, no accent bar feel
-    .setTitle(view.title)
-    .setDescription(view.description?.slice(0, 4096) || null)
-    .setFooter({ text: 'jarvis-army config · owner only · expires in 10m' });
-  for (const f of (view.fields ?? []).slice(0, 25)) {
-    embed.addFields({
-      name: String(f.name).slice(0, 256),
-      value: String(f.value || '—').slice(0, 1024),
-      inline: Boolean(f.inline)
-    });
-  }
+// Bleed look: no color/author/footer/timestamp; Components V2
+// container when ContainerBuilder/TextDisplayBuilder are present.
+export function toPayload(view, builders = {},
+  { forceClassic = false, forceV2 = false } = {}) {
+  const {
+    ActionRowBuilder, ButtonBuilder, ButtonStyle,
+    StringSelectMenuBuilder, ChannelSelectMenuBuilder, ChannelType
+  } = builders;
   const styleMap = {
     primary: ButtonStyle.Primary, secondary: ButtonStyle.Secondary,
     success: ButtonStyle.Success, danger: ButtonStyle.Danger
@@ -2152,5 +2147,13 @@ export function toPayload(view, {
     }
     return actionRow;
   });
-  return { embeds: [embed], components: rows };
+  return bleedPayload({
+    title: view.title,
+    description: view.description?.slice(0, 4096) || null,
+    fields: (view.fields ?? []).slice(0, 25).map((f) => ({
+      name: String(f.name).slice(0, 256),
+      value: String(f.value || '—').slice(0, 1024),
+      inline: Boolean(f.inline)
+    }))
+  }, { builders, components: rows, forceClassic, forceV2 });
 }

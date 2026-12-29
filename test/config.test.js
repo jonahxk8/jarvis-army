@@ -287,6 +287,10 @@ test('toPayload builds components with injected builders', () => {
     ChannelType: { GuildText: 0, GuildVoice: 2, GuildStageVoice: 13 }
   });
   assert.equal(payload.embeds[0].data.title, 'Chat');
+  // Bleed style: no color/author/footer/timestamp chrome.
+  for (const banned of ['color', 'author', 'footer', 'timestamp']) {
+    assert.equal(banned in payload.embeds[0].data, false, banned);
+  }
   assert.ok(payload.components.length >= 3);
   const ids = payload.components.flatMap((r) => r.components)
     .map((c) => c.data.customId);

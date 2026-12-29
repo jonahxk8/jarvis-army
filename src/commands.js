@@ -35,6 +35,12 @@ import {
   ActionRowBuilder, ButtonBuilder, ButtonStyle, ChannelSelectMenuBuilder,
   ChannelType, EmbedBuilder, StringSelectMenuBuilder
 } from 'discord.js';
+// Namespace for optional Components V2 builders: named imports of
+// ContainerBuilder would throw at load on older 14.x installs.
+import * as discordBuilders from 'discord.js';
+import {
+  bleedPayload, commandOptions, commandPayload, stripEmbedChrome
+} from './ui.js';
 import {
   actingLeader as groupActingLeader, applyPreset, createGroup,
   deleteCustomPreset, deleteGroup, describeGroup, getGroup,
@@ -422,23 +428,93 @@ function doctorBotLines(guildId) {
   return lines;
 }
 
-// Reply with lines chunked under Discord's 2000-char cap; a single
-// over-long line is hard-split so no chunk can exceed the cap.
-async function replyChunked(msg, lines) {
+// Bleed command UI (src/ui.js): every prefix-command reply goes
+// out as a Components V2 container when discord.js supports it,
+// else a classic no-color embed. Plain titles per command for
+// structured multi-line output; small replies description-only.
+const UI_BUILDERS = {
+  EmbedBuilder,
+  ContainerBuilder: discordBuilders.ContainerBuilder,
+  TextDisplayBuilder: discordBuilders.TextDisplayBuilder,
+  MessageFlags: discordBuilders.MessageFlags
+};
+const COMMAND_TITLES = {
+  help: 'commands', doctor: 'doctor', whynot: 'whynot',
+  status: 'status', profile: 'profile', leaderboard: 'leaderboard',
+  names: 'bots', personality: 'personality',
+  relationships: 'relationships', activity: 'activity',
+  events: 'events', systems: 'systems', engine: 'engine',
+  channels: 'channels', group: 'groups', preset: 'presets',
+  memory: 'memory', receipts: 'receipts', logs: 'logs',
+  schedule: 'schedules', sleep: 'sleep', presence: 'presence',
+  welcome: 'welcome', slang: 'slang', trend: 'trends',
+  alerts: 'alerts', backup: 'backups', voice: 'voice',
+  ragebait: 'ragebait', vcjoin: 'vc join', jtc: 'join-to-create'
+};
+
+function commandReplyPayload(payload, cmd) {
+  if (typeof payload === 'string') {
+    const text = payload.replace(/\s*\|\|\|\s*/g, ' ').trim() || 'ok';
+    const multiline = text.includes('\n');
+    return commandPayload(text, {
+      title: multiline ? (COMMAND_TITLES[cmd] ?? cmd) : null,
+      builders: UI_BUILDERS
+    });
+  }
+  if (payload && typeof payload === 'object') {
+    if (typeof payload.content === 'string'
+      && !payload.embeds && !payload.components) {
+      const { content, ephemeral, flags, ...rest } = payload;
+      const bleed = commandPayload(content, {
+        title: content.includes('\n')
+          ? (COMMAND_TITLES[cmd] ?? cmd) : null,
+        builders: UI_BUILDERS,
+        ephemeral: Boolean(ephemeral)
+      });
+      return {
+        ...bleed,
+        ...rest,
+        ...(bleed.flags || flags
+          ? { flags: (bleed.flags ?? 0) | (flags ?? 0) } : {})
+      };
+    }
+    return stripEmbedChrome(payload);
+  }
+  return payload;
+}
+
+// Reply with structured lines chunked into bleed payloads: title
+// (+ page indicator in the title, never a footer), one field per
+// item, <=25 fields and under the V2/embed text caps per message.
+async function replyChunked(msg, lines, title = null) {
   const flat = [];
   for (const line of lines) {
     const s = String(line);
-    if (s.length <= 1900) flat.push(s);
-    else for (let i = 0; i < s.length; i += 1900) flat.push(s.slice(i, i + 1900));
+    if (s.length <= 1000) flat.push(s);
+    else for (let i = 0; i < s.length; i += 1000) flat.push(s.slice(i, i + 1000));
   }
-  let chunk = '';
+  const chunks = [];
+  let chunk = [];
+  let size = 0;
   for (const line of flat) {
-    if (chunk && chunk.length + line.length + 1 > 1900) {
-      await msg.reply(chunk);
-      chunk = line;
-    } else chunk = chunk ? `${chunk}\n${line}` : line;
+    if (chunk.length && (chunk.length >= 25
+      || size + line.length + 24 > 3600)) {
+      chunks.push(chunk);
+      chunk = [];
+      size = 0;
+    }
+    chunk.push(line);
+    size += line.length + 24;
   }
-  if (chunk) await msg.reply(chunk);
+  if (chunk.length) chunks.push(chunk);
+  for (const [i, part] of chunks.entries()) {
+    const heading = title
+      ? (chunks.length > 1 ? `${title} (${i + 1}/${chunks.length})` : title)
+      : null;
+    await msg.reply(bleedPayload(
+      commandOptions(part.join('\n'), { title: heading }),
+      { builders: UI_BUILDERS }));
+  }
 }
 
 
@@ -1091,28 +1167,28 @@ const firstAttachment = (msg) =>
 export async function route(msg) {
   const parsed = parseCommand(msg.content, config.prefix);
   if (!parsed) return;
-  // Delimiter guarantee: `|||` is an internal split marker and
-  // must never reach Discord, even when a reply echoes user text
-  // (status pin, rename, trend, say). Wrap reply once, centrally.
-  if (typeof msg.reply === 'function' && !msg.__delimiterSafe) {
+  const { name: cmd, arg, rest } = parsed;
+  // Central reply wrap: bleed payload (V2 container / classic
+  // no-color embed) for every command reply, and the delimiter
+  // guarantee — `|||` is an internal split marker and must never
+  // reach Discord, even when a reply echoes user text.
+  if (typeof msg.reply === 'function' && !msg.__bleedSafe) {
     const originalReply = msg.reply.bind(msg);
     msg.reply = (payload) => originalReply(
-      typeof payload === 'string'
-        ? payload.replace(/\s*\|\|\|\s*/g, ' ').trim() || 'ok'
-        : payload);
-    msg.__delimiterSafe = true;
+      commandReplyPayload(payload, cmd));
+    msg.__bleedSafe = true;
   }
-  const { name: cmd, arg, rest } = parsed;
   const bots = [...live.values()];
   ensureV3State(state);
 
   switch (cmd) {
     case 'help':
-      return msg.reply(helpText());
+      await replyChunked(msg, helpText().split('\n'), 'commands');
+      return undefined;
 
     case 'whynot': {
       const debug = /^(debug|raw|full)$/i.test(rest[0] ?? '');
-      await replyChunked(msg, whynotLines(debug));
+      await replyChunked(msg, whynotLines(debug), 'whynot');
       return undefined;
     }
 
@@ -1191,7 +1267,7 @@ export async function route(msg) {
         `uptime ${fmtUptime(process.uptime())} · prefix ${config.prefix} · max bots ${config.maxBots}`
       ];
       // Discord caps messages at 2000 chars; doctor outgrew one.
-      await replyChunked(msg, lines);
+      await replyChunked(msg, lines, 'doctor');
       return undefined;
     }
 
@@ -3189,7 +3265,10 @@ export async function onVoiceState(oldS, newS) {
 
 const PANEL_BUILDERS = {
   EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle,
-  StringSelectMenuBuilder, ChannelSelectMenuBuilder, ChannelType
+  StringSelectMenuBuilder, ChannelSelectMenuBuilder, ChannelType,
+  ContainerBuilder: discordBuilders.ContainerBuilder,
+  TextDisplayBuilder: discordBuilders.TextDisplayBuilder,
+  MessageFlags: discordBuilders.MessageFlags
 };
 
 export function panelCtx({ channelId = null, guildId = null, page = 'main' } = {}) {
@@ -3275,6 +3354,12 @@ export function panelCtx({ channelId = null, guildId = null, page = 'main' } = {
 
 export const panelPayload = (ctx, page = 'main') =>
   toPayload(buildPanelView(ctx, page), PANEL_BUILDERS);
+// Slash /config: classic embed (interaction edits stay classic,
+// same split sniper4L uses: V2 for message sends, embed for
+// interaction replies).
+export const panelPayloadClassic = (ctx, page = 'main') =>
+  toPayload(buildPanelView(ctx, page), PANEL_BUILDERS,
+    { forceClassic: true });
 
 // Bring specific bots into a voice channel, staggered (group
 // summon / panel). Owner-explicit, so sleepers wake. Refuses a
@@ -3441,7 +3526,9 @@ export async function runPanelEffects(effects, ctx) {
 export async function handlePanelInteraction(i) {
   const found = panelSession(i.message.id, i.user.id);
   if (!found.ok) {
-    return i.reply({ content: found.error, ephemeral: true }).catch(() => {});
+    return i.reply(commandPayload(found.error, {
+      builders: UI_BUILDERS, ephemeral: true, forceClassic: true
+    })).catch(() => {});
   }
   const { session } = found;
   const ctx = {
@@ -3460,9 +3547,16 @@ export async function handlePanelInteraction(i) {
   session.page = page;
   session.ctx = { channelId: ctx.channelId, guildId: ctx.guildId };
   saveState();
-  await i.update(toPayload(view, PANEL_BUILDERS)).catch(() => {});
+  // Keep the message's original format: V2 container panels
+  // update as V2, classic embed panels update as classic.
+  const wasV2 = Boolean(i.message?.flags?.has?.('IsComponentsV2')
+    || (Number(i.message?.flags?.bitfield ?? 0) & (1 << 15)));
+  await i.update(toPayload(view, PANEL_BUILDERS,
+    { forceClassic: !wasV2, forceV2: wasV2 })).catch(() => {});
   if (notice) {
-    await i.followUp({ content: notice, ephemeral: true }).catch(() => {});
+    await i.followUp(commandPayload(notice, {
+      builders: UI_BUILDERS, ephemeral: true, forceClassic: true
+    })).catch(() => {});
   }
   await runPanelEffects(effects, ctx);
 }

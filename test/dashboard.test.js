@@ -4,7 +4,8 @@ import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   createDashboard, createMemoryAdapter, dashboardPageHtml,
-  sanitizeSettings, startDashboard, tokenMatches, validateAction,
+  sanitizeMentionSearch, sanitizeSettings, startDashboard,
+  tokenMatches, validateAction,
   validateSettingsPatch
 } from '../src/dashboard.js';
 
@@ -317,4 +318,46 @@ test('logs + action routes require auth and CSRF', async () => {
     body: JSON.stringify({ action: 'bogus', params: {} })
   });
   assert.equal(bad.status, 400);
+});
+
+test('mentionSearch action validates + sanitizer bounds picker data', () => {
+  assert.equal(validateAction({ action: 'mentionSearch', params: {
+    guildId: '123456789012345678',
+    channelId: '222222222222222222', query: 'jan'
+  } }).ok, true);
+  assert.equal(validateAction(
+    { action: 'mentionSearch', params: {} }).ok, true,
+    'empty query = recent talkers');
+  assert.equal(validateAction({ action: 'mentionSearch', params: {
+    guildId: 'not-an-id'
+  } }).ok, false);
+  const clean = sanitizeMentionSearch({
+    guildId: '123456789012345678', query: 'jan',
+    members: [{
+      id: '111111111111111111', displayName: 'Jan Dark',
+      nickname: 'janny', username: 'jandark',
+      avatarUrl: 'https://cdn.discordapp.com/avatars/1/a.png',
+      recent: true, token: SECRET
+    }, {
+      id: '222222222222222222', displayName: 'Evil',
+      avatarUrl: 'https://evil.example/x.png'
+    }],
+    channels: [{
+      id: '333333333333333333', name: 'chat', type: 'text',
+      blacklisted: false, secret: SECRET
+    }]
+  });
+  assert.equal(clean.members.length, 2);
+  assert.equal(clean.members[0].recent, true);
+  assert.equal(clean.members[1].avatarUrl, null,
+    'non-Discord avatar dropped');
+  assert.equal(JSON.stringify(clean).includes(SECRET), false);
+  assert.equal(clean.channels[0].name, 'chat');
+  const html = dashboardPageHtml();
+  for (const needle of [
+    'attachMentionAutocomplete', 'mentionSerialize',
+    'mention-menu', 'mentionSearch'
+  ]) {
+    assert.ok(html.includes(needle), needle);
+  }
 });
