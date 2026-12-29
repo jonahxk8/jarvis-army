@@ -18,11 +18,13 @@ test('dashboard client script parses (no template-escape breakage)', () => {
   const code = clientScript();
   assert.doesNotThrow(() => new Function(code));
   // Init-path references the render dispatch relies on.
-  for (const name of ['pageTakeover', 'tkStopPoll', 'load', 'render',
+  for (const name of ['pageTakeover', 'tkStopPoll', 'pageLive',
+    'lvStopPoll', 'lvLoad', 'load', 'render',
     'showLogin', 'showApp']) {
     assert.match(code, new RegExp(`function ${name}\\b`), `${name} defined`);
   }
   assert.match(code, /takeover: pageTakeover/, 'takeover in page dispatch');
+  assert.match(code, /live: pageLive/, 'live chat in page dispatch');
 });
 
 function makeEl() {
@@ -95,4 +97,7 @@ test('dashboard client init: empty settings render app + takeover', async () => 
   sandbox.PAGE = 'takeover';
   assert.doesNotThrow(() => sandbox.render(),
     'takeover renders with no takeover data');
+  sandbox.PAGE = 'live';
+  assert.doesNotThrow(() => sandbox.render(),
+    'live chat renders with no live data');
 });

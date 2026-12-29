@@ -53,6 +53,8 @@ import {
   createSendRateLimiter, shapeFeedMessage, takeovers,
   validateTakeoverText
 } from './takeover.js';
+import { liveBuffer, shapeLiveMessage } from './live-chat.js';
+import { isBlacklisted } from './channels.js';
 import {
   noteMemberJoined, refresh, start as startAutopilot, stop as stopAutopilot
 } from './autopilot.js';
@@ -219,6 +221,46 @@ const takeoverAudit = (kind, rec, channel, detail) => logEvent(kind, {
   bot: rec.label,
   detail: `#${channel.name ?? channel.id} ${detail ?? ''}`.trim()
 });
+
+// --- dashboard live chat ------------------------------------------
+// Mother sees every guild message; record humans AND bots into
+// the bounded in-memory buffer the Live Chat page polls.
+// Blacklisted channels are excluded (and purged if blacklisted
+// after buffering) — the page marks them, never shows content.
+const liveSeededAt = new Map(); // channelId -> last history fetch
+const liveBlacklisted = (guildId, channelId) => isBlacklisted(
+  state.guilds?.[guildId]?.channelAccess, channelId);
+
+function recordLive(msg) {
+  try {
+    if (!msg?.guildId || !msg.channelId || msg.system) return;
+    if (liveBlacklisted(msg.guildId, msg.channelId)) {
+      liveBuffer.purgeChannel(msg.channelId);
+      return;
+    }
+    const row = shapeLiveMessage(msg);
+    if (row) liveBuffer.record(row);
+  } catch { /* live view must never break message handling */ }
+}
+
+// Seed recent history on open so the page is not empty until
+// someone talks. Throttled per channel; polls mostly read the
+// buffer mother keeps filling.
+async function seedLiveChannel(channel) {
+  if (!channel?.messages?.fetch) return;
+  if (liveBlacklisted(channel.guildId, channel.id)) return;
+  const last = liveSeededAt.get(channel.id) ?? 0;
+  if (liveBuffer.has(channel.id) && Date.now() - last < 60_000) return;
+  liveSeededAt.set(channel.id, Date.now());
+  const fetched = await channel.messages.fetch({ limit: 50 })
+    .catch(() => null);
+  if (!fetched) return;
+  for (const m of fetched.values()) {
+    if (m.system) continue;
+    const row = shapeLiveMessage(m);
+    if (row) liveBuffer.record(row);
+  }
+}
 
 const dashboardActions = {
   // Full !quiet (minus VC-pack sessions, which live in commands.js;
@@ -708,8 +750,46 @@ const dashboardActions = {
       String(msg.content ?? '').slice(0, 200));
     return { ok: true, data: { deleted: true, messageId: String(messageId) } };
   },
+  liveFeed: async ({ guildId = null, channelId = null } = {}) => {
+    let blacklisted = false;
+    if (channelId) {
+      const channel = await dashChannel(channelId);
+      if (!channel?.guildId || !channel.isTextBased?.()) {
+        return dashFail('that is not a server text channel');
+      }
+      guildId = channel.guildId;
+      blacklisted = liveBlacklisted(guildId, channel.id);
+      if (blacklisted) liveBuffer.purgeChannel(channel.id);
+      else await seedLiveChannel(channel);
+    } else {
+      // Combined view: seed a bounded set of text channels so
+      // first open shows recent chat, not an empty stream.
+      const guilds = guildId
+        ? [mother.guilds.cache.get(String(guildId))].filter(Boolean)
+        : [...mother.guilds.cache.values()].slice(0, 10);
+      const chans = guilds.flatMap((g) =>
+        [...g.channels.cache.values()]
+          .filter((c) => c.isTextBased?.() && c.messages?.fetch
+            && !liveBlacklisted(g.id, c.id))
+          .slice(0, 12));
+      await Promise.all(chans.slice(0, 24).map(seedLiveChannel));
+    }
+    return {
+      ok: true,
+      data: {
+        guildId: guildId ? String(guildId) : null,
+        channelId: channelId ? String(channelId) : null,
+        blacklisted,
+        generatedAt: new Date().toISOString(),
+        channels: liveBuffer.activity({ guildId }),
+        messages: blacklisted ? []
+          : liveBuffer.list({ guildId, channelId, limit: 250 })
+      }
+    };
+  },
   onForgetUser: (userId) => {
     forgetBrainUser({ userId, allGuilds: true, state });
+    liveBuffer.removeAuthor(userId);
   }
 };
 
@@ -1183,6 +1263,7 @@ mother.on(Events.InteractionCreate, async (i) => {
 });
 
 mother.on(Events.MessageCreate, async (m) => {
+  recordLive(m); // dashboard Live Chat (humans + bots)
   if (m.author.bot) return;
   trackMessage(m); // every human message, so !mock has something to mock
   const isCommand = m.author.id === config.ownerId
@@ -1202,6 +1283,13 @@ mother.on(Events.MessageCreate, async (m) => {
     await onMotherMessage(mother, m)
       .catch((e) => log.warn('mother-wake', e.message));
   }
+});
+
+mother.on(Events.MessageUpdate, (_old, m) => {
+  if (m?.guildId && !m.partial) recordLive(m);
+});
+mother.on(Events.MessageDelete, (m) => {
+  if (m?.channelId && m?.id) liveBuffer.removeMessage(m.channelId, m.id);
 });
 
 // Welcome squad: mother has GuildMembers, so join events land here

@@ -129,6 +129,7 @@ export const DASHBOARD_CATEGORIES = Object.freeze([
   ['users', 'Users', 'people the army knows: controls + leaderboards'],
   ['chat', 'Chat', 'per-channel behavior, by channel name'],
   ['takeover', 'Takeover', 'drive a bot by hand in a channel'],
+  ['live', 'Live Chat', 'watch server chat as it happens'],
   ['voice', 'Voice', 'auto-join voice + ears per bot'],
   ['personalities', 'Personalities', 'archetype + dialect per bot'],
   ['groups', 'Groups', 'squads and who is in them'],
@@ -959,7 +960,9 @@ const ACTION_PARAMS = {
   takeoverReact: {
     botId: 'bot', channelId: 'id', messageId: 'id', emoji: 'emoji'
   },
-  takeoverDelete: { botId: 'bot', channelId: 'id', messageId: 'id' }
+  takeoverDelete: { botId: 'bot', channelId: 'id', messageId: 'id' },
+  // Live Chat stream: no params = every server/channel combined.
+  liveFeed: { guildId: 'id?', channelId: 'id?' }
 };
 export const DASHBOARD_ACTIONS = Object.freeze(Object.keys(ACTION_PARAMS));
 
@@ -1081,11 +1084,9 @@ export function sanitizeActionData(value) {
 // may legitimately run to Discord's 2000 chars (the generic
 // action sanitizer caps strings at 1000), avatars stay CDN-only,
 // attachment links https-only, secret keys never survive.
-export function sanitizeTakeoverFeed(value) {
-  const src = isObj(value) ? value : {};
+function sanitizeFeedMessages(list, cap) {
   const messages = [];
-  for (const m of (Array.isArray(src.messages) ? src.messages : [])
-    .slice(0, 60)) {
+  for (const m of (Array.isArray(list) ? list : []).slice(0, cap)) {
     if (!isObj(m) || !DISCORD_ID_RE.test(String(m.id ?? ''))) continue;
     messages.push({
       id: String(m.id),
@@ -1101,6 +1102,13 @@ export function sanitizeTakeoverFeed(value) {
       replyToId: DISCORD_ID_RE.test(String(m.replyToId ?? ''))
         ? String(m.replyToId) : null,
       edited: m.edited === true,
+      channelId: DISCORD_ID_RE.test(String(m.channelId ?? ''))
+        ? String(m.channelId) : null,
+      channelName: cleanString(m.channelName, 100),
+      guildId: DISCORD_ID_RE.test(String(m.guildId ?? ''))
+        ? String(m.guildId) : null,
+      guildName: cleanString(m.guildName, 100),
+      blacklisted: m.blacklisted === true,
       attachments: (Array.isArray(m.attachments) ? m.attachments : [])
         .slice(0, 5).filter(isObj).map((a) => ({
           name: cleanString(a.name, 80) ?? 'attachment',
@@ -1114,6 +1122,11 @@ export function sanitizeTakeoverFeed(value) {
         }))
     });
   }
+  return messages;
+}
+
+export function sanitizeTakeoverFeed(value) {
+  const src = isObj(value) ? value : {};
   return {
     botId: BOT_ID_RE.test(String(src.botId ?? ''))
       ? String(src.botId) : null,
@@ -1126,7 +1139,44 @@ export function sanitizeTakeoverFeed(value) {
     blacklisted: src.blacklisted === true,
     active: src.active === true,
     expiresAt: cleanCount(src.expiresAt, 4_102_444_800_000),
-    messages
+    messages: sanitizeFeedMessages(src.messages, 60)
+  };
+}
+
+// Live Chat stream: same message rows (with channel/guild tags)
+// plus per-channel activity for the channel-list indicators.
+// Blacklisted rows never survive, whatever the adapter sent.
+export function sanitizeLiveFeed(value) {
+  const src = isObj(value) ? value : {};
+  const channels = [];
+  for (const c of (Array.isArray(src.channels) ? src.channels : [])
+    .slice(0, 300)) {
+    if (!isObj(c) || !DISCORD_ID_RE.test(String(c.channelId ?? ''))) {
+      continue;
+    }
+    channels.push({
+      channelId: String(c.channelId),
+      channelName: cleanString(c.channelName, 100),
+      guildId: DISCORD_ID_RE.test(String(c.guildId ?? ''))
+        ? String(c.guildId) : null,
+      guildName: cleanString(c.guildName, 100),
+      blacklisted: c.blacklisted === true,
+      buffered: cleanCount(c.buffered) ?? 0,
+      recent: cleanCount(c.recent) ?? 0,
+      lastAt: cleanString(c.lastAt, 40),
+      lastAuthor: cleanString(c.lastAuthor, 80)
+    });
+  }
+  return {
+    guildId: DISCORD_ID_RE.test(String(src.guildId ?? ''))
+      ? String(src.guildId) : null,
+    channelId: DISCORD_ID_RE.test(String(src.channelId ?? ''))
+      ? String(src.channelId) : null,
+    blacklisted: src.blacklisted === true,
+    generatedAt: cleanString(src.generatedAt, 40),
+    channels,
+    messages: sanitizeFeedMessages(src.messages, 250)
+      .filter((m) => !m.blacklisted)
   };
 }
 
@@ -1556,6 +1606,25 @@ border:1px solid var(--line);border-radius:12px;padding:8px 12px;margin-bottom:1
 font-size:13px;color:var(--muted)}
 .tk-reply-banner .grow{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 #tk-compose{width:100%;min-height:56px}
+.lv-layout{display:grid;grid-template-columns:250px minmax(0,1fr);gap:14px;align-items:start}
+.lv-chans{display:flex;flex-direction:column;gap:4px;max-height:62dvh;overflow:auto;padding:2px}
+.lv-chan{display:flex;align-items:center;gap:8px;text-align:left;width:100%;
+background:transparent;border:1px solid transparent;border-radius:11px;padding:8px 10px;color:var(--text)}
+.lv-chan:hover{background:var(--panel3)}
+.lv-chan.active{background:var(--panel3);border-color:var(--line2)}
+.lv-chan .grow{flex:1;min-width:0}
+.lv-chan .nm{font-weight:600;font-size:13.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.lv-chan .sub{color:var(--faint);font-size:11.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.lv-dot{width:8px;height:8px;border-radius:50%;background:var(--faint);flex:none}
+.lv-dot.hot{background:#3ddc84;box-shadow:0 0 0 3px rgba(61,220,132,.18)}
+.lv-dot.warm{background:#ffb020}
+.lv-feed{max-height:62dvh}
+.lv-chan-tag{color:var(--faint);font-size:11.5px;font-weight:600}
+.lv-controls{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:12px}
+.lv-controls .search{flex:1;min-width:160px}
+@media(max-width:900px){.lv-layout{grid-template-columns:minmax(0,1fr)}
+.lv-chans{flex-direction:row;overflow-x:auto;max-height:none}
+.lv-chan{width:auto;flex:none}}
 @media(min-width:901px){.modal-backdrop{place-items:center;padding:24px}
 .modal{border-radius:22px}}
 @media(max-width:900px){
@@ -1648,6 +1717,7 @@ var ICONS = {
   bots: ['M5 5h14v14H5z', 'M9.5 9.5h5v5h-5z', 'M9 2v3M15 2v3M9 19v3M15 19v3M2 9h3M2 15h3M19 9h3M19 15h3'],
   users: ['M17 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2', 'M23 21v-2a4 4 0 0 0-3-3.87', 'M16 3.13a4 4 0 0 1 0 7.75'],
   takeover: ['M12 2a7 7 0 0 1 7 7c0 2.4-1.2 4.2-2.6 5.6L12 22l-4.4-7.4C6.2 13.2 5 11.4 5 9a7 7 0 0 1 7-7z', 'M9 9h.01M15 9h.01'],
+  live: ['M22 12h-4l-3 9L9 3l-3 9H2'],
   chat: ['M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z'],
   voice: ['M12 2a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3z', 'M19 10v1a7 7 0 0 1-14 0v-1', 'M12 18v4'],
   personalities: ['M12 3l1.9 4.6L18.5 9l-4.6 1.9L12 15.5l-1.9-4.6L5.5 9l4.6-1.4z', 'M19 15l.8 2 2 .8-2 .8-.8 2-.8-2-2-.8 2-.8z'],
@@ -2208,6 +2278,7 @@ var PAGE_TITLES = {
   users: ['Users', 'People the army knows'],
   chat: ['Chat', 'Per-channel behavior, by channel name'],
   takeover: ['Takeover', 'Drive a bot by hand in a channel'],
+  live: ['Live Chat', 'Server chat as it happens'],
   voice: ['Voice', 'Auto-join voice, join-to-create and ears'],
   personalities: ['Personalities', 'Archetype and dialect per bot'],
   groups: ['Groups', 'Squads, leaders and presets'],
@@ -2218,6 +2289,7 @@ var PAGE_TITLES = {
 };
 function goPage(page, anchor) {
   if (page !== 'takeover' && typeof tkStopPoll === 'function') tkStopPoll();
+  if (page !== 'live' && typeof lvStopPoll === 'function') lvStopPoll();
   PAGE = page;
   PENDING_ANCHOR = anchor || null;
   render();
@@ -2304,7 +2376,7 @@ function render() {
   main.textContent = '';
   var builders = {
     overview: pageOverview, bots: pageBots, users: pageUsers,
-    chat: pageChat, takeover: pageTakeover, voice: pageVoice,
+    chat: pageChat, takeover: pageTakeover, live: pageLive, voice: pageVoice,
     personalities: pagePersonalities, groups: pageGroups,
     religion: pageReligion, ai: pageAi, logs: pageLogs, settings: pageSettings
   };
@@ -4085,6 +4157,291 @@ function pageTakeover(main) {
   }, 4000);
 }
 
+// --- live chat ----------------------------------------------------------
+// Watch server chat as it happens: server + channel list with
+// activity dots, combined or per-channel stream, polled every
+// 2.5s, pause/resume, search over loaded messages, click a
+// message to jump into Takeover and reply as the chosen bot.
+// Blacklisted channels are marked and excluded server-side.
+var LV_CHAN = 'all', LV_DATA = null, LV_POLL = null;
+var LV_PAUSED = false, LV_SEARCH = '', LV_BOT = null;
+var LV_LOADING = false, LV_UNREAD = 0, LV_LAST_ID = null;
+
+function lvStopPoll() {
+  if (LV_POLL) { clearInterval(LV_POLL); LV_POLL = null; }
+}
+function lvParams() {
+  var params = {};
+  if (SERVER !== 'all') params.guildId = SERVER;
+  if (LV_CHAN !== 'all') params.channelId = LV_CHAN;
+  return params;
+}
+function lvLoad() {
+  if (LV_LOADING || LV_PAUSED) return Promise.resolve();
+  LV_LOADING = true;
+  var key = SERVER + ':' + LV_CHAN;
+  return tkAct('liveFeed', lvParams()).then(function (data) {
+    LV_LOADING = false;
+    if (!data || key !== SERVER + ':' + LV_CHAN) return;
+    var msgs = data.messages || [];
+    var lastId = msgs.length ? msgs[msgs.length - 1].id : null;
+    var feed = document.getElementById('lv-feed');
+    var nearBottom = !feed || !feed.dataset.loaded
+      || feed.scrollHeight - feed.scrollTop - feed.clientHeight < 160;
+    if (lastId && LV_LAST_ID && lastId !== LV_LAST_ID && !nearBottom) {
+      var seen = {};
+      ((LV_DATA && LV_DATA.messages) || []).forEach(function (m) {
+        seen[m.id] = 1;
+      });
+      LV_UNREAD += msgs.filter(function (m) { return !seen[m.id]; }).length;
+    } else if (nearBottom) {
+      LV_UNREAD = 0;
+    }
+    LV_LAST_ID = lastId;
+    LV_DATA = data;
+    lvRenderChans();
+    lvRenderFeed(nearBottom);
+    lvRenderStatus();
+  });
+}
+function lvActivity() {
+  var byId = {};
+  ((LV_DATA && LV_DATA.channels) || []).forEach(function (c) {
+    byId[c.channelId] = c;
+  });
+  return byId;
+}
+function lvDotClass(act) {
+  if (!act || !act.lastAt) return '';
+  var age = Date.now() - new Date(act.lastAt).getTime();
+  if (age < 120000) return ' hot';
+  if (age < 900000) return ' warm';
+  return '';
+}
+function lvRenderChans() {
+  var box = document.getElementById('lv-chans');
+  if (!box) return;
+  box.textContent = '';
+  var act = lvActivity();
+  var chans = visibleChannels('text').slice().sort(function (a, b) {
+    var la = act[a.id] && act[a.id].lastAt ? act[a.id].lastAt : '';
+    var lb = act[b.id] && act[b.id].lastAt ? act[b.id].lastAt : '';
+    return lb.localeCompare(la) || a.name.localeCompare(b.name);
+  });
+  var mkBtn = function (value, name, sub, dotCls, blacklisted) {
+    var b = el('button', 'lv-chan' + (LV_CHAN === value ? ' active' : ''));
+    b.appendChild(el('span', 'lv-dot' + dotCls));
+    var grow = el('div', 'grow');
+    grow.appendChild(el('div', 'nm', name));
+    if (sub) grow.appendChild(el('div', 'sub', sub));
+    b.appendChild(grow);
+    if (blacklisted) b.appendChild(badge('blacklisted', 'red'));
+    b.onclick = function () {
+      if (LV_CHAN === value) return;
+      LV_CHAN = value;
+      LV_DATA = null; LV_LAST_ID = null; LV_UNREAD = 0;
+      render();
+    };
+    return b;
+  };
+  box.appendChild(mkBtn('all', 'All channels',
+    SERVER === 'all' ? 'every server combined' : 'combined stream',
+    '', false));
+  chans.forEach(function (ch) {
+    var a = act[ch.id];
+    var sub = ch.guildName || '';
+    if (a && a.recent) sub += (sub ? ' - ' : '') + a.recent + ' in 5m';
+    else if (a && a.lastAt) sub += (sub ? ' - ' : '') + fmtAgo(a.lastAt);
+    box.appendChild(mkBtn(ch.id, '#' + ch.name, sub,
+      lvDotClass(a), ch.blacklisted));
+  });
+  if (!chans.length) {
+    box.appendChild(el('p', 'note', 'No text channels found.'));
+  }
+}
+function lvFiltered() {
+  var q = LV_SEARCH.trim().toLowerCase();
+  return ((LV_DATA && LV_DATA.messages) || []).filter(function (m) {
+    if (!q) return true;
+    return [m.content, m.authorName, m.channelName, m.guildName]
+      .some(function (v) {
+        return String(v || '').toLowerCase().indexOf(q) >= 0;
+      });
+  });
+}
+function lvJumpTakeover(m) {
+  if (!LV_BOT) { toast('Pick a reply bot first', true); return; }
+  TK_BOT = LV_BOT;
+  TK_CHAN = m.channelId;
+  TK_REPLY = m;
+  TK_FEED = null;
+  goPage('takeover');
+  toast('Replying as ' + (botById(LV_BOT)
+    ? botName(botById(LV_BOT)) : 'bot') + ' - take over, then send');
+}
+function lvRenderFeed(stick) {
+  var feed = document.getElementById('lv-feed');
+  if (!feed) return;
+  var first = !feed.dataset.loaded;
+  feed.textContent = '';
+  var messages = lvFiltered();
+  var all = (LV_DATA && LV_DATA.messages) || [];
+  if (LV_DATA && LV_DATA.blacklisted) {
+    feed.appendChild(emptyState('shield', 'Blacklisted channel',
+      'Live chat excludes blacklisted channels. Unblacklist it '
+      + 'on the Chat page to watch it here.'));
+  } else if (!messages.length) {
+    feed.appendChild(emptyState('live',
+      LV_SEARCH ? 'No matches' : 'Nothing yet',
+      LV_SEARCH
+        ? 'No loaded messages match that search.'
+        : 'Messages will stream in here as people talk.'));
+  }
+  messages.forEach(function (m) {
+    var row = el('div', 'tk-msg');
+    row.appendChild(avatarEl(m.authorName, m.avatarUrl, 34));
+    var body = el('div', 'tk-body');
+    var head = el('div', 'tk-head');
+    head.appendChild(el('span', 'tk-author', m.authorName));
+    if (m.bot) head.appendChild(badge('bot', ''));
+    head.appendChild(el('span', 'lv-chan-tag',
+      '#' + (m.channelName || 'channel')
+      + (SERVER === 'all' && m.guildName ? ' - ' + m.guildName : '')));
+    head.appendChild(el('span', 'tk-time', tkMsgTime(m.at)
+      + (m.edited ? ' - edited' : '')));
+    body.appendChild(head);
+    if (m.replyToId) {
+      var target = all.filter(function (x) {
+        return x.id === m.replyToId;
+      })[0];
+      body.appendChild(el('div', 'tk-reply-ref',
+        'replying to ' + (target
+          ? target.authorName + ': ' + target.content.slice(0, 80)
+          : 'an earlier message')));
+    }
+    if (m.content) body.appendChild(el('div', 'tk-text', m.content));
+    (m.attachments || []).forEach(function (a) {
+      var att = el('div', 'tk-att', 'attachment: ' + a.name);
+      if (a.url) {
+        var link = el('a', '', ' open');
+        link.href = a.url;
+        link.target = '_blank';
+        link.rel = 'noopener noreferrer';
+        att.appendChild(link);
+      }
+      body.appendChild(att);
+    });
+    if (m.reactions && m.reactions.length) {
+      body.appendChild(el('div', 'tk-reactions',
+        m.reactions.map(function (r) {
+          return r.emoji + ' ' + r.count;
+        }).join('  ')));
+    }
+    var actions = el('div', 'tk-actions');
+    actions.appendChild(btn('Reply as bot', 'small ghost', function () {
+      lvJumpTakeover(m);
+    }, 'send'));
+    body.appendChild(actions);
+    row.appendChild(body);
+    feed.appendChild(row);
+  });
+  feed.dataset.loaded = '1';
+  if (first || stick) feed.scrollTop = feed.scrollHeight;
+}
+function lvRenderStatus() {
+  var box = document.getElementById('lv-status');
+  if (!box) return;
+  box.textContent = '';
+  var count = ((LV_DATA && LV_DATA.messages) || []).length;
+  box.appendChild(el('span',
+    'dot ' + (LV_PAUSED ? 'warn' : 'on')));
+  box.appendChild(el('span', '',
+    (LV_PAUSED ? 'paused' : 'live') + ' - ' + count + ' loaded'
+    + (LV_UNREAD ? ' - ' + LV_UNREAD + ' new below' : '')));
+  if (LV_UNREAD) {
+    box.appendChild(btn('Jump to latest', 'small ghost', function () {
+      var feed = document.getElementById('lv-feed');
+      if (feed) feed.scrollTop = feed.scrollHeight;
+      LV_UNREAD = 0;
+      lvRenderStatus();
+    }));
+  }
+}
+function pageLive(main) {
+  if (!LV_BOT || !botById(LV_BOT)) {
+    var firstOnline = bots().filter(function (b) { return b.online; })[0]
+      || bots()[0];
+    LV_BOT = firstOnline ? firstOnline.id : null;
+  }
+  if (LV_CHAN !== 'all'
+    && !visibleChannels('text').some(function (c) {
+      return c.id === LV_CHAN;
+    })) {
+    LV_CHAN = 'all';
+    LV_DATA = null; LV_LAST_ID = null;
+  }
+  var box = card('live-main');
+  box.appendChild(cardHead('Live Chat',
+    'Watch chat as it happens. Pick a server and channel, or '
+    + 'watch everything combined. Click Reply as bot on any '
+    + 'message to jump into Takeover. Blacklisted channels '
+    + 'are excluded.'));
+  var controls = el('div', 'lv-controls');
+  var serverOpts = [{ value: 'all', label: 'All servers' }]
+    .concat(serversList().map(function (srv) {
+      return { value: srv.id, label: srv.name };
+    }));
+  var serverSel = selectEl(serverOpts, SERVER, function (v) {
+    SERVER = v;
+    LV_CHAN = 'all'; LV_DATA = null; LV_LAST_ID = null; LV_UNREAD = 0;
+    render();
+  }, 'Server');
+  controls.appendChild(field('Server', serverSel));
+  var botSel = botSelect(LV_BOT, null);
+  botSel.onchange = function () { LV_BOT = botSel.value; };
+  controls.appendChild(field('Reply as', botSel));
+  controls.appendChild(searchBox('Search loaded messages', LV_SEARCH,
+    function (v) {
+      LV_SEARCH = v;
+      lvRenderFeed(false);
+    }));
+  controls.appendChild(btn(LV_PAUSED ? 'Resume' : 'Pause',
+    LV_PAUSED ? 'primary small' : 'ghost small', function () {
+      LV_PAUSED = !LV_PAUSED;
+      render();
+      if (!LV_PAUSED) lvLoad();
+    }));
+  controls.appendChild(btn('Refresh', 'ghost small', function () {
+    var was = LV_PAUSED;
+    LV_PAUSED = false;
+    lvLoad().then(function () { LV_PAUSED = was; lvRenderStatus(); });
+  }, 'refresh'));
+  var status = el('div', 'status-pill');
+  status.id = 'lv-status';
+  controls.appendChild(status);
+  box.appendChild(controls);
+
+  var layout = el('div', 'lv-layout');
+  var chans = el('div', 'lv-chans');
+  chans.id = 'lv-chans';
+  layout.appendChild(chans);
+  var feed = el('div', 'tk-feed lv-feed');
+  feed.id = 'lv-feed';
+  layout.appendChild(feed);
+  box.appendChild(layout);
+  main.appendChild(box);
+
+  lvRenderChans();
+  lvRenderFeed(true);
+  lvRenderStatus();
+  lvLoad();
+  lvStopPoll();
+  LV_POLL = setInterval(function () {
+    if (PAGE !== 'live') { lvStopPoll(); return; }
+    lvLoad();
+  }, 2500);
+}
+
 // --- settings -----------------------------------------------------------
 var SYSTEM_INFO = {
   activity: ['Activity', 'Interventions, events and chaos moments'],
@@ -4113,6 +4470,7 @@ var SEARCH_INDEX = [
   ['Start a convo', 'topic, stop convo', 'chat', 'chat-actions'],
   ['Say as a bot', 'send a message as a bot', 'chat', 'chat-actions'],
   ['Takeover', 'drive a bot, reply as bot, live channel', 'takeover', 'takeover-main'],
+  ['Live Chat', 'watch chat live, messages stream, channels', 'live', 'live-main'],
   ['Summon a bot', 'call a bot to a channel', 'chat', 'chat-actions'],
   ['Channel access and blacklist', 'allowlist, welcome squad', 'chat', null],
   ['Auto-join voice', 'vc auto, minimum people', 'voice', null],
@@ -4821,7 +5179,9 @@ export function createDashboard({
         ok: true, action: result.action,
         data: result.action === 'takeoverFeed'
           ? sanitizeTakeoverFeed(data)
-          : sanitizeActionData(data ?? null)
+          : result.action === 'liveFeed'
+            ? sanitizeLiveFeed(data)
+            : sanitizeActionData(data ?? null)
       });
     }
 

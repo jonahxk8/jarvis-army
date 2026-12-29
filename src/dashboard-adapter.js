@@ -514,7 +514,7 @@ export function createDashboardAdapter({
     const stats = statsToday();
     return {
       meta: {
-        version: process.env.npm_package_version || '3.6.2',
+        version: process.env.npm_package_version || '3.6.3',
         uptimeSec: Math.floor(process.uptime())
       },
       servers: serverList,
@@ -806,7 +806,7 @@ export function createDashboardAdapter({
     'restoreBackup', 'alertsTest', 'aiTest', 'renameBot', 'pfpBot',
     'addBot', 'removeBot', 'takeoverStart', 'takeoverRelease',
     'takeoverFeed', 'takeoverSend', 'takeoverTyping',
-    'takeoverReact', 'takeoverDelete'
+    'takeoverReact', 'takeoverDelete', 'liveFeed'
   ]);
 
   function normalizeActionResult(result, action) {
