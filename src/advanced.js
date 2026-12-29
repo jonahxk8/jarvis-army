@@ -18,6 +18,7 @@
 import { clamp, hashSeed, seededRng } from './util.js';
 
 import { isNonTopicWord, isSlurWord } from './safety.js';
+import { punchlineFingerprint } from './personality.js';
 
 export const ADVANCED_LIMITS = Object.freeze({
   driftBots: 200,
@@ -35,7 +36,12 @@ export const ADVANCED_LIMITS = Object.freeze({
   channelMemories: 200,
   channelTopics: 30,
   channelJokes: 20,
-  channelEvents: 20
+  channelEvents: 20,
+  relationshipJokes: 5,
+  relationshipInterests: 5,
+  relationshipCount: 10000,
+  punchlinesPerBot: 20,
+  punchlineBots: 200
 });
 
 const DAY_MS = 24 * 60 * 60_000;
@@ -77,7 +83,7 @@ function pruneObject(obj, max, score) {
 function ensureSlices(state) {
   if (!isObj(state)) throw new TypeError('advanced state must be a plain object');
   for (const slice of ['personalityDrift', 'relationships', 'familiarity',
-    'moods', 'dailyGoals', 'channelMemory']) {
+    'moods', 'dailyGoals', 'channelMemory', 'punchlines']) {
     if (!isObj(state[slice])) state[slice] = {};
   }
   const slang = state.slang;
@@ -248,11 +254,19 @@ const RELATIONSHIP_EFFECTS = {
   debateVs: { affinity: -0.02, rivalry: 0.05 },
   packTogether: { affinity: 0.05, rivalry: -0.01 },
   banter: { affinity: 0.015, rivalry: 0.02 },
-  defended: { affinity: 0.08, rivalry: -0.03 }
+  defended: { affinity: 0.08, rivalry: -0.03 },
+  insideJoke: { affinity: 0.05, rivalry: 0.01 },
+  laughedTogether: { affinity: 0.05, rivalry: -0.01 },
+  sharedExperience: { affinity: 0.04, rivalry: 0 },
+  disagreed: { affinity: -0.02, rivalry: 0.04 }
 };
 const RELATIONSHIP_ALIASES = {
   side: 'sided', agree: 'agreed', roast: 'roasted', cooked: 'cookedBy',
-  debate: 'debateVs', pack: 'packTogether', defend: 'defended'
+  debate: 'debateVs', pack: 'packTogether', defend: 'defended',
+  insidejoke: 'insideJoke', 'inside-joke': 'insideJoke',
+  laughed: 'laughedTogether', 'laughed-together': 'laughedTogether',
+  sharedexperience: 'sharedExperience', 'shared-experience': 'sharedExperience',
+  disagree: 'disagreed'
 };
 export const RELATIONSHIP_KINDS = Object.freeze(Object.keys(RELATIONSHIP_EFFECTS));
 
@@ -265,8 +279,22 @@ function normalizeRelationship(entry) {
     rivalry: round4(clamp(finite(entry?.rivalry), 0, 1)),
     interactions: Math.max(0, Math.trunc(finite(entry?.interactions))),
     lastAt: finite(entry?.lastAt),
-    counts: {}
+    counts: {},
+    insideJokes: []
   };
+  if (Array.isArray(entry?.insideJokes)) {
+    for (const joke of entry.insideJokes) {
+      const value = cleanText(joke?.value ?? joke, 60).toLowerCase();
+      if (!value || isSensitiveText(value) || isSlurWord(value)) continue;
+      out.insideJokes.push({
+        value,
+        count: Math.min(ADVANCED_LIMITS.relationshipCount,
+          Math.max(1, Math.trunc(finite(joke?.count, 1)))),
+        lastAt: finite(joke?.lastAt, out.lastAt)
+      });
+    }
+    out.insideJokes = out.insideJokes.slice(0, ADVANCED_LIMITS.relationshipJokes);
+  }
   if (isObj(entry?.counts)) {
     for (const kind of RELATIONSHIP_KINDS) {
       const n = Math.trunc(finite(entry.counts[kind]));
@@ -308,9 +336,19 @@ export function recordBotInteraction(state, aId, bId, kind, opts = {}) {
   entry.interactions++;
   entry.counts[canonical] = (entry.counts[canonical] ?? 0) + 1;
   entry.lastAt = at;
+  const joke = typeof opts === 'object' ? cleanText(opts.joke ?? '', 60).toLowerCase() : '';
+  if (joke && !isSensitiveText(joke) && !isSlurWord(joke)) {
+    const found = entry.insideJokes.find((j) => j.value === joke);
+    if (found) { found.count++; found.lastAt = at; }
+    else entry.insideJokes.push({ value: joke, count: 1, lastAt: at });
+    entry.insideJokes.sort((x, y) => y.count - x.count || y.lastAt - x.lastAt);
+    entry.insideJokes.length = Math.min(
+      entry.insideJokes.length, ADVANCED_LIMITS.relationshipJokes);
+  }
   state.relationships[key] = entry;
   pruneRelationships(state);
-  return { key, ...entry, counts: { ...entry.counts } };
+  return { key, ...entry, counts: { ...entry.counts },
+    insideJokes: entry.insideJokes.map((j) => ({ ...j })) };
 }
 
 export function relationshipBetween(state, aId, bId) {
@@ -318,8 +356,9 @@ export function relationshipBetween(state, aId, bId) {
   const a = idOf(aId);
   const b = idOf(bId);
   const entry = a && b && a !== b ? state.relationships[relationshipKey(a, b)] : null;
-  const base = entry ?? normalizeRelationship(null);
-  return { key: relationshipKey(a, b), ...base, counts: { ...base.counts } };
+  const base = entry ? normalizeRelationship(entry) : normalizeRelationship(null);
+  return { key: relationshipKey(a, b), ...base, counts: { ...base.counts },
+    insideJokes: base.insideJokes.map((j) => ({ ...j })) };
 }
 
 export const affinityBetween = (state, aId, bId) =>
@@ -352,6 +391,7 @@ export function rivalsOf(state, botId, recordsOrLimit = 5) {
     rows.push({
       botId: other, affinity: finite(entry?.affinity), rivalry: finite(entry?.rivalry),
       interactions: finite(entry?.interactions), lastAt: finite(entry?.lastAt),
+      insideJokes: (entry?.insideJokes ?? []).map((j) => j.value ?? j),
       ...(allowed && isObj(allowed.get(other)) ? { record: allowed.get(other) } : {})
     });
   }
@@ -443,6 +483,43 @@ export const FAMILIARITY_LEVELS = Object.freeze(['stranger', 'regular', 'close']
 export const familiarityKey = (botId, guildId, userId) =>
   `${idOf(botId)}:${guildId ?? 'dm'}:${userId ?? ''}`;
 
+// Relationship dimensions beyond count, stored inside the
+// familiarity entry so forget-me (which deletes familiarity rows)
+// wipes them with everything else. All counters/list sizes bounded.
+function normalizeRel(entry) {
+  const rel = {
+    positive: 0, disagreements: 0, sharedExperiences: 0,
+    humorHits: 0, humorMisses: 0, defended: 0, boundaryCrossed: 0,
+    activeDays: 0, lastDay: '', runningJokes: [], sharedInterests: []
+  };
+  if (!isObj(entry)) return rel;
+  for (const key of ['positive', 'disagreements', 'sharedExperiences',
+    'humorHits', 'humorMisses', 'defended', 'boundaryCrossed', 'activeDays']) {
+    rel[key] = round4(Math.min(ADVANCED_LIMITS.relationshipCount,
+      Math.max(0, finite(entry[key]))));
+  }
+  rel.lastDay = cleanText(entry.lastDay ?? '', 16);
+  const list = (raw, cap) => {
+    const out = [];
+    if (!Array.isArray(raw)) return out;
+    for (const item of raw) {
+      const value = cleanText(item?.value ?? item, 60).toLowerCase();
+      if (!value || isSensitiveText(value) || isSlurWord(value)) continue;
+      out.push({
+        value,
+        count: Math.min(ADVANCED_LIMITS.relationshipCount,
+          Math.max(1, Math.trunc(finite(item?.count, 1)))),
+        lastAt: finite(item?.lastAt)
+      });
+      if (out.length >= cap) break;
+    }
+    return out;
+  };
+  rel.runningJokes = list(entry.runningJokes, ADVANCED_LIMITS.relationshipJokes);
+  rel.sharedInterests = list(entry.sharedInterests, ADVANCED_LIMITS.relationshipInterests);
+  return rel;
+}
+
 function normalizeFamiliarity(entry) {
   const out = {
     botId: String(entry?.botId ?? ''),
@@ -455,7 +532,8 @@ function normalizeFamiliarity(entry) {
     lastTopics: [],
     sentiment: round4(clamp(finite(entry?.sentiment), -1, 1)),
     sentimentAt: finite(entry?.sentimentAt),
-    sentimentCounts: {}
+    sentimentCounts: {},
+    rel: normalizeRel(entry?.rel)
   };
   if (Array.isArray(entry?.lastTopics)) {
     for (const topic of entry.lastTopics) {
@@ -564,6 +642,12 @@ export function recordFamiliarity(state, {
   entry.count++;
   entry.firstAt = entry.firstAt || when;
   entry.lastAt = when;
+  const day = new Date(when).toDateString();
+  if (entry.rel.lastDay !== day) {
+    entry.rel.lastDay = day;
+    entry.rel.activeDays = Math.min(
+      ADVANCED_LIMITS.relationshipCount, entry.rel.activeDays + 1);
+  }
   const topicList = [...(Array.isArray(topics) ? topics : []), ...(topic ? [topic] : [])];
   for (const raw of topicList) {
     const value = cleanText(raw, 40).toLowerCase();
@@ -664,6 +748,232 @@ export function recordPersonSentiment(state, {
     entry.sentimentCounts[canonical] = (entry.sentimentCounts[canonical] ?? 0) + 1;
   }
   return familiarityFor(state, { botId, guildId, userId, now: when });
+}
+
+// ---------------------------------------------------------------------
+// 3b. Relationship dimensions (per bot + person, beyond count)
+// ---------------------------------------------------------------------
+// Parent integration: recordRelationshipEvent(state, {...}) on
+// notable moments (laughed at the bot's joke, disagreed, shared an
+// experience, running joke landed, boundary crossed...);
+// relationshipProfile(state, {botId, guildId, userId, botProfile,
+// person}) before generation to fold closeness/trust/humor/teasing
+// into personality.participationDecision/reactionFor ctx.relationship.
+// Dimensions live in the familiarity entry: forgetRelationship (or
+// the existing forget-me familiarity wipe) removes them entirely.
+
+export const RELATIONSHIP_EVENT_KINDS = Object.freeze([
+  'positive', 'compliment', 'agreed', 'laughed', 'humor-hit',
+  'humor-miss', 'disagreement', 'argument', 'shared-experience',
+  'running-joke', 'shared-interest', 'defended', 'boundary-respected',
+  'boundary-crossed'
+]);
+
+const saturateRel = (count, scale) =>
+  round4(1 - Math.exp(-Math.max(0, finite(count)) / scale));
+
+function bumpRelEntry(list, value, at, cap) {
+  const clean = cleanText(value ?? '', 60).toLowerCase();
+  if (!clean || isSensitiveText(clean) || isSlurWord(clean)) return;
+  const found = list.find((e) => e.value === clean);
+  if (found) { found.count++; found.lastAt = at; }
+  else list.push({ value: clean, count: 1, lastAt: at });
+  list.sort((a, b) => b.count - a.count || b.lastAt - a.lastAt);
+  list.length = Math.min(list.length, cap);
+}
+
+// Gradual change only: one event moves counters by at most
+// weight<=1 unit, so trust/closeness can never jump or crater from
+// a single interaction. Per bot x user: events for one bot never
+// touch another bot's row for the same user (no transfer).
+export function recordRelationshipEvent(state, {
+  botId, guildId, userId, name, kind, joke, interest, topic, at, now, weight = 1
+} = {}) {
+  ensureSlices(state);
+  const when = finite(at ?? now, Date.now());
+  const canonical = String(kind ?? '').toLowerCase().replace(/[\s_]+/g, '-');
+  const key = familiarityKey(botId, guildId, userId);
+  let entry = isObj(state.familiarity[key])
+    ? normalizeFamiliarity(state.familiarity[key]) : null;
+  if (!entry) {
+    entry = normalizeFamiliarity({
+      botId: idOf(botId), guildId: guildId ?? 'dm', userId,
+      name, firstAt: when, lastAt: when
+    });
+  }
+  if (name) entry.name = cleanText(name, 32) || entry.name;
+  if (RELATIONSHIP_EVENT_KINDS.includes(canonical)) {
+    const rel = entry.rel;
+    const step = clamp(finite(weight, 1), 0, 1);
+    const inc = (field) => {
+      rel[field] = round4(Math.min(
+        ADVANCED_LIMITS.relationshipCount, rel[field] + step));
+    };
+    if (['positive', 'compliment', 'agreed'].includes(canonical)) inc('positive');
+    else if (canonical === 'laughed' || canonical === 'humor-hit') { inc('humorHits'); inc('positive'); }
+    else if (canonical === 'humor-miss') inc('humorMisses');
+    else if (canonical === 'disagreement' || canonical === 'argument') inc('disagreements');
+    else if (canonical === 'shared-experience') { inc('sharedExperiences'); inc('positive'); }
+    else if (canonical === 'defended') { inc('defended'); inc('positive'); }
+    else if (canonical === 'boundary-respected') inc('positive');
+    else if (canonical === 'boundary-crossed') { inc('boundaryCrossed'); inc('disagreements'); }
+    if (canonical === 'running-joke' || joke) {
+      bumpRelEntry(rel.runningJokes, joke, when, ADVANCED_LIMITS.relationshipJokes);
+    }
+    if (canonical === 'shared-interest' || interest) {
+      bumpRelEntry(rel.sharedInterests, interest ?? topic, when,
+        ADVANCED_LIMITS.relationshipInterests);
+    }
+    entry.lastAt = Math.max(entry.lastAt, when);
+  }
+  state.familiarity[key] = entry;
+  pruneObject(state.familiarity, ADVANCED_LIMITS.familiarity,
+    (e) => finite(e?.lastAt));
+  return relationshipProfile(state, { botId, guildId, userId, now: when });
+}
+
+// relationshipProfile(state, {botId, guildId, userId, now,
+// botProfile?, botIdentity?, person?}) — positional
+// (state, botId, guildId, userId, now) also works. Same dimension
+// shape as social.personRelationshipProfile.
+export function relationshipProfile(state, query, guildId, userId, now) {
+  ensureSlices(state);
+  const q = isObj(query) ? query : { botId: query, guildId, userId, now };
+  const at = nowOf(q);
+  const raw = state.familiarity[familiarityKey(q.botId, q.guildId, q.userId)];
+  const entry = isObj(raw) ? normalizeFamiliarity(raw) : null;
+  const rel = entry?.rel ?? normalizeRel(null);
+  const fam = familiarityView(entry, at);
+  const person = isObj(q.person) ? q.person : null;
+  const positive = rel.positive;
+  const disagreements = rel.disagreements;
+  const trust = round4(clamp(
+    0.3 + saturateRel(positive, 12) * 0.45
+    + saturateRel(rel.defended, 4) * 0.2
+    - saturateRel(disagreements, 8) * 0.25
+    - saturateRel(rel.boundaryCrossed, 3) * 0.35
+    + fam.score * 0.15 + fam.sentiment * 0.15, 0, 1));
+  const botInterests = [
+    ...(q.botIdentity?.interests ?? q.botProfile?.identity?.interests ?? []),
+    ...(q.botProfile?.niches ?? []), ...(q.botProfile?.topics ?? [])
+  ].map((x) => String(x).toLowerCase());
+  const personInterests = [
+    ...rel.sharedInterests.map((e) => e.value),
+    ...(entry?.lastTopics ?? []).map((t) => t.topic),
+    ...((person?.likes ?? []).map((e) => e.value)),
+    ...((person?.topics ?? []).map((e) => e.value))
+  ].map((x) => String(x).toLowerCase());
+  const sharedList = [...new Set(personInterests.filter((interest) =>
+    botInterests.some((b) => b.includes(interest)
+      || interest.includes(b.split(' ')[0]))))];
+  const sharedInterests = botInterests.length
+    ? round4(clamp(sharedList.length / 3
+      + saturateRel(rel.sharedInterests.length, 3) * 0.3, 0, 1))
+    : round4(clamp(saturateRel(personInterests.length, 4) * 0.6
+      + saturateRel(rel.sharedInterests.length, 3) * 0.4, 0, 1));
+  const jokeEntries = [...rel.runningJokes, ...((person?.jokes ?? []))];
+  const jokeTotal = jokeEntries.reduce((s, e) => s + (finite(e.count, 1) || 1), 0);
+  const humorCompatibility = round4(clamp(
+    (rel.humorHits + 2) / (rel.humorHits + rel.humorMisses + 4) * 0.8
+    + saturateRel(jokeTotal, 6) * 0.2, 0, 1));
+  const spanDays = entry?.firstAt && entry?.lastAt
+    ? Math.max(1, (entry.lastAt - entry.firstAt) / DAY_MS) : 1;
+  const frequency = round4(clamp(
+    saturateRel((entry?.count ?? 0) / spanDays, 3) * 0.6
+    + saturateRel(rel.activeDays, 7) * 0.25
+    + fam.score * 0.15, 0, 1));
+  const dimensions = {
+    familiarity: fam.score,
+    trust,
+    sharedInterests,
+    humorCompatibility,
+    frequency,
+    sharedExperiences: saturateRel(rel.sharedExperiences, 6),
+    positiveInteractions: saturateRel(positive, 10),
+    disagreements: saturateRel(disagreements, 8),
+    runningJokes: saturateRel(jokeTotal, 5)
+  };
+  const closeness = round4(clamp(
+    dimensions.familiarity * 0.25 + dimensions.trust * 0.2
+    + dimensions.sharedInterests * 0.12 + dimensions.humorCompatibility * 0.13
+    + dimensions.frequency * 0.1 + dimensions.sharedExperiences * 0.1
+    + dimensions.positiveInteractions * 0.05 + dimensions.runningJokes * 0.05
+    - dimensions.disagreements * 0.08, 0, 1));
+  const level = closeness >= 0.72 ? 'inner-circle'
+    : closeness >= 0.5 ? 'close' : closeness >= 0.28 ? 'regular' : 'stranger';
+  return {
+    dimensions, closeness, level,
+    familiarityLevel: fam.level, familiarityScore: fam.score,
+    count: entry?.count ?? 0, name: entry?.name ?? person?.name ?? null,
+    sentiment: fam.sentiment, grudge: fam.grudge, favorite: fam.favorite,
+    counts: {
+      interactions: entry?.count ?? 0, positive, disagreements,
+      sharedExperiences: rel.sharedExperiences,
+      humorHits: rel.humorHits, humorMisses: rel.humorMisses,
+      activeDays: rel.activeDays, runningJokes: jokeTotal
+    },
+    disagreementRate: round4(disagreements / Math.max(1, positive + disagreements)),
+    sharedInterestList: sharedList.slice(0, 5),
+    runningJokeList: jokeEntries.slice(0, ADVANCED_LIMITS.relationshipJokes)
+      .map((e) => ({ value: e.value, count: e.count ?? 1 })),
+    runningJokes: jokeEntries.slice(0, ADVANCED_LIMITS.relationshipJokes)
+      .map((e) => e.value),
+    tone: {
+      casual: round4(clamp(0.3 + closeness * 0.7, 0, 1)),
+      teasing: round4(clamp(closeness * humorCompatibility * 1.2, 0, 1)),
+      polite: round4(clamp(1 - closeness * 0.65, 0, 1)),
+      callbackChance: round4(clamp(
+        dimensions.runningJokes * 0.5 + dimensions.sharedExperiences * 0.2, 0, 1))
+    }
+  };
+}
+
+// Forget-me for relationship dimensions: deletes the familiarity
+// entries (which carry rel) for a user. guildId/botId narrow it;
+// omit both to wipe everywhere. Returns rows removed.
+export function forgetRelationship(state, { userId, guildId, botId } = {}) {
+  ensureSlices(state);
+  const id = String(userId ?? '');
+  if (!id) return 0;
+  let removed = 0;
+  for (const [key, entry] of Object.entries(state.familiarity)) {
+    if (String(entry?.userId ?? '') !== id) continue;
+    if (guildId !== undefined && guildId !== null
+      && String(entry?.guildId ?? 'dm') !== String(guildId)) continue;
+    if (botId !== undefined && botId !== null
+      && String(entry?.botId ?? '') !== idOf(botId)) continue;
+    delete state.familiarity[key];
+    removed++;
+  }
+  return removed;
+}
+
+// Recent punchline fingerprints per bot (hashes only, no raw lines,
+// no user data). Parent: recordPunchline after a joke lands;
+// pass recentPunchlines(state, botId) into personality.reactionFor /
+// humorDecision context so the bot never repeats itself.
+export function recordPunchline(state, botId, line, at = Date.now()) {
+  ensureSlices(state);
+  const id = idOf(botId);
+  if (!id || !String(line ?? '').trim()) return recentPunchlines(state, id);
+  const list = Array.isArray(state.punchlines[id]) ? state.punchlines[id] : [];
+  list.push({ ...punchlineFingerprint(line), at: finite(at, Date.now()) });
+  state.punchlines[id] = list.slice(-ADVANCED_LIMITS.punchlinesPerBot);
+  pruneObject(state.punchlines, ADVANCED_LIMITS.punchlineBots,
+    (entries) => finite(entries?.at?.(-1)?.at));
+  return recentPunchlines(state, id);
+}
+
+export function recentPunchlines(state, botId) {
+  ensureSlices(state);
+  const list = state.punchlines[idOf(botId)];
+  return Array.isArray(list) ? list.map((e) => ({ ...e })) : [];
+}
+
+export function punchlineSeen(state, botId, line) {
+  const fp = punchlineFingerprint(line);
+  return recentPunchlines(state, botId)
+    .some((e) => e.exact === fp.exact || e.content === fp.content);
 }
 
 // ---------------------------------------------------------------------
@@ -1427,6 +1737,16 @@ export function ensureAdvancedState(state, { now } = {}) {
   }
   pruneObject(state.familiarity, ADVANCED_LIMITS.familiarity,
     (e) => finite(e?.lastAt));
+  // Punchlines (fingerprints only)
+  state.punchlines = isObj(state.punchlines) ? state.punchlines : {};
+  for (const [id, list] of Object.entries(state.punchlines)) {
+    if (!id || !Array.isArray(list)) { delete state.punchlines[id]; continue; }
+    state.punchlines[id] = list
+      .filter((e) => isObj(e) && typeof e.exact === 'string')
+      .slice(-ADVANCED_LIMITS.punchlinesPerBot);
+  }
+  pruneObject(state.punchlines, ADVANCED_LIMITS.punchlineBots,
+    (entries) => finite(entries?.at?.(-1)?.at));
   // Slang
   state.slang = normalizeSlang(state.slang);
   // Moods

@@ -13,12 +13,20 @@
 //     sentiment: { score, positive, negative }  // toward the bot
 //   }
 //
+// This is the SHORT-TERM layer of the P3 memory architecture
+// (long-term semantic = memory-long.js items, episodic = dated
+// future events in memory-long.js/lore.js). Profile likes/dislikes/
+// bits/callbacks are the fast, shallow "who is this" layer that
+// retrieveMemories() ranks alongside the deeper layers; episodic
+// events are deliberately NOT duplicated here (one authoritative
+// store, one forget path).
+//
 // Privacy, same door as social.js/memory-long.js: sensitive content
 // (credentials, address/school, health, money, age, crisis) is
 // refused at extraction, slurs/hostile abbreviations are never
 // stored as likes/bits/callbacks, support/venting turns record
-// nothing but the visit, and forgetPerson wipes the profile —
-// wire it into the existing "jarvis forget me" path.
+// nothing but the visit, and forgetPerson wipes ALL layers
+// (profile + long-term + episodic + lore) — see below.
 //
 // Parent flow per directed message:
 //   const hello = greetingFor(getProfile(state, userId), { now });
@@ -33,6 +41,8 @@ import {
   tokenizeWords
 } from './safety.js';
 import { expandAbbreviations, matchBotName } from './directed.js';
+import { forgetMemoryLongUser } from './memory-long.js';
+import { forgetLoreUser } from './lore.js';
 
 export const PEOPLE_PROFILE_LIMITS = Object.freeze({
   profiles: 500,        // global cap, least-recently-seen evicted
@@ -173,6 +183,50 @@ export function relationshipFor(profile) {
 
 const displayNameOf = (profile) =>
   profile?.nickname ?? profile?.name ?? null;
+
+// 0..1 relationship/familiarity weight for relevance retrieval:
+// favorites' memories surface first, haters' stay available but
+// less proactive. Pure — safe on a raw profile.
+export function relationshipWeight(profile) {
+  if (!isObj(profile)) return 0.3;
+  const base = { favorite: 1, fan: 0.75, neutral: 0.4, hater: 0.2 }
+    [relationshipFor(profile)] ?? 0.4;
+  const familiarity = Math.min(1,
+    Math.log1p(Number(profile.interactions) || 0) / Math.log1p(100));
+  return Number((0.6 * base + 0.4 * familiarity).toFixed(3));
+}
+
+// Normalized short-term layer for retrieval/context builders:
+// [{ layer:'short', kind, topic, refs, at, importance }], deduped
+// by kind+topic, strongest first, bounded.
+export function shortTermMemories(profile, { limit = 12 } = {}) {
+  if (!isObj(profile)) return [];
+  const p = repairProfile(profile);
+  const pool = [
+    ...p.callbacks.map((c) => ({
+      kind: c.kind, topic: c.topic, refs: c.refs, at: c.at
+    })),
+    ...p.bits.map((topic) => ({ kind: 'bit', topic, refs: 1, at: p.lastSeen })),
+    ...p.likes.map((topic) => ({ kind: 'like', topic, refs: 1, at: p.lastSeen })),
+    ...p.dislikes.map((topic) => ({
+      kind: 'dislike', topic, refs: 1, at: p.lastSeen
+    }))
+  ];
+  const seen = new Set();
+  return pool
+    .filter((entry) => {
+      const key = `${entry.kind}:${entry.topic}`;
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    })
+    .map((entry) => ({
+      layer: 'short', ...entry,
+      importance: entry.kind === 'bit' ? 0.8 : 0.6
+    }))
+    .sort((a, b) => b.refs - a.refs || (b.at ?? 0) - (a.at ?? 0))
+    .slice(0, Math.min(24, Math.max(0, limit)));
+}
 
 // --- extraction ---------------------------------------------------------
 
@@ -417,7 +471,10 @@ export function recordInteraction(state, opts = {}) {
 // yet (no profile / barely met). Regulars get greeted by name with
 // a memory attached; haters get the dry version. Pure — call it
 // before recordInteraction, or pass { gapMs, returning } from it.
-//   greetingFor(profile, { now, gapMs, returning, rng })
+// Pass a due episodic callback ({ episodic: { line } } from
+// memory-long's dueEpisodicCallbacks) and a returning regular gets
+// the natural "yo sam, how'd that competition go btw" instead.
+//   greetingFor(profile, { now, gapMs, returning, rng, episodic })
 export function greetingFor(profile, opts = {}) {
   if (!isObj(profile)) return null;
   const now = opts.now ?? Date.now();
@@ -437,6 +494,15 @@ export function greetingFor(profile, opts = {}) {
     : p.likes[0] ? `still on ${p.likes[0]}?`
       : p.dislikes[0] ? `${p.dislikes[0]} still trash?` : null;
   const longGap = gapMs >= 7 * DAY;
+  const episodicLine = typeof opts.episodic === 'string'
+    ? opts.episodic : opts.episodic?.line;
+  if (episodicLine && returning && relationship !== 'hater') {
+    const clean = String(episodicLine).replace(/\s+/g, ' ').trim();
+    if (clean) {
+      return sanitizeBotOutput(name && !clean.includes(name)
+        ? `yo ${name}, ${clean}` : clean);
+    }
+  }
   let lines;
   if (relationship === 'hater') {
     lines = [
@@ -509,23 +575,51 @@ export function callbackFor(profile, topic = null, opts = {}) {
   return { line: sanitizeBotOutput(line), kind: hit.kind, topic: hit.topic };
 }
 
-// Forget-me: wipe this person's profile. Also clears any
-// guild-prefixed keys (`guildId:userId`) a caller may have used, so
-// one call covers every shape. Returns how many profiles were
-// removed (0 = nothing was stored).
-export function forgetPerson(state, userId) {
-  if (!isObj(state)) return 0;
+// Forget-me across ALL memory layers: short-term profile (here) +
+// long-term items AND episodic events (memory-long.js) + channel
+// lore (lore.js: takes, events incl. episodic mirror, joke/topic
+// mentions). Scope: pass { guildId } for one guild's long/lore
+// records (profile is global, always wiped), or { allGuilds: true }
+// / no scope for everywhere (DM forget-me; forget-me errs on the
+// side of forgetting). Returns per-layer counts.
+export function forgetPersonEverywhere(state, {
+  userId, guildId = null, allGuilds = false
+} = {}) {
+  const counts = {
+    profiles: 0,
+    memoryLong: { people: 0, items: 0, episodic: 0 },
+    lore: { people: 0, takes: 0, events: 0, episodic: 0,
+      jokeMentions: 0, topicMentions: 0 }
+  };
+  if (!isObj(state)) return counts;
   const id = String(isObj(userId) ? (userId.userId ?? '') : (userId ?? ''));
-  if (!id) return 0;
+  if (!id) return counts;
   const profiles = ensurePeopleProfiles(state);
-  let removed = 0;
   for (const key of Object.keys(profiles)) {
     if (key === id || key.endsWith(`:${id}`)) {
       delete profiles[key];
-      removed += 1;
+      counts.profiles += 1;
     }
   }
-  return removed;
+  counts.memoryLong = forgetMemoryLongUser(state, {
+    guildId, userId: id, allGuilds: allGuilds || !guildId
+  });
+  // forgetLoreUser wipes the user from every channel (channel lore
+  // has no guild key on entries); guildId is accepted for symmetry.
+  counts.lore = forgetLoreUser(state, guildId, id);
+  return counts;
+}
+
+// Back-compat entry point: wipes every layer (see above) and
+// returns how many profiles were removed, as before. Callers that
+// need guild scoping pass { guildId, allGuilds } — the chat
+// forget-me path should pass its guild (allGuilds in DMs).
+export function forgetPerson(state, userId, opts = {}) {
+  if (!isObj(state)) return 0;
+  return forgetPersonEverywhere(state, {
+    userId, guildId: opts.guildId ?? null,
+    allGuilds: opts.allGuilds ?? false
+  }).profiles;
 }
 
 // Dashboard-safe summary: plain JSON, no raw messages, bounded
@@ -540,6 +634,7 @@ export function summaryForDashboard(profile, opts = {}) {
     nickname: p.nickname,
     displayName: displayNameOf(p),
     relationship: relationshipFor(p),
+    relationshipWeight: relationshipWeight(p),
     interactions: p.interactions,
     isRegular: p.interactions >= 10,
     firstSeen: p.firstSeen || null,

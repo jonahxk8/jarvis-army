@@ -8,8 +8,10 @@ import {
   aiDoctorInfo, createFreeStack, describeStack, fileBudgetStore
 } from './freestack.js';
 import {
-  forgetMemoryLongUser, memoryCallbackDecision, memoryLongSnippet
+  forgetMemoryLongUser, markEpisodicCallback, memoryCallbackDecision,
+  memoryLongSnippet
 } from './memory-long.js';
+import { processTurn } from './intelligence.js';
 import { trendsSummary } from './trends.js';
 import { pruneMap, traitFor } from './util.js';
 import { containsSlur, hasBrokenGrammar, sanitizeBotOutput } from './safety.js';
@@ -22,6 +24,9 @@ import {
   forgetReceipts, receiptCallback, recordReceipt
 } from './receipts.js';
 import { logEvent } from './logging.js';
+import {
+  buildContextPackage, pickBestCandidate, renderContextPackage
+} from './context-package.js';
 import { maybeSlangInsert } from './advanced.js';
 import {
   ensureEngineState, forgetEngineUser, generateReply,
@@ -653,8 +658,44 @@ export function localThinkWithMeta(rec, opts = {}) {
   // Longer-memory callback (sparingly, all gates in memory-long.js).
   // The engine prepends it on the generateReply path; the slang
   // floor / kill-switch paths prepend it here.
-  const memoryLine = memoryCallbackFor(opts, rich);
+  let memoryLine = memoryCallbackFor(opts, rich);
+  // Unified intelligence turn (v3.5): one perception feeding
+  // intent/emotion/length/social/memory. Episodic callback
+  // ("how'd that competition go?") takes the callback slot when
+  // due and relevant/returning — never both callbacks in a turn.
+  let turn = null;
+  try {
+    turn = processTurn({
+      state: opts.state ?? null, rec, text: opts.text ?? '',
+      userId: opts.userId ?? opts.authorId ?? null,
+      guildId: rich.guildId, channelId: opts.channelId ?? null,
+      directed: opts.directed ?? true,
+      recentLines: rich.recentLines ?? [],
+      familiarity: rich.familiarity, topic: rich.topic,
+      others: rich.others, vibe: rich.vibe, mood: rich.mood,
+      userControls: rich.userControls,
+      now: opts.now ?? Date.now(),
+      rng: typeof opts.rng === 'function' ? opts.rng : Math.random
+    });
+    if (!memoryLine && turn.episodicDue?.length
+      && !rich.supportOnly
+      && !['greeting', 'thanksReply', 'signoff'].includes(
+        turn.intent?.intent)) {
+      const due = turn.episodicDue[0];
+      // Mark asked only because this line is about to be sent.
+      try {
+        markEpisodicCallback(opts.state, {
+          guildId: rich.guildId,
+          userId: opts.userId ?? opts.authorId ?? null,
+          eventId: due.eventId, now: opts.now ?? Date.now()
+        });
+      } catch { /* never break replies */ }
+      memoryLine = due.line;
+      rich.episodicCallback = due;
+    }
+  } catch { turn = null; }
   rich.memoryCallbackLine = memoryLine;
+  rich.turn = turn;
   // Engine kill switch (panel Systems / !systems engine off): fall
   // back to the plain slang voice, no perception/dialogue writes.
   if (state?.systems?.engine === false) {
@@ -745,6 +786,29 @@ export function localThinkWithMeta(rec, opts = {}) {
     const text = bank[Math.floor(rng() * bank.length) % bank.length];
     pickedOut = { ...pickedOut, text, parts: [text] };
   }
+  // Unified-intelligence generation overrides (v3.5): personality
+  // stance and emotional read shape WHAT is said, not just style.
+  if (rich.turn && !rich.supportOnly) {
+    const rng2 = typeof opts.rng === 'function' ? opts.rng : Math.random;
+    const intentName = rich.turn.intent?.intent;
+    if (['venting', 'distress'].includes(intentName)) {
+      const bank = ['damn, what happened', 'u good? talk to me',
+        'that sounds rough ngl', 'im here, whats going on'];
+      const text = bank[Math.floor(rng2() * bank.length) % bank.length];
+      pickedOut = { ...pickedOut, text, parts: [text],
+        category: 'venting' };
+    } else if (intentName === 'question' && rich.turn.stance?.known
+      && /\b(what do you think|thoughts on|ur take|your take)\b/i
+        .test(opts.text ?? '')) {
+      const text = rich.turn.stance.line;
+      pickedOut = { ...pickedOut, text, parts: [text] };
+    } else if (intentName === 'argument'
+      && /\bprove it\b/i.test(opts.text ?? '')) {
+      const text = rich.turn.stance?.line
+        ?? 'u first, ur the one talking';
+      pickedOut = { ...pickedOut, text, parts: [text] };
+    }
+  }
   // Ragebait meter: repeated insults escalate annoyed -> heated
   // -> crash out burst, then exhaustion. Religion/support exempt.
   if (picked.category === 'insultReply' && opts.state
@@ -829,7 +893,14 @@ export function localThinkWithMeta(rec, opts = {}) {
       confidence: picked.confidence ?? null,
       dialogue: picked.raw?.dialogue ?? dialogue,
       perception: picked.raw?.perception ?? rich.perception ?? null,
-      memoryCallback: engineCallback ?? memoryLine
+      memoryCallback: engineCallback ?? memoryLine,
+      intelligence: turn ? {
+        intent: turn.intent?.intent ?? null,
+        mode: turn.intent?.mode ?? null,
+        emotion: turn.emotion?.primary ?? null,
+        length: turn.length, speak: turn.speak,
+        resolvedTopic: turn.resolvedTopic ?? null
+      } : null
     }
   };
 }
@@ -896,11 +967,29 @@ export function buildSystemPrompt(rec, opts = {}) {
       ? 'This is a factual question. Answer it correctly first, in 1-2 short sentences, lowercase-ish, exact names and numbers. If you are not sure, say so plainly ("not sure, dont quote me") instead of guessing. No slang needed, no preamble, no "great question".'
       : kind === 'debate'
         ? `This is a debate${rich.topic ? ` about ${rich.topic}` : ''}. ${opponentPoint ? `Their last point: "${opponentPoint}". Answer THAT point directly, not the topic in general. ` : ''}Hold your take, max ~15 words, dry, a little mean. Do not concede unless they actually got you, and never both-sides it.`
-        : 'Reply like a person texting in a group chat: usually 1-6 words, lowercase, no period at the end, fragments fine. Match their length and energy: a greeting gets a greeting back ("yo", "whats good"), a name on its own gets "yeah?", a one-word message gets a short reaction. Never write more than they did by much.',
+        : `Reply like a person texting in a group chat. Length by situation: casual/greeting = a few words ("yo", "yeah?"); real discussion, serious or technical = a thoughtful short paragraph is fine. This turn: ${(() => { try { const t = processTurn({ rec, text: opts.text ?? '', directed: true, topic: rich.topic, recentLines: rich.recentLines ?? [] }); return `${t.intent?.intent ?? 'chat'} intent, ${t.length.mode} length, max ~${t.length.maxWords} words`; } catch { return 'short, max ~16 words'; } })()}. Match their energy, fragments fine for casual, never an essay, never pad.`,
     'Slang is sparse: most replies have none, never more than one slang word, never stack it. Trying hard is embarrassing. Never use dead slang: rizz, mid, slay, bet, no cap, based, bruh, sheesh, bussin, cheugy, demure, periodt, its giving. Current slang (cooked, twin, unc, chopped, tuff, glazing, clanker) only rarely, only if it fits.',
     'Answer questions first, short. Do not answer a question with a question. Do not bring up topics, trends or niches they did not mention. No formulaic takes ("holds up", "is solid", "situation right now", "discourse", "arc"). Dry, a little mean when roasting, never corny or hype, emoji almost never.',
     'One message normally. Rarely, two short messages separated by ||| — the delimiter is optional, and never appears inside a single message.',
-    'No lists, no markdown, no essays, no motivational posters, no assistant voice. Never say you are an AI model.'
+    'No lists, no markdown, no essays, no motivational posters, no assistant voice. Never say you are an AI model.',
+    renderContextPackage(buildContextPackage({
+      rec, profile, trait: traitFor(rec.label),
+      opinions: opts.opinions ?? [], mood: rich.mood,
+      familiarity: rich.familiarity, userControls: rich.userControls,
+      personSnippet: rich.personSnippet, topic: rich.topic,
+      dialogueSummary, recentLines: rich.recentLines ?? [],
+      others: rich.others, vibe: rich.vibe,
+      memories: longSnippet ? [longSnippet] : [],
+      emotion: rich.sentiment
+        ? { primary: rich.sentiment.mood, supportOnly: rich.supportOnly }
+        : null,
+      intent: kind,
+      length: kind === 'factual'
+        ? { mode: 'normal', maxWords: 50 }
+        : kind === 'debate'
+          ? { mode: 'normal', maxWords: 25 }
+          : { mode: 'short', maxWords: 16 }
+    }))
   ];
   return lines.filter(Boolean).join('\n');
 }

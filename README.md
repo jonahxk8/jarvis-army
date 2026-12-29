@@ -1,10 +1,10 @@
 # jarvis-army
 
-**v3.2.0** — one "mother" Discord bot that commands a pool of other
+**v3.5.0** — one "mother" Discord bot that commands a pool of other
 bots: the army. Every army bot runs the JARVIS persona
 (`persona/jarvis.md`) — normal group-chat voice, not a butler — with
-its own label, voice pitch, and a real personality (one of 10
-archetypes, jittered per bot), so they read as different people
+its own label, voice pitch, and a real personality (one of 12
+archetypes incl. OVO/cuffem, deep identity axes, dialect, jittered per bot), so they read as different people
 rather than clones with different tails. They reply to users, join
 conversations already happening, banter with each other, join voice,
 listen, talk back, react, and follow you between channels. You
@@ -980,6 +980,38 @@ sampled generated intervention/event/profile lines. All pure
 logic with seeded rng/clocks — fast and deterministic, and no
 live Discord test (see smoke-test limitations under Setup).
 
+
+## v3.5.0 — unified intelligence
+
+Audit + roadmap: `docs/AUDIT-v3.5.md`. Architecture:
+`docs/ARCHITECTURE.md` (Unified Intelligence → Global Context +
+Individual Identities → Memory → Relationship → Conversational
+Reasoning → Social Decision → Generation → Quality Evaluation →
+Discord, orchestrated in `src/intelligence.js`).
+
+- **Conversational intelligence**: reference resolution
+  (it/that/the other one across turns — PC → 5080 → "worth it?"),
+  contextual intent taxonomy (sarcasm/brag/story/flirt/advice/
+  hypothetical/rhetorical/venting/distress…), length by situation
+  (two words or a paragraph), continuity (unanswered questions,
+  topic return, running jokes, natural end), silence decisions.
+- **Personality depth**: temperament/worldview/humor/habits/
+  opinions/conflict/vocab/rhythm per bot, stance consistency,
+  participation (incl. choosing silence), anti-generic-AI checks,
+  differentiation metric in tests. 12 archetypes preserved.
+- **Memory**: short/long/episodic with due callbacks ("how'd that
+  competition go?"), relevance retrieval (local TF-IDF — embeddings
+  evaluated and rejected, documented in code), forget-me all layers.
+- **Emotion/relationships**: probabilistic emotion read, playful
+  vs genuine distress, per bot×user multi-dimensional relationships
+  (no transfer between bots).
+- **AI brain**: structured context package
+  (`src/context-package.js`), candidate ranking with
+  hallucinated-memory penalty; local fallback preserved, AI off
+  by default with zero calls.
+- **Eval**: `test/intelligence-eval.test.js` — 20 categories,
+  golden multi-turn, intent/length/silence/differentiation/
+  episodic metrics.
 
 ## v3.4.0 — dashboard overhaul + Discord-native + conversation state
 

@@ -42,6 +42,14 @@
 // summary, so callers can use whichever style fits.
 
 import { detectStance } from './converse.js';
+import {
+  noteEntities, resolveReferences, salientEntities
+} from './reference.js';
+
+// Reference resolution lives in reference.js; re-exported here so
+// the thread caller needs one import for the whole layer.
+export { resolveReferences, noteEntities, salientEntities };
+export { extractEntities, entitySummary } from './reference.js';
 
 export const THREAD_STATE_VERSION = 1;
 // A thread with no turn for this long is stale: note* resets it,
@@ -206,7 +214,26 @@ export function createThread({
     usedOpeners: [],
     replyHistory: [],      // [{ fp, tokens, menu, at, preview }]
     menuUsed: false,       // generic menu already sent this thread
-    menuCount: 0, lastMenuAt: null
+    menuCount: 0, lastMenuAt: null,
+    // --- Conversational-intelligence layer (P1) ---
+    entities: [],          // reference.js entities, salience-ranked
+    focusEntity: null,     // text of the most salient entity
+    entitySeq: 0,          // mention sequence for recency ties
+    lastReferences: [],    // [{ pronoun, antecedent, kind, confidence }]
+    previousTopics: [],    // every topic seen, for topic returns
+    depthByTopic: {},      // topic -> turns spent on it
+    unansweredQuestions: [], // [{ text, by, at, turnsWaiting }]
+    runningJokes: [],      // [{ phrase, count, lastAt }]
+    jokeCandidates: {},    // phrase -> times seen across turns
+    followUps: [],         // bot follow-ups asked [{ key, text, count, lastAt }]
+    structureHistory: [],  // reply structure shapes, oldest -> newest
+    developmentHistory: [], // development moves used, for variety
+    ended: false, endReason: null, endedAt: null,
+    userProfile: {         // recognition / familiarity hooks
+      displayName: null, knownFacts: [], returning: false,
+      firstSeenAt: now, lastSeenAt: now, userTurns: 0
+    },
+    familiarity: 0         // 0..1, recomputed per user turn
   };
 }
 
@@ -286,6 +313,10 @@ const cleanTopic = (topic) => {
 export function pushTopic(thread, topic, { subtopic = null } = {}) {
   const t = cleanTopic(topic);
   if (!t) return currentTopic(thread);
+  if (!Array.isArray(thread.previousTopics)) thread.previousTopics = [];
+  if (!thread.previousTopics.includes(t)) {
+    thread.previousTopics = [...thread.previousTopics, t].slice(-12);
+  }
   thread.topicStack = thread.topicStack.filter((x) => x !== t);
   thread.topicStack.push(t);
   thread.topicStack = thread.topicStack.slice(-MAX_TOPIC_STACK);
@@ -644,9 +675,11 @@ export function openerGuard(thread, candidate, {
   return { ok: false, opener, repeated: true, suggestion, revised };
 }
 
-// One gate for the send path: replyGuard + openerGuard merged.
+// One gate for the send path: replyGuard + openerGuard +
+// structure-variety + repetitive-follow-up guards merged.
 // A repeated opener alone is fixable in place (guard.revised);
-// menu-repeat / near-duplicate need regeneration.
+// menu-repeat / near-duplicate / structure-repeat /
+// repetitive-follow-up need regeneration.
 export function guardReply(thread, candidate, opts = {}) {
   const reply = replyGuard(thread, candidate, opts);
   const opener = openerGuard(thread, candidate, opts);
@@ -659,7 +692,29 @@ export function guardReply(thread, candidate, opts = {}) {
         + `thread; use "${opener.suggestion ?? 'a fresh opener'}"`
     };
   }
-  return { ...reply, opener, revised: String(candidate ?? '') };
+  const structure = structureGuard(thread, candidate);
+  if (!structure.ok) {
+    return {
+      ...reply, ok: false, reason: 'structure-repeat', opener,
+      structure, revised: null,
+      suggestion: `reply structure "${structure.shape}" already `
+        + 'used repeatedly in this thread; vary the shape '
+        + '(statement vs question vs reaction-first)'
+    };
+  }
+  const followUp = followUpGuard(thread, candidate);
+  if (!followUp.ok) {
+    return {
+      ...reply, ok: false, reason: 'repetitive-follow-up', opener,
+      structure, followUp, revised: null,
+      suggestion: `follow-up "${followUp.text}" already asked in `
+        + 'this thread; develop the topic instead of re-asking'
+    };
+  }
+  return {
+    ...reply, opener, structure, followUp,
+    revised: String(candidate ?? '')
+  };
 }
 
 // ----------------------------------------------------------------
@@ -889,6 +944,14 @@ export function noteUserTurn(thread, text, {
   thread.turnCount++;
   thread.userTurns++;
   thread.lastAt = now;
+  ensureContinuityFields(thread);
+
+  // References resolve against the thread as it was BEFORE this
+  // turn's entities are noted ("it's worth it" -> pc with a 5080).
+  const referenceRead = resolveReferences(raw, thread);
+  thread.lastReferences = referenceRead.references.map(
+    ({ pronoun, antecedent, kind, confidence }) =>
+      ({ pronoun, antecedent, kind, confidence }));
 
   const resolved = resolveShortReply(thread, raw, {
     now, optionsTtlMinutes
@@ -926,6 +989,11 @@ export function noteUserTurn(thread, text, {
           if (thread.topicStack.includes(candidate.topic)) {
             returnedTo = returnToTopic(thread, candidate.topic).topic;
           } else {
+            // Re-mentioning a topic from earlier in the thread is
+            // a return, not a brand-new pivot — callbacks apply.
+            if (thread.previousTopics.includes(candidate.topic)) {
+              returnedTo = candidate.topic;
+            }
             pushTopic(thread, candidate.topic);
           }
           pivot = true;
@@ -943,10 +1011,68 @@ export function noteUserTurn(thread, text, {
     thread.userStanceTopic = currentTopic(thread);
   }
 
+  // --- Continuity bookkeeping ---
+  noteEntities(thread, raw, {
+    speaker: thread.userId, now, turn: thread.turnCount
+  });
+  // A concrete thing the user brought up becomes the topic when
+  // nothing else claimed it ("i wanna buy a new pc" -> topic pc),
+  // so depth/returns/development have something to hold onto.
+  if (!currentTopic(thread) && !resolved) {
+    const focus = salientEntities(thread)
+      .find((e) => ['thing', 'decision', 'model'].includes(e.kind));
+    if (focus) pushTopic(thread, focus.parent ?? focus.text);
+  }
+  noteJokeCandidate(thread, raw, { now });
+  const topicNow = currentTopic(thread);
+  if (topicNow) {
+    thread.depthByTopic[topicNow] =
+      (thread.depthByTopic[topicNow] ?? 0) + 1;
+  }
+  // Bot's open question: answered by a pick/affirm/deny or a
+  // substantive on-topic reply; otherwise it stays unanswered
+  // and ages — the bot should not pretend it was answered.
+  const userQuestion = /\?\s*$/.test(raw.trim())
+    && raw.trim().split(/\s+/).length > 2;
+  thread.unansweredQuestions = thread.unansweredQuestions
+    .filter((q) => {
+      if (q.by !== 'bot') return true;
+      const answered = Boolean(resolved)
+        || (!userQuestion && !pivot
+          && raw.trim().split(/\s+/).length >= 2);
+      if (!answered) q.turnsWaiting = (q.turnsWaiting ?? 0) + 1;
+      return !answered;
+    });
+  if (userQuestion) {
+    noteUnansweredQuestion(thread, { text: raw.trim(), by: 'user', now });
+  }
+  const end = detectConversationEnd(raw, thread);
+  if (end.ended && end.confidence >= 0.75) {
+    thread.ended = true;
+    thread.endReason = end.reason;
+    thread.endedAt = now;
+  } else if (raw.trim().split(/\s+/).length > 2 && !resolved) {
+    thread.ended = false; // substantive turn reopens the thread
+    thread.endReason = null;
+  }
+  thread.userProfile.userTurns++;
+  thread.userProfile.lastSeenAt = now;
+  thread.familiarity = familiarityLevel(thread).score;
+
   return {
     thread, resolved, pivot, returnedTo,
     topic: currentTopic(thread), subtopic: thread.subtopic,
-    broad: detectBroadQuestion(raw)
+    broad: detectBroadQuestion(raw),
+    references: referenceRead.references,
+    resolvedText: referenceRead.resolvedText,
+    unresolvedReferences: referenceRead.unresolved,
+    entities: salientEntities(thread),
+    focusEntity: thread.focusEntity,
+    unanswered: [...thread.unansweredQuestions],
+    runningJoke: topRunningJoke(thread),
+    topicDepth: topicDepth(thread),
+    ended: thread.ended, end,
+    familiarity: familiarityLevel(thread)
   };
 }
 
@@ -966,6 +1092,7 @@ export function noteBotTurn(thread, text, {
   thread.botTurns++;
   thread.lastAt = now;
   thread.botLastText = raw.slice(0, 500);
+  ensureContinuityFields(thread);
 
   if (topicHint) pushTopic(thread, topicHint);
   else if (RELIGION_TOPIC_RE.test(normalizeText(raw))
@@ -1006,9 +1133,42 @@ export function noteBotTurn(thread, text, {
     preview: raw.slice(0, 120)
   }].slice(-MAX_REPLY_HISTORY);
 
+  // --- Continuity bookkeeping ---
+  noteEntities(thread, raw, {
+    speaker: thread.botId, bot: true, now, turn: thread.turnCount
+  });
+  noteJokeCandidate(thread, raw, { now, bot: true });
+  const topicNow = currentTopic(thread);
+  if (topicNow) {
+    thread.depthByTopic[topicNow] =
+      (thread.depthByTopic[topicNow] ?? 0) + 1;
+  }
+  const structure = structureFingerprint(raw);
+  thread.structureHistory = [...thread.structureHistory, structure.shape]
+    .slice(-8);
+  // A substantive bot answer clears the user's unanswered
+  // question; a bot question becomes one awaiting the user.
+  if (claim || raw.trim().split(/\s+/).length > 4) {
+    thread.unansweredQuestions = thread.unansweredQuestions
+      .filter((q) => q.by !== 'user');
+  }
+  let followUp = null;
+  const botQuestion = raw.split(/(?<=[?.!])\s+/)
+    .map((s) => s.trim()).filter((s) => s.endsWith('?')).pop();
+  if (botQuestion) {
+    followUp = recordFollowUp(thread, botQuestion, { now });
+    noteUnansweredQuestion(thread,
+      { text: botQuestion, by: 'bot', now });
+  }
+
   return {
     thread, options, isMenu: menu, claim,
-    topic: currentTopic(thread), subtopic: thread.subtopic
+    topic: currentTopic(thread), subtopic: thread.subtopic,
+    structure, followUp,
+    entities: salientEntities(thread),
+    focusEntity: thread.focusEntity,
+    unanswered: [...thread.unansweredQuestions],
+    topicDepth: topicDepth(thread)
   };
 }
 
@@ -1023,7 +1183,12 @@ const THREAD_FIELDS = [
   'botLastClaim', 'botLastText', 'userStance', 'userStanceTopic',
   'agreement', 'lastResolved', 'turnCount', 'userTurns', 'botTurns',
   'createdAt', 'lastAt', 'usedOpeners', 'replyHistory',
-  'menuUsed', 'menuCount', 'lastMenuAt'
+  'menuUsed', 'menuCount', 'lastMenuAt',
+  'entities', 'focusEntity', 'entitySeq', 'lastReferences',
+  'previousTopics', 'depthByTopic', 'unansweredQuestions',
+  'runningJokes', 'jokeCandidates', 'followUps',
+  'structureHistory', 'developmentHistory',
+  'ended', 'endReason', 'endedAt', 'userProfile', 'familiarity'
 ];
 
 // Plain JSON-safe copy, whitelisted fields only.
@@ -1049,9 +1214,31 @@ export function deserializeThread(data, { now = Date.now() } = {}) {
     if (data[field] !== undefined) thread[field] = data[field];
   }
   for (const field of ['topicStack', 'openQuestions',
-    'pendingOptions', 'usedOpeners', 'replyHistory']) {
+    'pendingOptions', 'usedOpeners', 'replyHistory', 'entities',
+    'lastReferences', 'previousTopics', 'unansweredQuestions',
+    'runningJokes', 'followUps', 'structureHistory',
+    'developmentHistory']) {
     if (!Array.isArray(thread[field])) thread[field] = [];
   }
+  for (const field of ['depthByTopic', 'jokeCandidates']) {
+    if (!thread[field] || typeof thread[field] !== 'object'
+      || Array.isArray(thread[field])) thread[field] = {};
+  }
+  thread.entities = thread.entities
+    .filter((e) => e && typeof e.text === 'string').slice(-24);
+  thread.previousTopics = thread.previousTopics
+    .map(cleanTopic).filter(Boolean).slice(-12);
+  if (!thread.userProfile || typeof thread.userProfile !== 'object') {
+    thread.userProfile = createThread({ now }).userProfile;
+  }
+  if (!Array.isArray(thread.userProfile.knownFacts)) {
+    thread.userProfile.knownFacts = [];
+  }
+  thread.ended = Boolean(thread.ended);
+  thread.familiarity = Number.isFinite(thread.familiarity)
+    ? Math.min(1, Math.max(0, thread.familiarity)) : 0;
+  thread.entitySeq = Number.isFinite(thread.entitySeq)
+    ? Math.max(0, Math.trunc(thread.entitySeq)) : 0;
   thread.topicStack = thread.topicStack
     .map(cleanTopic).filter(Boolean).slice(-MAX_TOPIC_STACK);
   thread.topic = currentTopic(thread);
@@ -1108,6 +1295,489 @@ export function threadSummary(thread) {
     parts.push(`user stance on ${thread.userStanceTopic ?? 'topic'}: ${thread.userStance}`);
   }
   if (thread.menuUsed) parts.push('generic menu already used');
+  if (thread.entities?.length) {
+    parts.push(`entities: ${salientEntities(thread).slice(0, 5)
+      .map((e) => e.text).join(', ')}`);
+  }
+  if (thread.lastReferences?.length) {
+    parts.push(`references: ${thread.lastReferences
+      .map((r) => `${r.pronoun}=${r.antecedent}`).join(', ')}`);
+  }
+  const unanswered = thread.unansweredQuestions?.[0];
+  if (unanswered) {
+    parts.push(`unanswered (${unanswered.by}): "${unanswered.text}"`);
+  }
+  const joke = thread.runningJokes?.[0];
+  if (joke) parts.push(`running joke: "${joke.phrase}"`);
+  if (thread.ended) parts.push(`conversation ended (${thread.endReason})`);
+  if (thread.familiarity >= 0.4) {
+    parts.push(`familiarity: ${familiarityLevel(thread).level}`);
+  }
   parts.push(`turns: ${thread.turnCount}`);
   return parts.join('; ');
+}
+
+// ----------------------------------------------------------------
+// Continuity layer: unanswered questions, topic return, running
+// jokes, natural ends, repetitive follow-ups, structure variety,
+// development moves, familiarity. All pure, all JSON-safe state.
+// ----------------------------------------------------------------
+
+// Old serialized threads (pre-P1) revive without these fields;
+// note* calls this so every path can assume they exist.
+export function ensureContinuityFields(thread) {
+  if (!thread || typeof thread !== 'object') return thread;
+  const defaults = createThread({
+    userId: thread.userId, channelId: thread.channelId,
+    now: thread.createdAt ?? Date.now()
+  });
+  for (const field of ['entities', 'lastReferences', 'previousTopics',
+    'unansweredQuestions', 'runningJokes', 'followUps',
+    'structureHistory', 'developmentHistory']) {
+    if (!Array.isArray(thread[field])) thread[field] = defaults[field];
+  }
+  for (const field of ['depthByTopic', 'jokeCandidates']) {
+    if (!thread[field] || typeof thread[field] !== 'object') {
+      thread[field] = defaults[field];
+    }
+  }
+  if (!thread.userProfile || typeof thread.userProfile !== 'object') {
+    thread.userProfile = defaults.userProfile;
+  }
+  thread.focusEntity = thread.focusEntity ?? null;
+  thread.entitySeq = thread.entitySeq ?? 0;
+  thread.ended = Boolean(thread.ended);
+  thread.endReason = thread.endReason ?? null;
+  thread.familiarity = thread.familiarity ?? 0;
+  return thread;
+}
+
+export function topicDepth(thread, topic = null) {
+  ensureContinuityFields(thread);
+  const t = topic ?? currentTopic(thread);
+  return t ? (thread.depthByTopic[t] ?? 0) : 0;
+}
+
+// Resolve references against this thread and remember the read.
+export function resolveThreadReferences(thread, text) {
+  ensureContinuityFields(thread);
+  const read = resolveReferences(text, thread);
+  thread.lastReferences = read.references.map(
+    ({ pronoun, antecedent, kind, confidence }) =>
+      ({ pronoun, antecedent, kind, confidence }));
+  return read;
+}
+
+// --- Unanswered questions -------------------------------------------
+// A question nobody answered stays on the books (with who asked
+// and how many turns it has waited) instead of evaporating when
+// the topic moves. noteUserTurn/noteBotTurn maintain this
+// automatically; these are the manual hooks.
+export function noteUnansweredQuestion(thread, {
+  text, by = 'user', now = Date.now()
+} = {}) {
+  ensureContinuityFields(thread);
+  const clean = String(text ?? '').trim();
+  if (!clean) return null;
+  const key = normalizeText(clean);
+  const existing = thread.unansweredQuestions
+    .find((q) => normalizeText(q.text) === key && q.by === by);
+  if (existing) return existing;
+  const entry = { text: clean.slice(0, 240), by, at: now, turnsWaiting: 0 };
+  thread.unansweredQuestions = [...thread.unansweredQuestions, entry]
+    .slice(-MAX_OPEN_QUESTIONS);
+  return entry;
+}
+
+export function answerUnanswered(thread, { by = null, match = null } = {}) {
+  ensureContinuityFields(thread);
+  const before = thread.unansweredQuestions.length;
+  thread.unansweredQuestions = thread.unansweredQuestions
+    .filter((q) => {
+      if (by && q.by !== by) return true;
+      if (match && !normalizeText(q.text)
+        .includes(normalizeText(match))) return true;
+      return false;
+    });
+  return before - thread.unansweredQuestions.length;
+}
+
+export const unansweredQuestionsOf = (thread) =>
+  [...(ensureContinuityFields(thread)?.unansweredQuestions ?? [])];
+export const oldestUnanswered = (thread) =>
+  unansweredQuestionsOf(thread)[0] ?? null;
+
+// --- Topic return -----------------------------------------------------
+export function detectTopicReturn(thread, text) {
+  ensureContinuityFields(thread);
+  const norm = normalizeText(text);
+  const back = norm.match(
+    /^(?:anyway |ok |aight )?(?:back to|return to|go back to) (.+)$/);
+  const known = [...new Set([...(thread.previousTopics ?? []),
+    ...(thread.topicStack ?? [])])];
+  if (back) {
+    const target = cleanTopic(back[1]
+      .replace(/\b(tho|though|please)\b/g, '').trim());
+    return {
+      returned: Boolean(target && known.includes(target)),
+      topic: target, via: 'explicit'
+    };
+  }
+  const current = currentTopic(thread);
+  const mentioned = known.find((t) => t !== current
+    && new RegExp(`\\b${t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`)
+      .test(norm));
+  return mentioned
+    ? { returned: true, topic: mentioned, via: 're-mention' }
+    : { returned: false, topic: null, via: null };
+}
+
+// --- Running jokes ------------------------------------------------------
+// A distinctive phrase that recurs across turns becomes a running
+// joke/callback the bot can reuse deliberately — once in a while,
+// not every message. Generic filler never qualifies.
+const JOKE_STOP = new Set(['the', 'a', 'an', 'is', 'are', 'was', 'it',
+  'that', 'this', 'you', 'u', 'i', 'me', 'my', 'your', 'ur', 'so',
+  'just', 'really', 'like', 'bro', 'lol', 'fr', 'yeah', 'nah', 'ok']);
+export function noteJokeCandidate(thread, text, {
+  now = Date.now(), bot = false
+} = {}) {
+  ensureContinuityFields(thread);
+  const toks = tokensOf(text);
+  const phrases = new Set();
+  for (let n = 2; n <= 3; n++) {
+    for (let i = 0; i + n <= toks.length; i++) {
+      const gram = toks.slice(i, i + n);
+      const content = gram.filter((t) => !JOKE_STOP.has(t) && t.length >= 3);
+      if (content.length < n - 0) continue; // every word must carry weight
+      if (gram.some((t) => ['hello', 'hey', 'thanks', 'bye'].includes(t))) continue;
+      phrases.add(gram.join(' '));
+    }
+  }
+  let promoted = null;
+  for (const phrase of phrases) {
+    // Only count a phrase once per turn, and only promote on a
+    // LATER turn's recurrence — repetition inside one message is
+    // emphasis, not a running joke.
+    const seenAtTurn = thread.jokeCandidates[phrase];
+    if (seenAtTurn && seenAtTurn.turn !== thread.turnCount) {
+      seenAtTurn.count++;
+      seenAtTurn.turn = thread.turnCount;
+      if (seenAtTurn.count >= 2) {
+        const existing = thread.runningJokes
+          .find((j) => j.phrase === phrase);
+        if (existing) {
+          existing.count = seenAtTurn.count;
+          existing.lastAt = now;
+          promoted = existing;
+        } else {
+          promoted = { phrase, count: seenAtTurn.count, lastAt: now };
+          thread.runningJokes = [promoted, ...thread.runningJokes]
+            .slice(0, 5);
+        }
+      }
+    } else if (!seenAtTurn) {
+      thread.jokeCandidates[phrase] = { count: 1, turn: thread.turnCount };
+    }
+  }
+  // Bound candidate memory: drop one-off phrases oldest-first.
+  const keys = Object.keys(thread.jokeCandidates);
+  if (keys.length > 60) {
+    for (const key of keys.slice(0, keys.length - 60)) {
+      if (thread.jokeCandidates[key].count < 2) {
+        delete thread.jokeCandidates[key];
+      }
+    }
+  }
+  return promoted;
+}
+
+export const runningJokesOf = (thread) =>
+  [...(ensureContinuityFields(thread)?.runningJokes ?? [])];
+export const topRunningJoke = (thread) => runningJokesOf(thread)[0] ?? null;
+
+// --- Natural conversation end -----------------------------------------
+export function detectConversationEnd(text, thread = null) {
+  const norm = normalizeText(text);
+  if (!norm) return { ended: false, confidence: 0, reason: null };
+  if (/^(gn|goodnight|good night|bye|byee+|cya|see ya|im out|gtg|gotta go|talk later|later|peace)( guys| gang| chat| bro| yall| everyone)?$/.test(norm)) {
+    return { ended: true, confidence: 0.95, reason: 'farewell' };
+  }
+  if (/\b(thanks thats all|thats all i needed|that answers it|all good now|im good now|we good|no more questions)\b/.test(norm)) {
+    return { ended: true, confidence: 0.9, reason: 'satisfied-close' };
+  }
+  if (/^(ok cool|cool|bet|aight bet|alright bet|sounds good|perfect thanks|thanks bro|appreciate it)$/.test(norm)
+    && thread?.botLastClaim && !thread?.openQuestions?.length) {
+    return { ended: true, confidence: 0.7, reason: 'soft-close' };
+  }
+  if (/^(ok|okay|k|mhm|yeah|fr|lol|lmao)$/.test(norm)
+    && thread?.botLastClaim && !thread?.openQuestions?.length) {
+    return { ended: true, confidence: 0.45, reason: 'possible-fade' };
+  }
+  return { ended: false, confidence: 0, reason: null };
+}
+export const isConversationEnded = (thread) => Boolean(thread?.ended);
+
+// --- Repetitive follow-up guard -----------------------------------------
+const GENERIC_FOLLOWUPS = new Map([
+  ['what about you', 'what-about-you'], ['how about you', 'what-about-you'],
+  ['and you', 'what-about-you'], ['wyd', 'wyd'],
+  ['what are you doing', 'wyd'], ['what you doing', 'wyd'],
+  ['how are you', 'how-are-you'], ['hru', 'how-are-you'],
+  ['anything else', 'anything-else'],
+  ['what else', 'anything-else']
+]);
+export const followUpKey = (text) => {
+  const norm = normalizeText(text).replace(/\?$/, '').trim();
+  return GENERIC_FOLLOWUPS.get(norm) ?? norm;
+};
+
+export function recordFollowUp(thread, text, { now = Date.now() } = {}) {
+  ensureContinuityFields(thread);
+  const clean = String(text ?? '').trim();
+  if (!clean) return null;
+  const key = followUpKey(clean);
+  let entry = thread.followUps.find((f) => f.key === key);
+  if (!entry) {
+    entry = { key, text: clean.slice(0, 160), count: 0, lastAt: now };
+    thread.followUps = [...thread.followUps, entry].slice(-12);
+  }
+  entry.count++;
+  entry.lastAt = now;
+  return entry;
+}
+
+// Would sending this candidate re-ask a follow-up already asked
+// in this thread? Generic follow-ups ("what about you?") count
+// across their rewordings.
+export function followUpGuard(thread, candidate) {
+  ensureContinuityFields(thread);
+  const questions = String(candidate ?? '').split(/(?<=[?.!])\s+/)
+    .map((s) => s.trim()).filter((s) => s.endsWith('?'));
+  for (const question of questions) {
+    const key = followUpKey(question);
+    const prior = thread.followUps.find((f) => f.key === key);
+    if (prior) {
+      return {
+        ok: false, reason: 'repetitive-follow-up',
+        text: question, key, count: prior.count
+      };
+    }
+  }
+  return { ok: true, reason: null, text: null, key: null, count: 0 };
+}
+
+// --- Structure fingerprint / variety ------------------------------------
+// Two replies can share no words and still feel identical:
+// "nah X. what about you?" every time. The shape is opener +
+// sentence-act sequence + length bucket; guardReply rejects a
+// shape used twice running or 3+ times in the last five.
+export function structureFingerprint(text) {
+  const raw = String(text ?? '').trim();
+  const opener = openerOf(raw);
+  const sentences = raw.split(/(?<=[.!?])\s+/).filter(Boolean);
+  const acts = sentences.map((s) => {
+    if (s.trim().endsWith('?')) return 'question';
+    if (s.trim().endsWith('!')) return 'exclaim';
+    if (/^(lol|lmao|haha|damn|wow|oh|wait|nah|yeah|fr|bet|real|facts)[.!]?$/i
+      .test(s.trim())) return 'reaction';
+    if (s.includes(':') && s.includes(',')) return 'list';
+    return 'claim';
+  });
+  const words = raw.split(/\s+/).filter(Boolean).length;
+  const lengthBucket = words <= 6 ? 'tiny' : words <= 18 ? 'short'
+    : words <= 45 ? 'normal' : 'long';
+  const shape = [...(opener ? ['opener'] : []),
+    ...(acts.length ? acts : ['empty'])].join('+');
+  return {
+    shape, opener, sentences: sentences.length, acts,
+    endsWithQuestion: raw.endsWith('?'), lengthBucket, words
+  };
+}
+
+export function structureGuard(thread, candidate) {
+  ensureContinuityFields(thread);
+  const { shape } = structureFingerprint(candidate);
+  const history = thread.structureHistory;
+  const lastTwo = history.slice(-2);
+  const recentCount = history.slice(-5)
+    .filter((s) => s === shape).length;
+  const repeated = (lastTwo.length === 2
+    && lastTwo.every((s) => s === shape)) || recentCount >= 3;
+  return {
+    ok: !repeated,
+    reason: repeated ? 'structure-repeat' : null,
+    shape, recentCount, history: [...history]
+  };
+}
+
+// Pairwise near-duplicate rate over a reply set: 0 = all fresh,
+// 1 = every reply a rewording of another. The measurable
+// repetition metric for simulated-conversation evals.
+export function repetitionRate(texts) {
+  const list = (texts ?? []).filter((t) => String(t ?? '').trim());
+  if (list.length < 2) return 0;
+  let pairs = 0;
+  let dupes = 0;
+  for (let i = 0; i < list.length; i++) {
+    for (let j = i + 1; j < list.length; j++) {
+      pairs++;
+      if (isNearDuplicate(list[i], list[j])) dupes++;
+    }
+  }
+  return Math.round((dupes / pairs) * 1000) / 1000;
+}
+
+// --- Familiarity / user recognition -------------------------------------
+export function noteUserRecognition(thread, {
+  displayName = null, knownFacts = null, returning = null,
+  now = Date.now()
+} = {}) {
+  ensureContinuityFields(thread);
+  const profile = thread.userProfile;
+  if (displayName) profile.displayName = String(displayName).slice(0, 64);
+  if (Array.isArray(knownFacts)) {
+    profile.knownFacts = [...new Set([
+      ...profile.knownFacts,
+      ...knownFacts.map((f) => String(f).slice(0, 120))
+    ])].slice(-12);
+  }
+  if (returning != null) profile.returning = Boolean(returning);
+  profile.lastSeenAt = now;
+  thread.familiarity = familiarityLevel(thread).score;
+  return familiarityLevel(thread);
+}
+
+export function familiarityLevel(thread) {
+  ensureContinuityFields(thread);
+  const profile = thread.userProfile;
+  const turns = profile.userTurns ?? thread.userTurns ?? 0;
+  const score = Math.round(Math.min(1,
+    Math.min(0.55, turns / 60)
+    + Math.min(0.25, (profile.knownFacts?.length ?? 0) * 0.07)
+    + (profile.returning ? 0.15 : 0)
+    + (profile.displayName ? 0.05 : 0)) * 100) / 100;
+  const level = score >= 0.75 ? 'close' : score >= 0.5 ? 'regular'
+    : score >= 0.25 ? 'known' : 'new';
+  return {
+    level, score,
+    displayName: profile.displayName ?? null,
+    knownFacts: [...(profile.knownFacts ?? [])],
+    guidance: {
+      useName: Boolean(profile.displayName) && score >= 0.3,
+      callbackOk: score >= 0.4,
+      teaseOk: score >= 0.65,
+      askPersonalOk: score >= 0.5,
+      explainBasics: score < 0.3
+    }
+  };
+}
+
+// --- Conversation development moves -------------------------------------
+// Developing a conversation is not reacting + "what about you?".
+// Ranked moves the reply can make, penalized for recent reuse so
+// the bot does not fall into one predictable structure:
+//   build       add a new angle/fact on the topic or entity
+//   ask         a specific follow-up about what they said
+//   callback    reuse a running joke / earlier topic / entity
+//   challenge   push back on the user's stance (debate)
+//   story-hook  invite/continue a story beat
+//   close       warm close, no new question (conversation ended)
+export const DEVELOPMENT_MOVES = Object.freeze([
+  'build', 'ask', 'callback', 'challenge', 'story-hook', 'close'
+]);
+
+export function developmentMoves(thread, {
+  intent = null, mode = null
+} = {}) {
+  ensureContinuityFields(thread);
+  const intentName = typeof intent === 'string' ? intent
+    : intent?.intent ?? null;
+  const convMode = mode ?? (typeof intent === 'object'
+    ? intent?.mode : null);
+  const topic = currentTopic(thread);
+  const focus = salientEntities(thread)[0] ?? null;
+  const joke = topRunningJoke(thread);
+  const depth = topicDepth(thread);
+  const moves = [];
+  const add = (move, score, reason, promptHint) =>
+    moves.push({ move, score, reason, promptHint, topic,
+      entity: focus?.text ?? null });
+
+  if (thread.ended) {
+    add('close', 1, 'conversation-ended',
+      'close warmly, do not open a new question');
+    return moves;
+  }
+  if (joke) { // in-thread running joke: familiarity not required
+    add('callback', 0.85, 'running-joke',
+      `callback to "${joke.phrase}" if it fits naturally, once`);
+  } else if (thread.previousTopics.length > 1) {
+    const earlier = thread.previousTopics
+      .find((t) => t !== topic);
+    if (earlier) {
+      add('callback', 0.6, 'earlier-topic',
+        `tie back to ${earlier} if it connects`);
+    }
+  }
+  if (focus && focus.mentions >= 2) {
+    add('callback', 0.7, 'recurring-entity',
+      `reference ${focus.text} from earlier in the thread`);
+  }
+  if (topic || focus) {
+    add('build', depth >= 2 ? 0.9 : 0.75, 'develop-topic',
+      `add a new angle on ${focus?.text ?? topic}, do not just react`);
+  }
+  if (intentName === 'story' || convMode === 'storytelling') {
+    add('story-hook', 0.95, 'story-in-progress',
+      'react to the beat and pull the next part of the story');
+    add('ask', 0.8, 'story-followup',
+      'ask what happened next, specifically');
+  } else if (intentName === 'venting' || convMode === 'support') {
+    add('ask', 0.85, 'venting-space',
+      'acknowledge first, then one gentle specific question');
+    add('build', 0.55, 'support-build',
+      'validate and add perspective, no roast');
+  } else if (depth < 3) {
+    add('ask', 0.8, 'shallow-topic',
+      `ask a specific question about ${focus?.text ?? topic ?? 'what they said'}, not a generic follow-up`);
+  }
+  if (intentName === 'advice') {
+    add('build', 0.95, 'advice-develop',
+      `answer the decision on ${focus?.text ?? topic ?? 'it'} with a reason and a condition, not just yes/no`);
+  }
+  if (intentName === 'argument' || convMode === 'debate'
+    || (thread.userStance && thread.userStanceTopic && depth >= 2
+      && intentName !== 'advice')) {
+    add('challenge', 0.88, 'stance-to-push-on',
+      `push back on their ${thread.userStance ?? ''} stance on ${thread.userStanceTopic ?? topic ?? 'this'} with a reason`);
+  }
+  if (intentName === 'hypothetical' || convMode === 'spontaneous') {
+    add('build', 0.9, 'play-along',
+      'commit to the hypothetical and escalate it');
+  }
+  if (!moves.length) {
+    add('build', 0.5, 'default-develop',
+      'add something new instead of only reacting');
+  }
+  // Variety: a move used in the last two turns is demoted, so
+  // ask/ask/ask and callback/callback cannot become the pattern.
+  const recent = thread.developmentHistory.slice(-2);
+  for (const move of moves) {
+    if (recent.includes(move.move)) move.score -= 0.35;
+    move.score = Math.round(move.score * 100) / 100;
+  }
+  return moves.sort((a, b) => b.score - a.score);
+}
+
+export function nextDevelopmentMove(thread, opts = {}) {
+  return developmentMoves(thread, opts)[0] ?? null;
+}
+
+export function noteDevelopmentMove(thread, move) {
+  ensureContinuityFields(thread);
+  if (!DEVELOPMENT_MOVES.includes(move)) return null;
+  thread.developmentHistory = [...thread.developmentHistory, move]
+    .slice(-8);
+  return move;
 }

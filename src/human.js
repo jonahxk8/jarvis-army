@@ -7,6 +7,7 @@
 
 import { extractTopic } from './lines.js';
 import { scaleDelay } from './speed.js';
+import { resolveReferences } from './reference.js';
 
 const clamp01 = (n) => Math.min(1, Math.max(0, n));
 
@@ -147,11 +148,23 @@ export function createContextStore({ maxChannels = 100, maxMessages = 30 } = {})
 export function resolveReference(text, context = []) {
   const t = String(text ?? '').toLowerCase();
   if (!/\b(him|her|them|that|it|those|that guy|that girl|that thing)\b/.test(t)) return null;
+  // Composite decisions ("pc with a 5080") outrank topic keywords:
+  // "something with a 5080" is not a topic named "something".
+  const decision = resolveReferences(text, context).references
+    .find((r) => r.kind === 'decision' && r.confidence >= 0.6);
+  if (decision) return { topic: decision.antecedent };
   for (let i = context.length - 1; i >= 0; i--) {
     if (context[i].bot) continue; // resolve to what people said, not bot filler
     const topic = realTopic(extractTopic(context[i].text));
     if (topic) return { topic };
   }
+  // Entity-level fallback: "is it worth it" after pc/5080 turns
+  // resolves to the composite decision, which topic extraction
+  // alone cannot see. Shape stays {topic} for existing callers.
+  const resolved = resolveReferences(text, context);
+  const ref = resolved.references.find((r) => r.confidence >= 0.6);
+  if (ref) return ref.entity?.person
+    ? { person: ref.antecedent } : { topic: ref.antecedent };
   const other = [...context].reverse().find((m) => !m.bot);
   return other ? { person: other.speaker } : null;
 }
@@ -353,4 +366,158 @@ export function delayedAnswerDecision({
   if (humanAnswered) return { answer: false, reason: 'human-answered' };
   if (now - askedAt < waitMs) return { answer: false, reason: 'waiting' };
   return { answer: true, reason: 'nobody-answered' };
+}
+
+// --- Response-length policy ------------------------------------------
+// Length by situation, not by template: a greeting is two words, a
+// real discussion earns a paragraph, and nothing is ever forced
+// into a 1-6 word stub or a wall of text for "yo". This is the
+// policy the reply generator budgets against; deliveryPlan above
+// decides how the result is sent.
+//
+// lengthForContext({ intent, mode, topicDepth, seriousness,
+//   inputLength, personality })
+//   intent: classifyIntent intent string (or its result object)
+//   mode: conversation mode (casual/debate/teasing/storytelling/
+//     humor/meaningful/spontaneous/support/factual)
+//   topicDepth: turns already spent on this topic (0 = fresh)
+//   seriousness: 0..1
+//   inputLength: user input in WORDS (a string is counted; a
+//     number > 140 is read as characters)
+//   personality: 'quiet'|'chill'|'chaotic'|'yapper'|'serious'|
+//     { verbosity: 0..1, archetype, vibe, familiarity }
+// Returns { mode: 'short'|'normal'|'paragraph', maxWords,
+//   minWords, targetWords, sentences, reason }.
+// maxWords is a cap, never a quota; minWords only guards against
+// stub replies on substantive intents. Greeting/farewell can
+// never be paragraph, whatever the other inputs say.
+const SHORT_INTENTS = new Set(['greeting', 'farewell', 'compliment',
+  'tease', 'flirt', 'joke', 'sarcasm', 'rhetorical', 'confusion']);
+const DISCUSSION_INTENTS = new Set(['advice', 'argument', 'factual',
+  'hypothetical', 'question', 'story', 'venting', 'accusation']);
+
+export function lengthForContext({
+  intent = null, mode = null, topicDepth = 0, seriousness = 0,
+  inputLength = 0, personality = null
+} = {}) {
+  const intentName = typeof intent === 'string' ? intent
+    : intent?.intent ?? null;
+  const convMode = mode ?? (typeof intent === 'object'
+    ? intent?.mode : null) ?? null;
+  const serious = Math.min(1, Math.max(0,
+    seriousness ?? (typeof intent === 'object'
+      ? intent?.seriousness ?? 0 : 0)));
+  const depth = Math.max(0, Number(topicDepth) || 0);
+  const inputWords = typeof inputLength === 'string'
+    ? inputLength.trim().split(/\s+/).filter(Boolean).length
+    : (Number(inputLength) || 0) > 140
+      ? Math.round((Number(inputLength) || 0) / 5)
+      : Math.max(0, Number(inputLength) || 0);
+
+  // Personality verbosity multiplier: quiet bots stay tighter,
+  // yappers/chaotic stretch, never past the mode's own ceiling
+  // logic below (greeting stays greeting).
+  let verbosity = 1;
+  if (typeof personality === 'string') {
+    verbosity = { quiet: 0.7, chill: 0.9, chaotic: 1.15,
+      yapper: 1.35, serious: 1.1 }[personality] ?? 1;
+  } else if (personality && typeof personality === 'object') {
+    if (typeof personality.verbosity === 'number') {
+      verbosity = 0.65 + Math.min(1, Math.max(0,
+        personality.verbosity)) * 0.8;
+    } else if (personality.vibe === 'chaotic') verbosity = 1.15;
+    else if (personality.vibe === 'chill') verbosity = 0.9;
+    if (typeof personality.familiarity === 'number'
+      && personality.familiarity >= 0.7) verbosity *= 1.05;
+  }
+
+  const finish = (lengthMode, maxWords, sentences, reason) => {
+    const cap = Math.max(10, Math.round(maxWords * verbosity));
+    return {
+      mode: lengthMode,
+      maxWords: cap,
+      // Never a forced stub: substantive modes keep a floor, but
+      // short stays genuinely short (two words is allowed).
+      minWords: lengthMode === 'paragraph' ? 35
+        : lengthMode === 'normal' ? 12 : 2,
+      targetWords: Math.round(cap * (lengthMode === 'short'
+        ? 0.55 : 0.7)),
+      sentences,
+      reason
+    };
+  };
+
+  // Hard caps first: social beats never become paragraphs.
+  if (intentName === 'greeting' || intentName === 'farewell') {
+    return finish('short', 14, 1, 'greeting-never-paragraph');
+  }
+  if (intentName === 'distress') {
+    // Present and human, not a wall: a few real sentences.
+    return finish('normal', 60, 3, 'distress-present-not-wall');
+  }
+  if (SHORT_INTENTS.has(intentName)
+    || convMode === 'teasing' || convMode === 'humor') {
+    // A deep teasing thread can stretch to a normal-length roast,
+    // but banter that turns into an essay kills the joke.
+    if (depth >= 5 && inputWords >= 25) {
+      return finish('normal', 40, 2, 'banter-stretched-by-depth');
+    }
+    return finish('short', intentName === 'joke' ? 24 : 18, 1,
+      'casual-short');
+  }
+  if (intentName === 'continue' && serious < 0.5 && depth < 3) {
+    return finish('short', 20, 1, 'ack-short');
+  }
+  if (intentName === 'venting' || convMode === 'support') {
+    return finish('normal', depth >= 3 ? 70 : 50, 3,
+      'venting-acknowledge-then-build');
+  }
+
+  // Discussion-shaped intents scale with depth, seriousness and
+  // how much the user actually said. Matching a long story with
+  // "damn" is as wrong as paragraphing a greeting.
+  const discussion = DISCUSSION_INTENTS.has(intentName)
+    || ['debate', 'meaningful', 'storytelling', 'factual']
+      .includes(convMode);
+  const weight = serious * 2 + Math.min(depth, 6) * 0.45
+    + Math.min(inputWords, 80) / 40;
+  if (discussion && (weight >= 3.2 || serious >= 0.8
+    || (depth >= 4 && serious >= 0.45)
+    || inputWords >= 60)) {
+    return finish('paragraph',
+      convMode === 'factual' || intentName === 'factual' ? 110 : 95,
+      5, 'discussion-earns-paragraph');
+  }
+  if (discussion || intentName === 'brag' || intentName === 'story'
+    || inputWords >= 20) {
+    return finish('normal',
+      intentName === 'factual' ? 55 : 45, 3, 'normal-discussion');
+  }
+  if (depth >= 3 || serious >= 0.55) {
+    return finish('normal', 40, 2, 'deepening-thread');
+  }
+  return finish('short', 22, 2, 'casual-default');
+}
+
+// Trim a candidate reply to a length policy without butchering
+// it: drop whole trailing sentences first, then hard-cap words
+// at a clause boundary. Returns the (possibly unchanged) text.
+export function clampToLength(text, policy) {
+  const raw = String(text ?? '').trim();
+  if (!raw || !policy?.maxWords) return raw;
+  const words = raw.split(/\s+/).filter(Boolean);
+  if (words.length <= policy.maxWords) return raw;
+  const sentences = raw.split(/(?<=[.!?])\s+/).filter(Boolean);
+  let kept = '';
+  for (const sentence of sentences) {
+    const next = kept ? `${kept} ${sentence}` : sentence;
+    if (next.split(/\s+/).length > policy.maxWords) break;
+    kept = next;
+    if (kept.split(/\s+/).length >= policy.maxWords * 0.7) break;
+  }
+  if (kept && kept.split(/\s+/).length >= 4) return kept;
+  const capped = words.slice(0, policy.maxWords).join(' ');
+  const clause = capped.lastIndexOf(',');
+  return (clause > capped.length * 0.6
+    ? capped.slice(0, clause) : capped).replace(/[,;:]$/, '');
 }
