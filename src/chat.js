@@ -2717,9 +2717,10 @@ async function tryDiscordAction(entry, msg, actingChannel, plan) {
     isBlacklisted: (id) => !gateAllows(msg.guildId, id),
     audit: (a) => logEvent('discord-action',
       { bot: entry.rec.label, detail: `${a.action} ok=${a.ok}` }),
-    send: ({ content, mentions, roleMentions }) => actingChannel.send({
+    // People only: role mentions are never allowed through.
+    send: ({ content, mentions }) => actingChannel.send({
       content,
-      allowedMentions: { users: mentions ?? [], roles: roleMentions ?? [] }
+      allowedMentions: { users: mentions ?? [], roles: [] }
     }),
     react: async ({ emoji, messageId }) => {
       const target = messageId
@@ -2741,7 +2742,7 @@ async function tryDiscordAction(entry, msg, actingChannel, plan) {
     editOwn: async ({ text: t }) => {
       const own = await ownLast();
       if (!own) throw new Error('nothing of mine to edit');
-      await own.edit(t);
+      await own.edit({ content: t, allowedMentions: { parse: [] } });
     },
     deleteOwn: async () => {
       const own = await ownLast();
@@ -3679,8 +3680,10 @@ export async function line(client, rec, msg, text,
       const sentRef = lastSent;
       setTimeout(async () => {
         if (!isDM && !gateAllows(msg.guildId, msg.channelId)) return;
-        const done = await sentRef.edit(
-          stripSendDelimiter(edit.editedText)).catch(() => null);
+        const done = await sentRef.edit({
+          content: stripSendDelimiter(edit.editedText),
+          allowedMentions: { parse: [] }
+        }).catch(() => null);
         if (done && !isDM) budget.record(msg.channelId);
       }, edit.delayMs).unref?.();
     }

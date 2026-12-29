@@ -77,7 +77,8 @@ const mother = new Client({
     GatewayIntentBits.GuildMembers,
     GatewayIntentBits.GuildMessageReactions
   ],
-  partials: [Partials.Message, Partials.Reaction, Partials.User]
+  partials: [Partials.Message, Partials.Reaction, Partials.User],
+  allowedMentions: { parse: [], roles: [], repliedUser: false }
 });
 
 // Spoken chat replies (!speak) need to know where each bot actually

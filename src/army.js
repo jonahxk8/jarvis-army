@@ -213,7 +213,10 @@ export async function spawn(rec, retries = 3) {
   try {
     for (let attempt = 1; attempt <= retries; attempt++) {
       const client = new Client({
-        intents: intentBits(tier), partials: [Partials.Channel]
+        intents: intentBits(tier), partials: [Partials.Channel],
+        // People-only pings: nothing parses by default; explicit
+        // allowedMentions.users on a send is the only way to ping.
+        allowedMentions: { parse: [], roles: [], repliedUser: false }
       });
       client.jarvis = rec;
       client.on(Events.MessageCreate, (m) => chatMessage(client, rec, m));

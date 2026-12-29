@@ -9,15 +9,17 @@
 // injected env functions so chat.js owns all the discord.js wiring.
 //
 // Safety invariants:
-//   - @everyone / @here are NEVER pinged. They parse as a refused
-//     action, and execute re-checks resolved roles + sanitizes any
-//     message text it sends.
+//   - @everyone / @here / roles are NEVER pinged — people only
+//     (Jiah, 2026-12-29). They parse as a refused action, execute
+//     re-checks, and relayed text has role-mention syntax stripped.
 //   - Pings are rate-limited per target and per requester.
 //   - Blacklisted channels gate every action.
 //   - Every execution attempt is audited via env.audit.
 
 export const EVERYONE_REFUSAL =
   'nah. im not pinging everyone for you, do that yourself';
+
+export const ROLE_REFUSAL = 'nah i only ping people';
 
 const FILLER_TAIL =
   /\s+(rn|right now|now|pls|plz|please|asap|real quick|quick|fast|for me|bro|bruh|lol|lmao|😭|💀)+$/i;
@@ -401,7 +403,11 @@ export function parseDiscordAction(text, ctx = {}) {
     // Explicit role: "ping the mod role", "ping role mods"
     const roleMatch = target.match(/^(?:the\s+)?(.+?)\s+role$/)
       || target.match(/^role\s+(.+)$/);
-    if (roleMatch) return act('pingRole', { name: roleMatch[1].trim(), message });
+    if (roleMatch) {
+      return act('refused', {
+        reason: 'rolePing', target: roleMatch[1].trim(), reply: ROLE_REFUSAL
+      });
+    }
     const bare = target.replace(/^the\s+/, '');
     // A real mention in the message beats name guessing.
     const mentioned = (ctx.mentions ?? []).find(
@@ -414,8 +420,8 @@ export function parseDiscordAction(text, ctx = {}) {
     const roleMentioned = (ctx.roleMentions ?? []).find(
       (r) => norm(r.name) === norm(bare));
     if (roleMentioned) {
-      return act('pingRole', {
-        name: roleMentioned.name, targetId: roleMentioned.id, message
+      return act('refused', {
+        reason: 'rolePing', target: roleMentioned.name, reply: ROLE_REFUSAL
       });
     }
     return pingTarget(act, bare, ctx, message);
@@ -434,13 +440,17 @@ function pingTarget(act, name, ctx, message) {
       return act('pingUser', { name: bare, targetId: member.member.id, message });
     }
     if (role.status === 'found' && member.status !== 'found') {
-      return act('pingRole', { name: bare, targetId: role.role.id, message });
+      return act('refused', {
+        reason: 'rolePing', target: bare, reply: ROLE_REFUSAL
+      });
     }
     if (member.status === 'found' && role.status === 'found') {
       return act('pingUser', { name: bare, targetId: member.member.id, message });
     }
   }
-  if (GROUP_WORDS.has(bare)) return act('pingRole', { name: bare, message });
+  if (GROUP_WORDS.has(bare)) {
+    return act('refused', { reason: 'rolePing', target: bare, reply: ROLE_REFUSAL });
+  }
   return act('pingUser', { name: bare, message });
 }
 
@@ -460,7 +470,7 @@ const CONCEPTS = [
   [/\bperms?\b|\bpermissions?\b/, 'perms come from your roles, and channels can override them per role. admin bypasses basically everything, and role order decides who can mod who'],
   [/\broles?\b/, 'roles are labels with perms and a color attached. your highest role decides your name color, and mods stack them to control who can do what'],
   [/(@everyone|@here|everyone ping|here ping)\b/, '@everyone pings the whole server, @here only pings people online. both need the perm, and both make everyone hate you'],
-  [/\b(ping|mention)s?\b/, 'a ping is an @mention, it notifies that person even if the channel is muted for them. @name pings one person, roles ping everyone with that role if its mentionable'],
+  [/\b(ping|mention)s?\b/, 'a ping is an @mention, it notifies that person even if the channel is muted for them. @name pings one person. i only ping people tho, not roles'],
   [/\bvanity\b/, 'a vanity is the custom invite link like discord.gg/uhh. servers get it from partner/verified status or enough boosts'],
   [/\bguild tag\b|\bserver tag\b/, 'the guild tag is that little badge next to your name showing which server you rep. you pick it in settings if the server has it set up'],
   [/\bchannels?\b/, 'channels split the server into topics. text channels for messages, voice channels for vc, and perms decide who sees what']
@@ -497,7 +507,8 @@ export function discordConceptReply(text) {
 // ------------------------------------------------------------------
 
 const sanitizeMentions = (s) => String(s ?? '')
-  .replace(/@(everyone|here)\b/gi, '@\u200b$1');
+  .replace(/@(everyone|here)\b/gi, '@\u200b$1')
+  .replace(/<@&[\w-]+>/g, '@role');
 
 const displayName = (x) => (typeof x === 'string' ? x : x?.name ?? x?.username ?? 'someone');
 
@@ -527,12 +538,13 @@ export async function executeDiscordAction(action, env = {}) {
 
   try {
     switch (action.action) {
+      case 'pingRole':
+        // Legacy/direct actions included: roles are never pinged.
+        return done(false, ROLE_REFUSAL, 'rolePing');
       case 'pingMe':
-      case 'pingUser':
-      case 'pingRole': {
+      case 'pingUser': {
         let targetId = action.targetId ?? null;
         let label = action.name ?? null;
-        const isRole = action.action === 'pingRole';
         if (action.action === 'pingMe') {
           targetId = env.authorId ?? null;
           label = env.authorName ?? 'you';
@@ -541,9 +553,7 @@ export async function executeDiscordAction(action, env = {}) {
           if (!action.name) {
             return done(false, 'ping who exactly', 'no_target');
           }
-          const resolved = isRole
-            ? resolveRole(action.name, env.roles ?? [])
-            : resolveMember(action.name, env.members ?? []);
+          const resolved = resolveMember(action.name, env.members ?? []);
           if (resolved.status === 'ambiguous') {
             const names = resolved.candidates.map(displayName).join(' or ');
             return done(false, `which one, ${names}?`, 'ambiguous');
@@ -553,16 +563,6 @@ export async function executeDiscordAction(action, env = {}) {
           }
           targetId = resolved.match.id;
           label = displayName(resolved.match);
-          if (isRole && resolved.match.mentionable === false) {
-            return done(false, `the ${label} role isnt mentionable`, 'not_mentionable');
-          }
-        }
-        // Hard stop: the @everyone role is the guild id.
-        if (isRole && env.guildId && String(targetId) === String(env.guildId)) {
-          return done(false, EVERYONE_REFUSAL, 'everyonePing');
-        }
-        if (isRole && /^(everyone|here)$/i.test(label ?? '')) {
-          return done(false, EVERYONE_REFUSAL, 'everyonePing');
         }
         if (!env.send) return unsupported();
         if (env.pingLimiter) {
@@ -578,14 +578,14 @@ export async function executeDiscordAction(action, env = {}) {
               'cooldown');
           }
         }
-        const mention = isRole ? `<@&${targetId}>` : `<@${targetId}>`;
+        const mention = `<@${targetId}>`;
         const content = action.message
           ? `${mention} ${sanitizeMentions(action.message)}`
           : mention;
         await env.send({
           content,
-          mentions: isRole ? [] : [targetId],
-          roleMentions: isRole ? [targetId] : []
+          mentions: [targetId],
+          roleMentions: []
         });
         return done(true, action.action === 'pingMe' ? 'there. happy?' : 'done');
       }

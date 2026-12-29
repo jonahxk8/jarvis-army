@@ -48,8 +48,8 @@ test('ping variants: @ name, tag him, role, message', () => {
   });
   assert.equal(him.action, 'pingUser');
   assert.equal(him.targetId, '1');
-  assert.equal(parseDiscordAction('ping the mods', CTX).action, 'pingRole');
-  assert.equal(parseDiscordAction('ping the mod role', CTX).name, 'mod');
+  assert.equal(parseDiscordAction('ping the mods', CTX).action, 'refused');
+  assert.equal(parseDiscordAction('ping the mod role', CTX).reason, 'rolePing');
   const msg = parseDiscordAction('ping arab and tell him get on', CTX);
   assert.equal(msg.name, 'arab');
   assert.equal(msg.message, 'get on');
@@ -58,7 +58,8 @@ test('ping variants: @ name, tag him, role, message', () => {
 test('ping disambiguates person vs role from roster', () => {
   const ctx = { ...CTX, members: MEMBERS, roles: ROLES };
   assert.equal(parseDiscordAction('ping arab', ctx).targetId, '1');
-  assert.equal(parseDiscordAction('ping booster', ctx).action, 'pingRole');
+  assert.equal(parseDiscordAction('ping booster', ctx).action, 'refused');
+  assert.equal(parseDiscordAction('ping booster', ctx).reply, 'nah i only ping people');
 });
 
 test('non-commands about ping stay conversation', () => {
@@ -219,20 +220,52 @@ test('execute refused everyone sends nothing', async () => {
   assert.ok(!calls.some(([k]) => k === 'send'));
 });
 
-test('execute pingRole: mentionable ok, unmentionable + everyone blocked', async () => {
+test('roles are never pinged: parse + execute refuse, people only', async () => {
   const { env, calls } = fakeEnv();
-  const ok = await executeDiscordAction(
-    { action: 'pingRole', name: 'mods' }, env);
-  assert.equal(ok.ok, true);
-  assert.deepEqual(calls.find(([k]) => k === 'send')[1].roleMentions, ['r1']);
-  const no = await executeDiscordAction(
-    { action: 'pingRole', name: 'booster' }, env);
-  assert.equal(no.ok, false);
-  assert.equal(no.reason, 'not_mentionable');
-  const ev = await executeDiscordAction(
-    { action: 'pingRole', name: 'everyone', targetId: 'guild1' }, env);
-  assert.equal(ev.ok, false);
-  assert.equal(ev.reason, 'everyonePing');
+  for (const s of ['ping the mods', 'ping the mod role', 'ping role mods',
+    'ping staff', 'ping booster']) {
+    const a = parseDiscordAction(s, { ...CTX, members: MEMBERS, roles: ROLES });
+    assert.equal(a.action, 'refused', s);
+    assert.equal(a.reason, 'rolePing', s);
+    assert.equal(a.reply, 'nah i only ping people', s);
+  }
+  // Role mention in the message itself.
+  const rm = parseDiscordAction('ping mods', {
+    ...CTX, roleMentions: [{ id: 'r1', name: 'mods' }]
+  });
+  assert.equal(rm.action, 'refused');
+  // Legacy/direct pingRole action: refused, nothing sent.
+  const direct = await executeDiscordAction(
+    { action: 'pingRole', name: 'mods', targetId: 'r1' }, env);
+  assert.equal(direct.ok, false);
+  assert.equal(direct.reason, 'rolePing');
+  assert.equal(direct.reply, 'nah i only ping people');
+  assert.ok(!calls.some(([k]) => k === 'send'));
+  // Person sharing a name with a role still pings the person.
+  const person = parseDiscordAction('ping arab', {
+    ...CTX, members: MEMBERS,
+    roles: [...ROLES, { id: 'r9', name: 'arab', mentionable: true }]
+  });
+  assert.equal(person.action, 'pingUser');
+  assert.equal(person.targetId, '1');
+  // Relayed message text can't smuggle a role mention through.
+  const relay = await executeDiscordAction(
+    { action: 'pingUser', name: 'arab', message: 'yo <@&r1> get on' }, env);
+  assert.equal(relay.ok, true);
+  const send = calls.find(([k]) => k === 'send')[1];
+  assert.ok(!send.content.includes('<@&'));
+  assert.deepEqual(send.roleMentions, []);
+  assert.deepEqual(send.mentions, ['1']);
+});
+
+test('send paths: clients default to no parsed mentions, roles []', async () => {
+  const fs = await import('node:fs');
+  const read = (f) => fs.readFileSync(new URL(`../src/${f}`, import.meta.url), 'utf8');
+  for (const f of ['army.js', 'index.js']) {
+    assert.match(read(f), /allowedMentions: \{ parse: \[\], roles: \[\]/, f);
+  }
+  assert.match(read('chat.js'), /allowedMentions: \{ users: mentions \?\? \[\], roles: \[\] \}/);
+  assert.ok(!/roles: roleMentions/.test(read('chat.js')));
 });
 
 test('execute cooldown blocks repeat ping', async () => {
