@@ -3,8 +3,9 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  createDashboard, createMemoryAdapter, sanitizeSettings,
-  startDashboard, tokenMatches, validateSettingsPatch
+  createDashboard, createMemoryAdapter, dashboardPageHtml,
+  sanitizeSettings, startDashboard, tokenMatches, validateAction,
+  validateSettingsPatch
 } from '../src/dashboard.js';
 
 const TOKEN = 'test-dashboard-token-123';
@@ -76,7 +77,7 @@ test('auth required: no token and wrong token both 401', async () => {
   const body = await ok.json();
   assert.equal(body.settings.global.sleepEnabled, true);
   assert.ok(body.csrfToken);
-  assert.equal(body.settings.categories.length, 14);
+  assert.equal(body.settings.categories.length, 10);
 });
 
 test('token fields never appear in any response', async () => {
@@ -239,4 +240,67 @@ test('login rate limit kicks in after repeated failures', async () => {
   } finally {
     await limited.close();
   }
+});
+
+test('v3.4 snapshot: names, users, features sanitized; no secret leak', () => {
+  const clean = sanitizeSettings({
+    servers: [{ id: '111111111111111111', name: '/uhh', iconUrl: 'https://cdn.discordapp.com/icons/x/y.png', memberCount: 300,
+      channels: [{ id: '123456789012345678', name: 'chat', type: 'text', parentName: null }] }],
+    channels: { '123456789012345678': { interact: true, name: 'chat', guildName: '/uhh', blacklisted: false } },
+    users: [{ id: '222222222222222222', name: 'aaliyah', receipts: 3,
+      controls: { favorite: true, ignore: false, nickname: 'liyah' },
+      stats: { roasted: 5, crashoutsCaused: 1, glazing: 2 }, token: SECRET }],
+    features: { ragebait: { enabled: true, rate: 1.5 }, religionHelp: true,
+      receipts: { people: 2, entries: 7 } },
+    stats: { repliesToday: 42, crashoutsToday: 1, vcJoinsToday: 3, errorsToday: 0 },
+    meta: { version: '3.4.0', uptimeSec: 60 }
+  });
+  assert.equal(clean.servers[0].name, '/uhh');
+  assert.equal(clean.servers[0].channels[0].name, 'chat');
+  assert.equal(clean.channels['123456789012345678'].name, 'chat');
+  assert.equal(clean.users[0].controls.nickname, 'liyah');
+  assert.equal(clean.features.ragebait.rate, 1.5);
+  assert.equal(clean.stats.repliesToday, 42);
+  assert.ok(!JSON.stringify(clean).includes(SECRET));
+});
+
+test('v3.4 patches + actions validate', () => {
+  assert.equal(validateSettingsPatch({
+    users: [{ id: '222222222222222222', controls: { target: true } }],
+    features: { ragebait: { enabled: false, rate: 2 } },
+    guilds: { '987654321098765432': { vcAuto: { enabled: true, minHumans: 2, maxBots: 3 },
+      channelAccess: { blacklist: ['123456789012345678'] } } },
+    bots: [{ id: 'b1', personality: { archetype: 'ovo', dialect: 'jamaica' } }]
+  }).ok, true);
+  assert.equal(validateSettingsPatch({
+    bots: [{ id: 'b1', personality: { archetype: 'nope' } }]
+  }).ok, false);
+  assert.equal(validateAction({ action: 'quiet', params: {} }).ok, true);
+  assert.equal(validateAction({ action: 'nukeEverything', params: {} }).ok, false);
+});
+
+test('page html: professional shell, no raw channel id fixture', () => {
+  const html = dashboardPageHtml('testnonce');
+  assert.match(html, /Overview/);
+  assert.match(html, /Users/);
+  assert.ok(!html.includes('1586748872569659564'));
+  assert.ok(!/cdn\.(?!discordapp)/.test(html), 'no external CDN code');
+});
+
+test('logs + action routes require auth and CSRF', async () => {
+  assert.equal((await fetch(`${base}/api/logs`)).status, 401);
+  const logs = await fetch(`${base}/api/logs`, { headers: bearer });
+  assert.equal(logs.status, 200);
+  const get = await (await fetch(`${base}/api/settings`, { headers: bearer })).json();
+  const noCsrf = await fetch(`${base}/api/action`, {
+    method: 'POST', headers: { ...bearer, 'content-type': 'application/json' },
+    body: JSON.stringify({ action: 'quiet', params: {} })
+  });
+  assert.equal(noCsrf.status, 403);
+  const bad = await fetch(`${base}/api/action`, {
+    method: 'POST',
+    headers: { ...bearer, 'content-type': 'application/json', 'x-csrf-token': get.csrfToken },
+    body: JSON.stringify({ action: 'bogus', params: {} })
+  });
+  assert.equal(bad.status, 400);
 });

@@ -42,10 +42,107 @@ export function angerLevel(value) {
   return 'calm';
 }
 
+// --- per-user controls + stats (dashboard Users page) -------------
+// state.userControls[userId] = { favorite, target, ignore,
+//   ragebaitSensitivity (0.1-3), welcomeBack, repeatMe, nickname }
+// state.userStats[userId] = { roasted, crashoutsCaused, glazing }
+// Pure helpers shared by dashboard-adapter (read/write), chat.js
+// (ignore/welcomeBack/repeatMe/nickname gates), brain.js
+// (favorite/target tone bias, roasted/crashout/glazing counts),
+// and recordBait below (sensitivity multiplier).
+
+export const USER_CONTROL_DEFAULTS = Object.freeze({
+  favorite: false, target: false, ignore: false,
+  ragebaitSensitivity: 1, welcomeBack: true, repeatMe: true,
+  nickname: null
+});
+export const USER_STAT_KEYS = Object.freeze(
+  ['roasted', 'crashoutsCaused', 'glazing']);
+const MAX_USER_ROWS = 1000;
+
+const cleanNickname = (raw) => {
+  if (typeof raw !== 'string') return null;
+  const clean = raw.replace(/[@#\n\r`<>]/g, '').trim().slice(0, 32);
+  return clean || null;
+};
+
+export function normalizeUserControls(raw) {
+  const out = { ...USER_CONTROL_DEFAULTS };
+  if (!raw || typeof raw !== 'object') return out;
+  for (const key of ['favorite', 'target', 'ignore',
+    'welcomeBack', 'repeatMe']) {
+    if (raw[key] !== undefined) out[key] = Boolean(raw[key]);
+  }
+  const sensitivity = Number(raw.ragebaitSensitivity);
+  if (Number.isFinite(sensitivity)) {
+    out.ragebaitSensitivity = Math.min(3, Math.max(0.1, sensitivity));
+  }
+  if (raw.nickname !== undefined) out.nickname = cleanNickname(raw.nickname);
+  return out;
+}
+
+export const userControlsFor = (state, userId) =>
+  normalizeUserControls(
+    userId != null ? state?.userControls?.[String(userId)] : null);
+
+function boundUserRows(map) {
+  const keys = Object.keys(map);
+  if (keys.length > MAX_USER_ROWS) {
+    for (const k of keys.slice(0, keys.length - MAX_USER_ROWS)) {
+      delete map[k];
+    }
+  }
+}
+
+// Merge a controls patch for one user; returns the normalized row.
+export function setUserControls(state, userId, patch = {}) {
+  if (!state || typeof state !== 'object' || userId == null) return null;
+  if (!state.userControls || typeof state.userControls !== 'object') {
+    state.userControls = {};
+  }
+  const id = String(userId);
+  const merged = normalizeUserControls({
+    ...userControlsFor(state, id), ...(patch ?? {})
+  });
+  state.userControls[id] = merged;
+  boundUserRows(state.userControls);
+  return merged;
+}
+
+export function normalizeUserStats(raw) {
+  const out = { roasted: 0, crashoutsCaused: 0, glazing: 0 };
+  if (!raw || typeof raw !== 'object') return out;
+  for (const key of USER_STAT_KEYS) {
+    const n = Math.floor(Number(raw[key]));
+    if (Number.isFinite(n) && n > 0) out[key] = Math.min(n, 1e9);
+  }
+  return out;
+}
+
+export const userStatsFor = (state, userId) =>
+  normalizeUserStats(
+    userId != null ? state?.userStats?.[String(userId)] : null);
+
+export function bumpUserStat(state, userId, key, amount = 1) {
+  if (!state || typeof state !== 'object' || userId == null
+    || !USER_STAT_KEYS.includes(key)) return null;
+  if (!state.userStats || typeof state.userStats !== 'object') {
+    state.userStats = {};
+  }
+  const id = String(userId);
+  const row = normalizeUserStats(state.userStats[id]);
+  row[key] = Math.min(1e9, row[key] + Math.max(0, Math.floor(amount) || 0));
+  state.userStats[id] = row;
+  boundUserRows(state.userStats);
+  return row;
+}
+
 // Record one bait/insult event. Returns {value, level, crashed}.
+// Gain scales by the target user's ragebaitSensitivity control
+// (opts.sensitivity overrides, mainly for tests).
 export function recordBait(state, {
   botId, userId, archetype = null, amount = 18, now = Date.now(),
-  config = null
+  config = null, sensitivity = null
 } = {}) {
   const cfg = normalizeRagebait(config ?? state?.ragebaitConfig);
   const rb = ensureRagebait(state);
@@ -56,7 +153,12 @@ export function recordBait(state, {
     meter.value - Math.floor((now - meter.lastAt) / 20_000));
   const grudge = rb.grudges[key] ?? 0;
   const ease = CRASH_EASE[archetype] ?? 1;
-  const gain = amount * cfg.rate * ease * (1 + Math.min(0.5, grudge * 0.05));
+  const sens = Number.isFinite(Number(sensitivity))
+    && sensitivity !== null
+    ? Math.min(3, Math.max(0.1, Number(sensitivity)))
+    : userControlsFor(state, userId).ragebaitSensitivity;
+  const gain = amount * cfg.rate * ease * sens
+    * (1 + Math.min(0.5, grudge * 0.05));
   meter.value = cfg.enabled ? Math.min(130, decayed + gain) : decayed;
   meter.lastAt = now;
   const crashed = meter.value >= 100;

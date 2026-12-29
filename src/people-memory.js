@@ -1,0 +1,572 @@
+// Remember-people — pure logic on plain state, no I/O, no AI.
+//
+// The bot should know its regulars: sam loves ranked, hates
+// homework, has a "not the ranked arc" bit, roasts the bot every
+// day (hater), or defends it (fan/favorite). One profile per user:
+//
+//   state.peopleProfiles[userId] = {
+//     name, nickname, firstSeen, lastSeen, interactions,
+//     likes: [string], dislikes: [string], bits: [string],
+//     relationship: 'fan'|'hater'|'favorite'|'neutral',
+//     toneNotes: string,
+//     callbacks: [{ kind, topic, at, refs }],
+//     sentiment: { score, positive, negative }  // toward the bot
+//   }
+//
+// Privacy, same door as social.js/memory-long.js: sensitive content
+// (credentials, address/school, health, money, age, crisis) is
+// refused at extraction, slurs/hostile abbreviations are never
+// stored as likes/bits/callbacks, support/venting turns record
+// nothing but the visit, and forgetPerson wipes the profile —
+// wire it into the existing "jarvis forget me" path.
+//
+// Parent flow per directed message:
+//   const hello = greetingFor(getProfile(state, userId), { now });
+//   const { profile, learned, returning, gapMs } =
+//     recordInteraction(state, { userId, name, text, botLabel, now });
+// (greeting first, or pass recordInteraction's gapMs/returning to
+// greetingFor — recording updates lastSeen.)
+
+import { extractPreferences, isSensitive } from './social.js';
+import {
+  containsSlur, isNonTopicWord, sanitizeBotOutput,
+  tokenizeWords
+} from './safety.js';
+import { expandAbbreviations, matchBotName } from './directed.js';
+
+export const PEOPLE_PROFILE_LIMITS = Object.freeze({
+  profiles: 500,        // global cap, least-recently-seen evicted
+  likes: 8,
+  dislikes: 8,
+  bits: 8,
+  callbacks: 12,
+  nameChars: 64,
+  nicknameChars: 32,
+  topicChars: 40,
+  bitChars: 60,
+  toneNotesChars: 140
+});
+
+export const RELATIONSHIPS = Object.freeze(
+  ['fan', 'hater', 'favorite', 'neutral']);
+
+const DAY = 86_400_000;
+const isObj = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
+const clampText = (v, max) => (typeof v === 'string'
+  ? v.replace(/\s+/g, ' ').trim().slice(0, max) || null : null);
+
+// A stored string must be safe to say back: no slurs, no sensitive
+// shapes, no insult/profanity topic words, no hostile abbreviations.
+function safeStored(value, max = PEOPLE_PROFILE_LIMITS.topicChars) {
+  const text = clampText(String(value ?? '').toLowerCase(), max);
+  if (!text || text.length < 2 || !/[a-z]/.test(text)) return null;
+  if (isSensitive(text) || containsSlur(text)) return null;
+  if (/\b(kys|kms|stfu|dttm|sybau)\b/.test(text)) return null;
+  if (text.split(' ').some((w) => isNonTopicWord(w))) return null;
+  return text;
+}
+
+function stringList(raw, maxItems, maxChars) {
+  const out = [];
+  for (const entry of Array.isArray(raw) ? raw : []) {
+    // Accept social.js's { value, count } shape as well as strings.
+    const rawValue = isObj(entry) ? entry.value : entry;
+    const value = typeof rawValue === 'string'
+      ? safeStored(rawValue, maxChars) : null;
+    if (value && !out.includes(value)) out.push(value);
+    if (out.length >= maxItems) break;
+  }
+  return out;
+}
+
+function callbackList(raw) {
+  const out = [];
+  for (const entry of Array.isArray(raw) ? raw : []) {
+    if (!isObj(entry)) continue;
+    const topic = safeStored(entry.topic, PEOPLE_PROFILE_LIMITS.bitChars);
+    if (!topic) continue;
+    const kind = ['like', 'dislike', 'bit'].includes(entry.kind)
+      ? entry.kind : 'bit';
+    if (out.some((c) => c.kind === kind && c.topic === topic)) continue;
+    out.push({
+      kind, topic,
+      at: Number.isFinite(Number(entry.at)) ? Number(entry.at) : 0,
+      refs: Math.min(99, Math.max(1, Math.round(Number(entry.refs) || 1)))
+    });
+    if (out.length >= PEOPLE_PROFILE_LIMITS.callbacks) break;
+  }
+  return out;
+}
+
+function repairProfile(raw, now = 0) {
+  const p = isObj(raw) ? raw : {};
+  const num = (v, fallback) => (Number.isFinite(Number(v)) ? Number(v) : fallback);
+  const sentiment = isObj(p.sentiment) ? p.sentiment : {};
+  const profile = {
+    name: clampText(p.name, PEOPLE_PROFILE_LIMITS.nameChars),
+    nickname: safeStored(p.nickname, PEOPLE_PROFILE_LIMITS.nicknameChars),
+    firstSeen: num(p.firstSeen, now),
+    lastSeen: num(p.lastSeen, now),
+    interactions: Math.max(0, Math.round(num(p.interactions, 0))),
+    likes: stringList(p.likes, PEOPLE_PROFILE_LIMITS.likes,
+      PEOPLE_PROFILE_LIMITS.topicChars),
+    dislikes: stringList(p.dislikes, PEOPLE_PROFILE_LIMITS.dislikes,
+      PEOPLE_PROFILE_LIMITS.topicChars),
+    bits: stringList(p.bits, PEOPLE_PROFILE_LIMITS.bits,
+      PEOPLE_PROFILE_LIMITS.bitChars),
+    relationship: RELATIONSHIPS.includes(p.relationship)
+      ? p.relationship : 'neutral',
+    toneNotes: clampText(p.toneNotes, PEOPLE_PROFILE_LIMITS.toneNotesChars) ?? '',
+    callbacks: callbackList(p.callbacks),
+    sentiment: {
+      score: Math.max(-99, Math.min(99, num(sentiment.score, 0))),
+      positive: Math.max(0, Math.round(num(sentiment.positive, 0))),
+      negative: Math.max(0, Math.round(num(sentiment.negative, 0)))
+    }
+  };
+  profile.relationship = relationshipFor(profile);
+  return profile;
+}
+
+// Create/repair state.peopleProfiles in place (migration-safe: old
+// saves just gain the key). Returns the profiles map.
+const ensuredProfiles = new WeakMap();
+export function ensurePeopleProfiles(state) {
+  const s = isObj(state) ? state : {};
+  if (!isObj(s.peopleProfiles)) s.peopleProfiles = {};
+  // Deep repair once per state object (house style, cf.
+  // memory-long) so per-message recording stays cheap at cap.
+  if (isObj(state) && ensuredProfiles.get(state) === s.peopleProfiles) {
+    return s.peopleProfiles;
+  }
+  for (const [userId, raw] of Object.entries(s.peopleProfiles)) {
+    if (!isObj(raw)) { delete s.peopleProfiles[userId]; continue; }
+    s.peopleProfiles[userId] = repairProfile(raw);
+  }
+  if (isObj(state)) ensuredProfiles.set(state, s.peopleProfiles);
+  return s.peopleProfiles;
+}
+
+export function getProfile(state, userId) {
+  if (!isObj(state) || userId == null) return null;
+  return ensurePeopleProfiles(state)[String(userId)] ?? null;
+}
+
+// fan / hater / favorite / neutral, from sentiment toward the bot
+// plus how much history there is. Pure — safe on a raw profile.
+export function relationshipFor(profile) {
+  if (!isObj(profile)) return 'neutral';
+  const sentiment = isObj(profile.sentiment) ? profile.sentiment : {};
+  const score = Number(sentiment.score) || 0;
+  const positive = Number(sentiment.positive) || 0;
+  const negative = Number(sentiment.negative) || 0;
+  const interactions = Number(profile.interactions) || 0;
+  if (score <= -3 && negative > positive) return 'hater';
+  if (score >= 6 && positive >= 4 && interactions >= 15) return 'favorite';
+  if (score >= 2 && positive > negative) return 'fan';
+  // A stored relationship with no counters (legacy/imported) stands.
+  if (!positive && !negative && RELATIONSHIPS.includes(profile.relationship)) {
+    return profile.relationship;
+  }
+  return 'neutral';
+}
+
+const displayNameOf = (profile) =>
+  profile?.nickname ?? profile?.name ?? null;
+
+// --- extraction ---------------------------------------------------------
+
+const POSITIVE_BOT = [
+  /\b(love|adore) (u|you)\b/, /\bily\b/, /\b(ur|youre|you are) (so |actually |really )?(funny|goated|valid|cool|smart|cute|the best|my favorite|my favourite)\b/,
+  /\b(best|favorite|favourite) bot\b/, /\b(fw|fuck with) (u|you)\b/,
+  /\b(goated|valid) bot\b/, /\bthank(s| you)\b/, /\bty\b/,
+  /\b(u|you) (always )?(make me laugh|cheer me up)\b/,
+  /\bdefend(ing)? (u|you)\b/, /\bmiss(ed)? (u|you)\b/
+];
+const NEGATIVE_BOT = [
+  /\b(hate|despise) (u|you)\b/, /\b(shut up|shutup|stfu|sybau|dttm)\b/,
+  /\bdon'?t talk to me\b/, /\bkys\b/, /\bkill yourself\b/,
+  /\b(ur|youre|you are) (so |actually |really )?(dumb|stupid|trash|annoying|useless|ugly|chopped|cooked|washed|lame|weak)\b/,
+  /\b(fuck you|fuck u|fuck off)\b/, /\bnobody likes (u|you)\b/,
+  /\b(worst|dumbest|annoying) bot\b/, /\b(u|you) suck\b/,
+  /\bgo away\b/, /\bleave me alone\b/
+];
+
+// Sentiment TOWARD THE BOT only. "i hate ranked" is a dislike, not
+// hater energy; it needs a bot reference (name, second person,
+// dismissal/hostile phrase) or the caller saying directed: true.
+function botSentiment(text, { botNames, directed }) {
+  const expanded = expandAbbreviations(text).toLowerCase();
+  const bare = tokenizeWords(expanded).map((t) => t.replace(/'/g, '')).join(' ');
+  const named = Boolean(matchBotName(expanded, botNames));
+  const secondPerson = /\b(you|u|ur|your|youre)\b/.test(bare);
+  const dismissal = /\b(don'?t talk to me|shut up|stfu|kys|go away|leave me alone)\b/.test(bare)
+    || /\b(dttm|stfu|kys|sybau)\b/.test(String(text).toLowerCase());
+  const addressed = directed === true || named || secondPerson || dismissal;
+  if (!addressed) return 0;
+  let score = 0;
+  // Name-as-object stance: "i love cash" / "i hate cash" / "cash is trash".
+  for (const name of [].concat(botNames).filter(Boolean)) {
+    const n = String(name).toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    if (new RegExp(`\\b(love|like|adore|miss) ${n}\\b`).test(bare)
+      || new RegExp(`\\b${n} is (so |actually )?(funny|goated|valid|cool|the best)\\b`).test(bare)) score += 2;
+    if (new RegExp(`\\b(hate|despise) ${n}\\b`).test(bare)
+      || new RegExp(`\\b${n} is (so |actually )?(dumb|stupid|trash|annoying|useless)\\b`).test(bare)) score -= 2;
+  }
+  if (POSITIVE_BOT.some((re) => re.test(bare))) score += 2;
+  // kys/sybau expand to placeholders, so check the raw text for them.
+  if (NEGATIVE_BOT.some((re) => re.test(bare))
+    || /\b(kys|sybau)\b/.test(String(text).toLowerCase())) score -= 2;
+  if (/\b(my favorite|my favourite|best bot)\b/.test(bare) && addressed) score += 1;
+  return Math.max(-3, Math.min(3, score));
+}
+
+// Running bits: "not the ranked arc", "the lobby incident arc",
+// a quoted phrase chat laughed at. Stricter than a topic — a bit
+// has to look like a bit, or have reactions/laughs behind it.
+function extractBit(text, reactions) {
+  const raw = String(text ?? '').trim();
+  if (!raw || raw.length > 120 || /^[!/]/.test(raw)) return null;
+  if (isSensitive(raw) || containsSlur(raw)) return null;
+  const laughed = reactions >= 2 || /💀|😭|\b(lol|lmao)\b/i.test(raw);
+  const quoted = raw.match(/["“]([^"”]{3,50})["”]/)?.[1];
+  const notThe = raw.match(/\b(not the [a-z0-9' -]{2,40})/i)?.[1];
+  const arc = raw.match(/\b([a-z0-9' -]{2,30} arc)\b/i)?.[1];
+  let candidate = notThe ?? arc ?? (laughed ? quoted : null);
+  if (!candidate && laughed && raw.split(/\s+/).length <= 5) {
+    candidate = raw.replace(/\b(lol|lmao|fr|tbh|ngl)\b/gi, '').trim();
+  }
+  if (!candidate) return null;
+  const bit = safeStored(candidate.replace(/[^a-z0-9' -]/gi, ' ')
+    .replace(/(?:\s+(?:again|lol|lmao|fr|tbh|ngl|please|bro|chat))+$/i, ''),
+  PEOPLE_PROFILE_LIMITS.bitChars);
+  if (!bit || bit.split(' ').length < 2) return null;
+  // A bit is not just their like/dislike restated.
+  if (/^(i )?(love|like|hate) /.test(bit)) return null;
+  return bit;
+}
+
+function extractNickname(text) {
+  const m = String(text ?? '').match(
+    /\b(?:call me|my nickname is|nickname is|i go by)\s+([a-z0-9][a-z0-9' -]{0,30})/i);
+  if (!m) return null;
+  const nick = safeStored(
+    m[1].split(/\b(?:but|and|because|so|when|if|please)\b/i)[0]
+      .replace(/[^a-z0-9' -]/gi, ' '),
+    PEOPLE_PROFILE_LIMITS.nicknameChars);
+  // One or two words, not a sentence fragment.
+  return nick && nick.split(' ').length <= 2 ? nick : null;
+}
+
+function toneNotesFor(profile, lastText) {
+  const notes = [];
+  const { positive, negative } = profile.sentiment;
+  if (profile.relationship === 'hater') notes.push('roasts the bot a lot, keep it dry');
+  else if (profile.relationship === 'favorite') notes.push('genuinely fw the bot');
+  else if (profile.relationship === 'fan') notes.push('warm to the bot');
+  else if (negative > positive && negative >= 2) notes.push('mostly here to argue');
+  else if (positive > negative && positive >= 2) notes.push('friendly');
+  const words = String(lastText ?? '').trim().split(/\s+/).filter(Boolean).length;
+  if (words > 0 && words <= 3 && profile.interactions >= 5) {
+    notes.push('short messages');
+  } else if (words >= 25) notes.push('long messages');
+  if (/\b(fr|ngl|icl|ong|tbh|deadass|lowkey)\b/i.test(String(lastText ?? ''))) {
+    notes.push('slang heavy');
+  }
+  if (profile.bits.length) notes.push(`bit: ${profile.bits[0]}`);
+  return notes.join('; ').slice(0, PEOPLE_PROFILE_LIMITS.toneNotesChars);
+}
+
+function bumpString(list, value, cap) {
+  if (!value) return false;
+  const existing = list.indexOf(value);
+  if (existing >= 0) list.splice(existing, 1);
+  list.unshift(value);
+  list.length = Math.min(list.length, cap);
+  return existing < 0;
+}
+
+function bumpCallback(profile, kind, topic, now) {
+  if (!topic) return;
+  const existing = profile.callbacks.find(
+    (c) => c.kind === kind && c.topic === topic);
+  if (existing) {
+    existing.refs = Math.min(99, existing.refs + 1);
+    existing.at = now;
+  } else {
+    profile.callbacks.unshift({ kind, topic, at: now, refs: 1 });
+  }
+  profile.callbacks.sort((a, b) => b.refs - a.refs || b.at - a.at);
+  profile.callbacks.length = Math.min(
+    profile.callbacks.length, PEOPLE_PROFILE_LIMITS.callbacks);
+}
+
+function evictProfiles(profiles, keepUserId) {
+  const ids = Object.keys(profiles);
+  if (ids.length <= PEOPLE_PROFILE_LIMITS.profiles) return;
+  ids.sort((a, b) => (profiles[a].lastSeen ?? 0) - (profiles[b].lastSeen ?? 0));
+  for (const id of ids.slice(0, ids.length - PEOPLE_PROFILE_LIMITS.profiles)) {
+    if (id !== keepUserId) delete profiles[id];
+  }
+}
+
+// Record one interaction. Call it for directed messages (and any
+// message where remembering the person is wanted); pass directed
+// from directedScore so sentiment is attributed correctly.
+//   recordInteraction(state, { userId, name, nickname, text,
+//     botLabel, botNames, now, reactions, directed, supportOnly })
+// -> { profile, isNew, returning, gapMs, relationship,
+//      learned: { likes, dislikes, bits, nickname, sentiment } }
+// learned lists only what THIS message added (sentiment is the
+// signed delta toward the bot, -3..3). Sensitive/support turns
+// learn nothing; the visit itself still counts.
+export function recordInteraction(state, opts = {}) {
+  const {
+    userId, name = null, nickname = null, text = '',
+    botLabel = null, now = Date.now(), reactions = 0,
+    directed = undefined, supportOnly = false
+  } = opts;
+  const botNames = [].concat(opts.botNames ?? botLabel ?? []).filter(Boolean);
+  const learned = { likes: [], dislikes: [], bits: [], nickname: null, sentiment: 0 };
+  if (!isObj(state) || userId == null || String(userId) === '') {
+    return { profile: null, isNew: false, returning: false, gapMs: 0, relationship: 'neutral', learned };
+  }
+  const profiles = ensurePeopleProfiles(state);
+  const id = String(userId);
+  const isNew = !profiles[id];
+  // Repair in place so references a caller already holds stay live.
+  const existing = profiles[id];
+  const profile = isObj(existing)
+    ? Object.assign(existing, repairProfile(existing, now))
+    : repairProfile({}, now);
+  const gapMs = isNew ? 0 : Math.max(0, now - (profile.lastSeen || now));
+  if (isNew) { profile.firstSeen = now; profile.lastSeen = now; }
+  profile.lastSeen = Math.max(profile.lastSeen || now, now);
+  profile.interactions += 1;
+  const cleanName = clampText(name, PEOPLE_PROFILE_LIMITS.nameChars);
+  if (cleanName && !containsSlur(cleanName)) profile.name = cleanName;
+  const cleanNickname = safeStored(nickname, PEOPLE_PROFILE_LIMITS.nicknameChars);
+  if (cleanNickname) profile.nickname = cleanNickname;
+  profiles[id] = profile;
+
+  const body = String(text ?? '');
+  const refused = supportOnly || isSensitive(body) || body.length > 500
+    || /^[!/]/.test(body.trim());
+  if (!refused && body.trim()) {
+    const nick = extractNickname(body);
+    if (nick && nick !== profile.nickname) {
+      profile.nickname = nick;
+      learned.nickname = nick;
+    }
+    // Likes/dislikes, minus the bot itself ("i love cash" is
+    // sentiment, not a like called "cash").
+    const botTokens = new Set(botNames.flatMap((n) =>
+      tokenizeWords(n).map((t) => t.replace(/'/g, ''))));
+    const prefs = extractPreferences(body);
+    const cleanPref = (raw) => safeStored(String(raw)
+      .replace(/(?:\s+(?:now|today|anymore|again|fr|lol|lmao|tbh|ngl|tho|though))+$/i, ''));
+    for (const like of prefs.likes) {
+      const topic = cleanPref(like);
+      if (!topic || botTokens.has(topic)) continue;
+      if (bumpString(profile.likes, topic, PEOPLE_PROFILE_LIMITS.likes)) {
+        learned.likes.push(topic);
+      }
+      bumpCallback(profile, 'like', topic, now);
+      // A changed mind moves the topic, it doesn't duplicate it.
+      profile.dislikes = profile.dislikes.filter((d) => d !== topic);
+    }
+    for (const dislike of prefs.dislikes) {
+      const topic = cleanPref(dislike);
+      if (!topic || botTokens.has(topic)) continue;
+      if (bumpString(profile.dislikes, topic, PEOPLE_PROFILE_LIMITS.dislikes)) {
+        learned.dislikes.push(topic);
+      }
+      bumpCallback(profile, 'dislike', topic, now);
+      profile.likes = profile.likes.filter((l) => l !== topic);
+    }
+    const bit = extractBit(body, reactions);
+    if (bit) {
+      if (bumpString(profile.bits, bit, PEOPLE_PROFILE_LIMITS.bits)) {
+        learned.bits.push(bit);
+      }
+      bumpCallback(profile, 'bit', bit, now);
+    }
+    const delta = botSentiment(body, { botNames, directed });
+    if (delta !== 0) {
+      learned.sentiment = delta;
+      profile.sentiment.score = Math.max(-99, Math.min(99,
+        profile.sentiment.score + delta));
+      if (delta > 0) profile.sentiment.positive += 1;
+      else profile.sentiment.negative += 1;
+    }
+  }
+  profile.relationship = relationshipFor(profile);
+  profile.toneNotes = toneNotesFor(profile, refused ? '' : body);
+  evictProfiles(profiles, id);
+  return {
+    profile: profiles[id] ?? profile,
+    isNew,
+    returning: !isNew && gapMs >= 4 * 60 * 60_000,
+    gapMs,
+    relationship: profile.relationship,
+    learned
+  };
+}
+
+// A greeting that knows them, or null when there's nothing to know
+// yet (no profile / barely met). Regulars get greeted by name with
+// a memory attached; haters get the dry version. Pure — call it
+// before recordInteraction, or pass { gapMs, returning } from it.
+//   greetingFor(profile, { now, gapMs, returning, rng })
+export function greetingFor(profile, opts = {}) {
+  if (!isObj(profile)) return null;
+  const now = opts.now ?? Date.now();
+  const interactions = Number(profile.interactions) || 0;
+  const name = displayNameOf(repairProfile(profile));
+  if (interactions < 3) return null;
+  const gapMs = opts.gapMs ?? (profile.lastSeen
+    ? Math.max(0, now - profile.lastSeen) : 0);
+  const returning = opts.returning ?? gapMs >= 4 * 60 * 60_000;
+  const regular = interactions >= 10 || returning;
+  if (!regular && interactions < 5) return null;
+  const p = repairProfile(profile);
+  const who = name ? ` ${name}` : '';
+  const relationship = relationshipFor(p);
+  const memory = p.bits[0]
+    ? `${p.bits[0]} again?`
+    : p.likes[0] ? `still on ${p.likes[0]}?`
+      : p.dislikes[0] ? `${p.dislikes[0]} still trash?` : null;
+  const longGap = gapMs >= 7 * DAY;
+  let lines;
+  if (relationship === 'hater') {
+    lines = [
+      `oh. ${name ?? 'u'} again`,
+      `yo${who}, here to hate again?`,
+      longGap ? `${name ?? 'u'} lives` : `sup${who}`
+    ];
+  } else if (relationship === 'favorite') {
+    lines = [
+      `yo${who}, whats good`,
+      memory ? `yo${who}, ${memory}` : `ayo${who}`,
+      longGap ? `yo${who}, where u been` : `whats good${who}`
+    ];
+  } else if (relationship === 'fan') {
+    lines = [
+      `yo${who}`,
+      memory ? `yo${who}, ${memory}` : `whats good${who}`,
+      longGap ? `${name ?? 'yo'} back from the dead` : `sup${who}`
+    ];
+  } else {
+    lines = [
+      `yo${who}`,
+      memory && returning ? `yo${who}, ${memory}` : `whats good${who}`,
+      longGap ? `yo${who}, been a minute` : `sup${who}`
+    ];
+  }
+  const pick = typeof opts.rng === 'function'
+    ? Math.floor(opts.rng() * lines.length) % lines.length
+    : interactions % lines.length;
+  return sanitizeBotOutput(lines[pick]);
+}
+
+// A callback line for a topic coming back up, or the strongest
+// remembered thing when topic is null. Returns
+// { line, kind, topic } or null. Caller decides how often — this
+// just finds the material, it doesn't rate-limit.
+export function callbackFor(profile, topic = null, opts = {}) {
+  if (!isObj(profile)) return null;
+  const p = repairProfile(profile);
+  const wanted = topic ? safeStored(topic, PEOPLE_PROFILE_LIMITS.bitChars) : null;
+  const wantedTokens = new Set(wanted ? wanted.split(' ') : []);
+  const matchesTopic = (candidate) => {
+    if (!wanted) return true;
+    if (candidate.includes(wanted) || wanted.includes(candidate)) return true;
+    const tokens = candidate.split(' ');
+    return tokens.some((t) => t.length > 2 && wantedTokens.has(t));
+  };
+  const pool = [
+    ...p.callbacks.map((c) => ({ kind: c.kind, topic: c.topic, refs: c.refs })),
+    ...p.bits.map((topic_) => ({ kind: 'bit', topic: topic_, refs: 1 })),
+    ...p.likes.map((topic_) => ({ kind: 'like', topic: topic_, refs: 1 })),
+    ...p.dislikes.map((topic_) => ({ kind: 'dislike', topic: topic_, refs: 1 }))
+  ].filter((entry, i, all) =>
+    all.findIndex((e) => e.kind === entry.kind && e.topic === entry.topic) === i);
+  const hit = pool.filter((entry) => matchesTopic(entry.topic))
+    .sort((a, b) => b.refs - a.refs)[0];
+  if (!hit) return null;
+  const name = displayNameOf(p);
+  const who = name ?? 'u';
+  let line;
+  if (hit.kind === 'bit') {
+    line = wanted
+      ? `"${hit.topic}" again. classic ${who}`
+      : `we are really doing "${hit.topic}" again`;
+  } else if (hit.kind === 'like') {
+    line = `${hit.topic} again. ${who} loved that last time`;
+  } else {
+    line = `last time ${who} said ${hit.topic} was trash`;
+  }
+  return { line: sanitizeBotOutput(line), kind: hit.kind, topic: hit.topic };
+}
+
+// Forget-me: wipe this person's profile. Also clears any
+// guild-prefixed keys (`guildId:userId`) a caller may have used, so
+// one call covers every shape. Returns how many profiles were
+// removed (0 = nothing was stored).
+export function forgetPerson(state, userId) {
+  if (!isObj(state)) return 0;
+  const id = String(isObj(userId) ? (userId.userId ?? '') : (userId ?? ''));
+  if (!id) return 0;
+  const profiles = ensurePeopleProfiles(state);
+  let removed = 0;
+  for (const key of Object.keys(profiles)) {
+    if (key === id || key.endsWith(`:${id}`)) {
+      delete profiles[key];
+      removed += 1;
+    }
+  }
+  return removed;
+}
+
+// Dashboard-safe summary: plain JSON, no raw messages, bounded
+// lists. summaryForDashboard(profile, { userId, now }) or null.
+export function summaryForDashboard(profile, opts = {}) {
+  if (!isObj(profile)) return null;
+  const now = opts.now ?? Date.now();
+  const p = repairProfile(profile);
+  return {
+    userId: opts.userId != null ? String(opts.userId) : null,
+    name: p.name,
+    nickname: p.nickname,
+    displayName: displayNameOf(p),
+    relationship: relationshipFor(p),
+    interactions: p.interactions,
+    isRegular: p.interactions >= 10,
+    firstSeen: p.firstSeen || null,
+    lastSeen: p.lastSeen || null,
+    lastSeenAgoMs: p.lastSeen ? Math.max(0, now - p.lastSeen) : null,
+    likes: [...p.likes],
+    dislikes: [...p.dislikes],
+    bits: [...p.bits],
+    toneNotes: p.toneNotes,
+    sentiment: { ...p.sentiment },
+    callbacks: p.callbacks.map((c) => ({ kind: c.kind, topic: c.topic, refs: c.refs }))
+  };
+}
+
+// One-liner for brain context/prompts — who this is to the bot,
+// never a dossier. profileSnippet(profile) -> string | null.
+export function profileSnippet(profile) {
+  if (!isObj(profile)) return null;
+  const p = repairProfile(profile);
+  const bits = [];
+  const relationship = relationshipFor(p);
+  if (relationship !== 'neutral') bits.push(relationship);
+  if (p.interactions >= 25) bits.push('regular');
+  else if (p.interactions <= 3) bits.push('pretty new');
+  if (p.likes[0]) bits.push(`likes ${p.likes[0]}`);
+  if (p.dislikes[0]) bits.push(`hates ${p.dislikes[0]}`);
+  if (p.bits[0]) bits.push(`bit: "${p.bits[0]}"`);
+  if (p.toneNotes) bits.push(p.toneNotes);
+  return bits.length ? bits.join('; ').slice(0, 200) : null;
+}

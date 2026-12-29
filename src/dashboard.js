@@ -1,44 +1,101 @@
 // Web dashboard — node:http only, no new dependencies.
 //
 // OFF unless DASHBOARD_TOKEN is set (min 12 chars). When on, it
-// serves a clean minimal dark single page mirroring the /config
-// panel categories (panel.js CATEGORIES) plus a JSON API, reading
-// and writing through an injected settings adapter so this module
-// never touches state/store directly:
+// serves a mobile-first dark single-page dashboard (sidebar nav on
+// desktop, bottom nav on phones) plus a JSON API, reading and
+// writing through an injected settings adapter so this module never
+// touches state/store directly:
 //
 //   adapter = {
 //     getSettings(): snapshot | Promise<snapshot>,
-//     updateSettings(patch, meta): any | Promise<any>
+//     updateSettings(patch, meta): any | Promise<any>,
 //       // apply an already-validated patch; throw or return
 //       // { ok: false, error } to reject. meta = { via: 'dashboard' }
+//     getLogs({ n, level }): entries | { logs: entries },  // optional
+//     performAction(action, params): any | Promise<any>    // optional
 //   }
 //
-// Snapshot / patch shape (allowlisted — anything else the adapter
-// returns is dropped before it can reach a response, so bot tokens
-// in a raw store record can never leak through here):
+// Snapshot shape (allowlisted — anything else the adapter returns
+// is dropped before it can reach a response, so bot tokens in a raw
+// store record can never leak through here):
 //   {
+//     meta:       { version, uptimeSec },
 //     global:     { presenceEnabled, sleepEnabled, interactDefault,
 //                   chatSpeed, scheduleForceOff },
 //     automation: { autoMode, revival, banterScale, activeHours },
 //     systems:    { activity, events, converse, advanced, realism,
 //                   content, retention, voiceLife, slangLearning,
-//                   progression, engine },        // booleans
+//                   progression, engine, religionHelp }, // booleans
+//     servers:    [{ id, name, iconUrl, memberCount,
+//                   channels: [{ id, name, type, parentName }] }],
 //     channels:   { [channelId]: { interact, reply, react, autoChat,
 //                   vibe, speed, repeatEnabled, repeatRate,
-//                   reactRate, banterScale, revival, speakReplies } },
-//     guilds:     { [guildId]: { welcome: { enabled, channelId },
-//                   channelAccess: { mode, text: [], voice: [] } } },
-//     bots:       [{ id, label, displayName, enabled, listener,
-//                   schedule, pitch, online, asleep }],
+//                   reactRate, banterScale, revival, speakReplies,
+//                   name, guildId, guildName, type, blacklisted } },
+//     guilds:     { [guildId]: { name, iconUrl,
+//                   welcome: { enabled, channelId },
+//                   vcAuto: { enabled, minHumans, maxBots },
+//                   channelAccess: { mode, text: [], voice: [],
+//                                    blacklist: [] } } },
+//     bots:       [{ id, label, displayName, username, avatarUrl,
+//                   enabled, listener, schedule, pitch, online,
+//                   asleep, inVoice,
+//                   personality: { archetype, archetypeLabel,
+//                     dialect, humor, typing, warmth, chaos,
+//                     mean, energy } }],
 //     groups:     [{ name, leaderId, memberIds, settings: {...} }],
 //     presets:    [name, ...],                    // read-only
-//     status:     { online, total, inVoice, ... } // read-only summary
+//     features:   { ragebait: { enabled, rate }, religionHelp,
+//                   receipts: { people, entries } },
+//     stats:      { repliesToday, crashoutsToday, vcJoinsToday,
+//                   errorsToday },               // read-only
+//     status:     { online, total, inVoice, ... },// read-only summary
+//     users:      [{ id, name, avatarUrl, familiarity, receipts,
+//                    anger, grudge, lastSeenAt,
+//                    stats: { roasted, crashoutsCaused, glazing },
+//                    controls: { favorite, target, ignore,
+//                      ragebaitSensitivity, welcomeBack, repeatMe,
+//                      nickname } }],
+//     backups:    [{ id, at, size }],            // read-only
+//     alerts:     { enabled },                   // via action
+//     doctor:     { lines: [string] },           // read-only
+//     presets:    [{ name, builtin }] (strings accepted too),
+//     trends:     [string], slangCandidates: [string],
+//     quiet:      boolean                        // panic state
 //   }
-// Writable: global, automation, systems, channels, guilds, bots
-// (bots: enabled/listener/schedule/pitch only, addressed by id;
-// schedule is a canonical string 'always'|'off'|'18:00-02:00'|null).
-// groups/presets/status are read-only; patches naming them, or any
-// unknown field, are rejected whole (400) — nothing half-applies.
+//   guilds[id] may also carry jtc: { channelId, min, max,
+//   groupName } (join-to-create lobby; channelId null = off).
+//   groups carry their full settings/automation objects through
+//   (sanitized primitives only).
+// The sanitizer also adds options: { archetypes: [{ id, label,
+// blurb }], dialects: [{ id, label }] } built from personality.js,
+// so the UI pickers always match the real ids.
+//
+// Writable: global, automation, systems, channels, guilds
+// (welcome, vcAuto, channelAccess incl. blacklist), bots (enabled/
+// listener/schedule/pitch/personality { archetype, dialect },
+// addressed by id; schedule is a canonical string
+// 'always'|'off'|'18:00-02:00'|null), features (ragebait
+// { enabled, rate 0.1-3 }, religionHelp, receipts { clearAll:
+// true }), and top-level receipts { clearAll: true } as an alias.
+// users is writable as [{ id, controls: {...} }] (controls only).
+// meta/servers/groups/presets/stats/status/options/backups/alerts/
+// doctor/trends/slangCandidates/quiet are read-only in patches;
+// patches naming them, or any unknown field, are rejected whole
+// (400) — nothing half-applies.
+//
+// POST /api/action { action, params } (auth + CSRF) runs one
+// allowlisted action through the optional adapter.performAction
+// (see DASHBOARD_ACTIONS); without it the route answers 501.
+// Params are validated per action here first — ids, capped
+// strings, https URLs, and the addBot token shape — and the token
+// is never echoed back or logged. Adapter results are sanitized
+// (primitives/strings/arrays, secret keys dropped) before reply.
+//
+// GET /api/logs?n=100&level=error (auth required) reads the
+// optional adapter.getLogs and returns sanitized entries
+// { at, level, kind, bot, detail }; adapters without getLogs get
+// { ok: true, logs: [] }.
 //
 // Auth: Authorization: Bearer <DASHBOARD_TOKEN>, or POST /login
 // { token } -> HttpOnly SameSite=Strict session cookie. Token
@@ -46,7 +103,8 @@
 // Every write also needs the CSRF token handed out by
 // GET /api/settings (header x-csrf-token). Login attempts are
 // rate-limited per IP. No static files are served at all, so there
-// is no directory traversal surface; unknown routes 404.
+// is no directory traversal surface; unknown routes 404. The only
+// external images allowed by CSP are Discord CDN avatars/icons.
 //
 // Env: DASHBOARD_TOKEN (enables), PORT (Railway; default 3000),
 // DASHBOARD_PORT (override when PORT is taken by the health
@@ -60,30 +118,31 @@
 import http from 'node:http';
 import crypto from 'node:crypto';
 import { formatSchedule, validateSchedule } from './schedule.js';
+import {
+  ARCHETYPES, ARCHETYPE_IDS, DIALECTS, DIALECT_IDS
+} from './personality.js';
 
-// Mirrors panel.js CATEGORIES (kept as data here so the dashboard
-// does not import the whole panel module).
+// Dashboard navigation. Ids double as client page ids.
 export const DASHBOARD_CATEGORIES = Object.freeze([
-  ['chat', 'Chat', 'interact, banter, vibe, speed, repeat'],
-  ['channels', 'Channels', 'allowlist: where bots may act'],
-  ['voice', 'Voice', 'autojoin, join-to-create, ears'],
-  ['personality', 'Personality', 'archetypes, traits, TTS voices, slang'],
-  ['activity', 'Activity', 'interventions, events, chaos hour'],
-  ['progression', 'Progression', 'xp, levels, onboarding'],
-  ['systems', 'Systems', 'kill switches + analytics'],
-  ['presence', 'Presence', 'statuses + sleep schedule'],
-  ['welcome', 'Welcome', 'welcome squad channel + toggle'],
-  ['pack', 'Pack & Games', 'running sessions, stop controls'],
-  ['automation', 'Automation', 'auto mode, active hours, revival'],
-  ['groups', 'Groups', 'squads: leader, channels, automation'],
-  ['presets', 'Presets', 'one-tap bundles + your saved presets'],
-  ['pool', 'Pool', 'army status summary']
+  ['overview', 'Overview', 'status, today\u2019s numbers, quick toggles'],
+  ['bots', 'Bots', 'the pool: enable, ears, schedules, voices'],
+  ['users', 'Users', 'people the army knows: controls + leaderboards'],
+  ['chat', 'Chat', 'per-channel behavior, by channel name'],
+  ['voice', 'Voice', 'auto-join voice + ears per bot'],
+  ['personalities', 'Personalities', 'archetype + dialect per bot'],
+  ['groups', 'Groups', 'squads and who is in them'],
+  ['religion', 'Religion', 'sourced, respectful religion answers'],
+  ['logs', 'Logs', 'recent events from the army'],
+  ['settings', 'Settings', 'global switches, systems, ragebait, receipts']
 ]);
 
 export const SYSTEM_KEYS = Object.freeze([
   'activity', 'events', 'converse', 'advanced', 'realism', 'content',
-  'retention', 'voiceLife', 'slangLearning', 'progression', 'engine'
+  'retention', 'voiceLife', 'slangLearning', 'progression', 'engine',
+  'religionHelp'
 ]);
+
+export const LOG_LEVELS = Object.freeze(['debug', 'info', 'warn', 'error']);
 
 const MAX_BODY_BYTES = 64 * 1024;
 const SESSION_TTL_MS = 12 * 60 * 60_000;
@@ -92,6 +151,8 @@ const LOGIN_WINDOW_MS = 10 * 60_000;
 const SECRET_KEY_RE = /token|secret|password|passwd|api[-_]?key|auth|credential|private/i;
 const DISCORD_ID_RE = /^\d{5,25}$/;
 const BOT_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
+// Only Discord's own image CDN may reach an <img src> (CSP matches).
+const CDN_HOSTS = new Set(['cdn.discordapp.com', 'media.discordapp.net']);
 
 const isObj = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
 const sha256 = (v) => crypto.createHash('sha256').update(String(v)).digest();
@@ -109,6 +170,11 @@ const vBool = (v) => (typeof v === 'boolean' ? { ok: true, value: v } : { ok: fa
 const vNum = (lo, hi) => (v) => {
   const n = Number(v);
   return Number.isFinite(n) && n >= lo && n <= hi
+    ? { ok: true, value: n } : { ok: false };
+};
+const vInt = (lo, hi) => (v) => {
+  const n = Number(v);
+  return Number.isInteger(n) && n >= lo && n <= hi
     ? { ok: true, value: n } : { ok: false };
 };
 const vEnum = (values) => (v) => (values.includes(v)
@@ -130,7 +196,7 @@ const vActiveHours = (v) => {
     ? { ok: true, value: { start, end } } : { ok: false };
 };
 const vIdList = (v) => {
-  if (!Array.isArray(v) || v.length > 100) return { ok: false };
+  if (!Array.isArray(v) || v.length > 500) return { ok: false };
   const ids = v.map((id) => String(id));
   return ids.every((id) => DISCORD_ID_RE.test(id))
     ? { ok: true, value: [...new Set(ids)] } : { ok: false };
@@ -147,6 +213,36 @@ const vSchedule = (v) => {
     ok: true,
     value: result.schedule ? formatSchedule(result.schedule) : null
   };
+};
+// Receipts can only be wiped, never edited entry by entry.
+const vClearAll = (v) => (v === true ? { ok: true, value: true } : { ok: false });
+// Personality override: archetype/dialect only, both real ids.
+const vPersonalityPatch = (v) => {
+  if (!isObj(v)) return { ok: false };
+  const out = {};
+  for (const [key, value] of Object.entries(v)) {
+    if (key === 'archetype' && ARCHETYPE_IDS.includes(value)) {
+      out.archetype = value;
+    } else if (key === 'dialect' && DIALECT_IDS.includes(value)) {
+      out.dialect = value;
+    } else return { ok: false };
+  }
+  return Object.keys(out).length ? { ok: true, value: out } : { ok: false };
+};
+
+const vNickname = (v) => {
+  if (v === null) return { ok: true, value: null };
+  if (typeof v !== 'string') return { ok: false };
+  const clean = v.trim().slice(0, 32);
+  return { ok: true, value: clean || null };
+};
+// Join-to-create lobby. channelId null turns JTC off for the guild.
+const vJtcGroupName = (v) => {
+  if (v === null) return { ok: true, value: null };
+  if (typeof v !== 'string') return { ok: false };
+  const clean = v.trim().toLowerCase().slice(0, 32);
+  return /^[a-z0-9][a-z0-9-]*$/.test(clean)
+    ? { ok: true, value: clean } : { ok: false };
 };
 
 export const SETTINGS_SCHEMA = Object.freeze({
@@ -168,15 +264,40 @@ export const SETTINGS_SCHEMA = Object.freeze({
     reactRate: vNum(0.02, 1), banterScale: vNum(0.25, 4),
     revival: vBool, speakReplies: vBool
   }),
+  welcome: Object.freeze({ enabled: vBool, channelId: vChannelIdOrNull }),
+  vcAuto: Object.freeze({
+    enabled: vBool, minHumans: vInt(1, 20), maxBots: vInt(1, 8)
+  }),
+  channelAccess: Object.freeze({
+    mode: vEnum(['all', 'allowlist']),
+    text: vIdList, voice: vIdList, blacklist: vIdList
+  }),
+  jtc: Object.freeze({
+    channelId: vChannelIdOrNull, min: vInt(1, 10), max: vInt(1, 15),
+    groupName: vJtcGroupName
+  }),
+  userControls: Object.freeze({
+    favorite: vBool, target: vBool, ignore: vBool,
+    ragebaitSensitivity: vNum(0.1, 3),
+    welcomeBack: vBool, repeatMe: vBool, nickname: vNickname
+  }),
+  ragebait: Object.freeze({ enabled: vBool, rate: vNum(0.1, 3) }),
+  receipts: Object.freeze({ clearAll: vClearAll }),
   bot: Object.freeze({
     enabled: vBool, listener: vBool, schedule: vSchedule,
-    pitch: vNum(0.5, 2)
+    pitch: vNum(0.5, 2), personality: vPersonalityPatch
   })
 });
 
-const WRITABLE_SECTIONS = new Set(
-  ['global', 'automation', 'systems', 'channels', 'guilds', 'bots']);
-const READONLY_SECTIONS = new Set(['groups', 'presets', 'status', 'categories']);
+const WRITABLE_SECTIONS = new Set([
+  'global', 'automation', 'systems', 'channels', 'guilds', 'bots',
+  'features', 'receipts', 'users'
+]);
+const READONLY_SECTIONS = new Set([
+  'groups', 'presets', 'status', 'categories', 'meta', 'servers',
+  'stats', 'options', 'backups', 'alerts', 'doctor', 'trends',
+  'slangCandidates', 'quiet'
+]);
 
 // Validate a settings patch against the allowlist. Returns
 // { ok: true, patch } (clean copy) or { ok: false, errors: [] }.
@@ -229,19 +350,14 @@ export function validateSettingsPatch(raw) {
         if (!isObj(guildPatch)) { errors.push(`guilds.${id} must be an object`); continue; }
         const out = {};
         for (const [key, v] of Object.entries(guildPatch)) {
-          if (key === 'welcome') {
-            const welcome = section(`guilds.${id}.welcome`, {
-              enabled: vBool, channelId: vChannelIdOrNull
-            }, v);
-            if (welcome) out.welcome = welcome;
-          } else if (key === 'channelAccess') {
-            const access = section(`guilds.${id}.channelAccess`, {
-              mode: vEnum(['all', 'allowlist']), text: vIdList, voice: vIdList
-            }, v);
-            if (access) out.channelAccess = access;
-          } else {
+          const schema = SETTINGS_SCHEMA[key];
+          if (key !== 'welcome' && key !== 'vcAuto'
+            && key !== 'channelAccess' && key !== 'jtc') {
             errors.push(`guilds.${id}.${key} is not a dashboard setting`);
+            continue;
           }
+          const clean = section(`guilds.${id}.${key}`, schema, v);
+          if (clean) out[key] = clean;
         }
         patch.guilds[id] = out;
       }
@@ -260,6 +376,48 @@ export function validateSettingsPatch(raw) {
         const out = section(`bots.${id}`, SETTINGS_SCHEMA.bot, rest);
         if (out) patch.bots.push({ id: String(id), ...out });
       }
+    } else if (name === 'users') {
+      if (!Array.isArray(value) || value.length > 200) {
+        errors.push('users must be an array of at most 200 entries');
+        continue;
+      }
+      patch.users = [];
+      for (const entry of value) {
+        if (!isObj(entry) || !DISCORD_ID_RE.test(String(entry.id ?? ''))) {
+          errors.push('each users entry needs a valid id');
+          continue;
+        }
+        const keys = Object.keys(entry).filter((k) => k !== 'id');
+        if (keys.some((k) => k !== 'controls')) {
+          errors.push(`users.${entry.id} only controls are writable`);
+          continue;
+        }
+        const controls = section(`users.${entry.id}.controls`,
+          SETTINGS_SCHEMA.userControls, entry.controls ?? {});
+        if (controls) patch.users.push({ id: String(entry.id), controls });
+      }
+    } else if (name === 'features') {
+      if (!isObj(value)) { errors.push('features must be an object'); continue; }
+      const out = {};
+      for (const [key, v] of Object.entries(value)) {
+        if (key === 'ragebait') {
+          const clean = section('features.ragebait', SETTINGS_SCHEMA.ragebait, v);
+          if (clean) out.ragebait = clean;
+        } else if (key === 'religionHelp') {
+          const r = vBool(v);
+          if (r.ok) out.religionHelp = r.value;
+          else errors.push('features.religionHelp has an invalid value');
+        } else if (key === 'receipts') {
+          const clean = section('features.receipts', SETTINGS_SCHEMA.receipts, v);
+          if (clean) out.receipts = clean;
+        } else {
+          errors.push(`features.${key} is not a dashboard setting`);
+        }
+      }
+      patch.features = out;
+    } else if (name === 'receipts') {
+      const out = section('receipts', SETTINGS_SCHEMA.receipts, value);
+      if (out) patch.receipts = out;
     }
   }
   return errors.length ? { ok: false, errors } : { ok: true, patch };
@@ -278,6 +436,72 @@ const cleanPrimitive = (v) => {
   if (typeof v === 'string') return v.slice(0, 200);
   return undefined;
 };
+const cleanCount = (v, max = 100_000_000) => {
+  const n = Number(v);
+  return Number.isFinite(n) && n >= 0
+    ? Math.min(max, Math.floor(n)) : null;
+};
+// Avatar/icon URLs: https on Discord's CDN only, nothing else.
+const cleanCdnUrl = (v) => {
+  if (typeof v !== 'string' || v.length > 500) return null;
+  try {
+    const url = new URL(v);
+    if (url.protocol !== 'https:' || !CDN_HOSTS.has(url.hostname)
+      || url.username || url.password) return null;
+    return url.href;
+  } catch { return null; }
+};
+const CHANNEL_TYPES = {
+  0: 'text', 1: 'dm', 2: 'voice', 3: 'group-dm', 4: 'category',
+  5: 'announcement', 10: 'announcement-thread', 11: 'public-thread',
+  12: 'private-thread', 13: 'stage', 14: 'directory', 15: 'forum',
+  16: 'media'
+};
+const cleanChannelType = (v) => {
+  if (typeof v === 'number') return CHANNEL_TYPES[v] ?? null;
+  if (typeof v !== 'string') return null;
+  const type = v.trim().toLowerCase().slice(0, 24);
+  return /^[a-z][a-z-]*$/.test(type) ? type : null;
+};
+// Trait values: 0..1, with >1 read as a percentage (personality.js
+// convention). Garbage becomes null so the UI can hide the bar.
+const cleanTrait = (v) => {
+  const n = Number(v);
+  if (!Number.isFinite(n) || n < 0 || n > 100) return null;
+  return Math.round(Math.min(1, n > 1 ? n / 100 : n) * 1000) / 1000;
+};
+
+// Deep-copy a value keeping only primitives, capped strings and
+// id lists; secret-shaped keys drop at every depth. Used for group
+// settings passthrough and action results.
+function sanitizePrimitives(value, depth = 0) {
+  if (value === null || typeof value === 'boolean') return value;
+  if (typeof value === 'number') return Number.isFinite(value) ? value : null;
+  if (typeof value === 'string') return redactSafe(value);
+  if (depth >= 4) return undefined;
+  if (Array.isArray(value)) {
+    return value.slice(0, 100)
+      .map((v) => sanitizePrimitives(v, depth + 1))
+      .filter((v) => v !== undefined);
+  }
+  if (isObj(value)) {
+    const out = {};
+    for (const [key, v] of Object.entries(value).slice(0, 60)) {
+      if (SECRET_KEY_RE.test(key)) continue;
+      const clean = sanitizePrimitives(v, depth + 1);
+      if (clean !== undefined) out[key.slice(0, 60)] = clean;
+    }
+    return out;
+  }
+  return undefined;
+}
+// Defined below with the log sanitizer; hoisted function decl.
+function redactSafe(v) {
+  return String(v)
+    .replace(/[\w-]{24,}\.[\w-]{6,}\.[\w-]{27,}/g, '[redacted]')
+    .replace(/\b(sk|gsk|AIza|ghp|xox[bap])[-_][\w-]{10,}/g, '[redacted]')
+    .slice(0, 1000);
+}
 
 function sanitizeSection(schema, value) {
   const out = {};
@@ -301,50 +525,146 @@ function sanitizeStatus(value) {
   return out;
 }
 
+function sanitizePersonality(value) {
+  if (!isObj(value)) return null;
+  const archetype = ARCHETYPE_IDS.includes(value.archetype)
+    ? value.archetype : null;
+  const known = ARCHETYPES.find((a) => a.id === archetype);
+  return {
+    archetype,
+    archetypeLabel: cleanString(value.archetypeLabel, 60)
+      ?? known?.label ?? null,
+    dialect: DIALECT_IDS.includes(value.dialect) ? value.dialect : null,
+    humor: cleanString(value.humor, 40),
+    typing: cleanString(value.typing, 40),
+    warmth: cleanString(value.warmth, 40),
+    chaos: cleanString(value.chaos, 40),
+    mean: cleanTrait(value.mean),
+    energy: cleanTrait(value.energy)
+  };
+}
+
 export function sanitizeSettings(raw) {
   const src = isObj(raw) ? raw : {};
   const out = {
     categories: DASHBOARD_CATEGORIES.map(([id, label, description]) =>
       ({ id, label, description })),
+    options: {
+      archetypes: ARCHETYPES.map((a) => ({
+        id: a.id, label: a.label, blurb: a.blurb
+      })),
+      dialects: DIALECT_IDS.map((id) => ({
+        id, label: DIALECTS[id]?.label ?? id
+      }))
+    },
+    meta: {
+      version: cleanString(isObj(src.meta) ? src.meta.version : null, 32),
+      uptimeSec: cleanCount(isObj(src.meta) ? src.meta.uptimeSec : null,
+        10 * 365 * 24 * 3600)
+    },
     global: sanitizeSection(SETTINGS_SCHEMA.global, src.global),
     automation: sanitizeSection(SETTINGS_SCHEMA.automation, src.automation),
     systems: sanitizeSection(SETTINGS_SCHEMA.systems, src.systems),
+    servers: [],
     channels: {},
     guilds: {},
     bots: [],
+    users: [],
     groups: [],
     presets: [],
+    backups: [],
+    alerts: { enabled: null },
+    doctor: { lines: [] },
+    trends: [],
+    slangCandidates: [],
+    quiet: false,
+    features: {
+      ragebait: { enabled: true, rate: 1 },
+      religionHelp: null,
+      receipts: { people: 0, entries: 0 }
+    },
+    stats: {
+      repliesToday: null, crashoutsToday: null,
+      vcJoinsToday: null, errorsToday: null
+    },
     status: sanitizeStatus(src.status)
   };
+  if (Array.isArray(src.servers)) {
+    for (const server of src.servers.slice(0, 50)) {
+      if (!isObj(server) || !DISCORD_ID_RE.test(String(server.id ?? ''))) {
+        continue;
+      }
+      const channels = [];
+      if (Array.isArray(server.channels)) {
+        for (const channel of server.channels.slice(0, 500)) {
+          if (!isObj(channel)
+            || !DISCORD_ID_RE.test(String(channel.id ?? ''))) continue;
+          channels.push({
+            id: String(channel.id),
+            name: cleanString(channel.name, 100) ?? 'channel',
+            type: cleanChannelType(channel.type),
+            parentName: cleanString(channel.parentName, 100)
+          });
+        }
+      }
+      out.servers.push({
+        id: String(server.id),
+        name: cleanString(server.name, 100) ?? 'Server',
+        iconUrl: cleanCdnUrl(server.iconUrl),
+        memberCount: cleanCount(server.memberCount),
+        channels
+      });
+    }
+  }
   if (isObj(src.channels)) {
-    for (const [id, channel] of Object.entries(src.channels).slice(0, 200)) {
-      if (!DISCORD_ID_RE.test(id)) continue;
-      out.channels[id] = sanitizeSection(SETTINGS_SCHEMA.channel, channel);
+    for (const [id, channel] of Object.entries(src.channels).slice(0, 500)) {
+      if (!DISCORD_ID_RE.test(id) || !isObj(channel)) continue;
+      out.channels[id] = {
+        ...sanitizeSection(SETTINGS_SCHEMA.channel, channel),
+        name: cleanString(channel.name, 100),
+        guildId: DISCORD_ID_RE.test(String(channel.guildId ?? ''))
+          ? String(channel.guildId) : null,
+        guildName: cleanString(channel.guildName, 100),
+        type: cleanChannelType(channel.type),
+        blacklisted: Boolean(channel.blacklisted)
+      };
     }
   }
   if (isObj(src.guilds)) {
     for (const [id, guild] of Object.entries(src.guilds).slice(0, 50)) {
       if (!DISCORD_ID_RE.test(id) || !isObj(guild)) continue;
-      const clean = {};
-      if (isObj(guild.welcome)) {
-        clean.welcome = sanitizeSection(
-          { enabled: vBool, channelId: vChannelIdOrNull }, guild.welcome);
-      }
-      if (isObj(guild.channelAccess)) {
-        clean.channelAccess = sanitizeSection({
-          mode: vEnum(['all', 'allowlist']), text: vIdList, voice: vIdList
-        }, guild.channelAccess);
-      }
-      out.guilds[id] = clean;
+      const vcAuto = sanitizeSection(SETTINGS_SCHEMA.vcAuto, guild.vcAuto);
+      const access = sanitizeSection(
+        SETTINGS_SCHEMA.channelAccess, guild.channelAccess);
+      out.guilds[id] = {
+        name: cleanString(guild.name, 100),
+        iconUrl: cleanCdnUrl(guild.iconUrl),
+        welcome: {
+          enabled: true, channelId: null,
+          ...sanitizeSection(SETTINGS_SCHEMA.welcome, guild.welcome)
+        },
+        vcAuto: { enabled: true, minHumans: 1, maxBots: 3, ...vcAuto },
+        channelAccess: {
+          mode: 'all', text: [], voice: [], blacklist: [], ...access
+        },
+        jtc: isObj(guild.jtc)
+          ? {
+            channelId: null, min: 3, max: 5, groupName: null,
+            ...sanitizeSection(SETTINGS_SCHEMA.jtc, guild.jtc)
+          }
+          : null
+      };
     }
   }
   if (Array.isArray(src.bots)) {
     for (const bot of src.bots.slice(0, 100)) {
       if (!isObj(bot) || !BOT_ID_RE.test(String(bot.id ?? ''))) continue;
-      const clean = {
+      out.bots.push({
         id: String(bot.id),
         label: cleanString(bot.label) ?? String(bot.id),
         displayName: cleanString(bot.displayName),
+        username: cleanString(bot.username, 64),
+        avatarUrl: cleanCdnUrl(bot.avatarUrl),
         enabled: bot.enabled !== false,
         listener: Boolean(bot.listener),
         // Schedule may arrive as stored object or canonical string.
@@ -353,9 +673,10 @@ export function sanitizeSettings(raw) {
         pitch: Number.isFinite(Number(bot.pitch))
           ? Math.min(2, Math.max(0.5, Number(bot.pitch))) : null,
         online: Boolean(bot.online),
-        asleep: Boolean(bot.asleep)
-      };
-      out.bots.push(clean);
+        asleep: Boolean(bot.asleep),
+        inVoice: Boolean(bot.inVoice),
+        personality: sanitizePersonality(bot.personality)
+      });
     }
   }
   const groupList = Array.isArray(src.groups)
@@ -364,32 +685,317 @@ export function sanitizeSettings(raw) {
   for (const group of groupList.slice(0, 50)) {
     if (!isObj(group)) continue;
     const settings = isObj(group.settings) ? group.settings : {};
+    const cleanSettings = sanitizePrimitives(settings) ?? {};
     out.groups.push({
       name: cleanString(group.name) ?? 'group',
       leaderId: BOT_ID_RE.test(String(group.leaderId ?? ''))
         ? String(group.leaderId) : null,
       memberIds: (Array.isArray(group.memberIds) ? group.memberIds : [])
         .map(String).filter((id) => BOT_ID_RE.test(id)).slice(0, 100),
+      guildId: DISCORD_ID_RE.test(String(group.guildId ?? ''))
+        ? String(group.guildId) : null,
       settings: {
+        ...cleanSettings,
         vibe: ['chill', 'normal', 'chaotic'].includes(settings.vibe)
           ? settings.vibe : null,
         niche: cleanString(settings.niche, 40),
         sleepExempt: Boolean(settings.sleepExempt)
-      }
+      },
+      automation: sanitizePrimitives(
+        isObj(group.automation) ? group.automation : {}) ?? {}
     });
   }
   if (Array.isArray(src.presets)) {
-    out.presets = src.presets.map((p) => cleanString(
-      typeof p === 'string' ? p : p?.name, 60)).filter(Boolean).slice(0, 100);
+    for (const preset of src.presets.slice(0, 100)) {
+      const name = cleanString(
+        typeof preset === 'string' ? preset : preset?.name, 60);
+      if (!name) continue;
+      out.presets.push({
+        name,
+        builtin: typeof preset === 'string'
+          ? false : Boolean(preset.builtin ?? preset.custom === false)
+      });
+    }
+  }
+  if (Array.isArray(src.users)) {
+    for (const user of src.users.slice(0, 500)) {
+      if (!isObj(user) || !DISCORD_ID_RE.test(String(user.id ?? ''))) {
+        continue;
+      }
+      const controls = isObj(user.controls) ? user.controls : {};
+      const userStats = isObj(user.stats) ? user.stats : {};
+      const sensitivity = Number(controls.ragebaitSensitivity);
+      out.users.push({
+        id: String(user.id),
+        name: cleanString(user.name, 80) ?? 'someone',
+        avatarUrl: cleanCdnUrl(user.avatarUrl),
+        familiarity: typeof user.familiarity === 'string'
+          ? cleanString(user.familiarity, 40)
+          : cleanCount(user.familiarity),
+        receipts: cleanCount(user.receipts) ?? 0,
+        anger: cleanCount(user.anger, 1000) ?? 0,
+        grudge: Boolean(user.grudge),
+        lastSeenAt: typeof user.lastSeenAt === 'number'
+          && Number.isFinite(user.lastSeenAt)
+          ? new Date(user.lastSeenAt).toISOString()
+          : cleanString(user.lastSeenAt, 40),
+        stats: {
+          roasted: cleanCount(userStats.roasted) ?? 0,
+          crashoutsCaused: cleanCount(userStats.crashoutsCaused) ?? 0,
+          glazing: cleanCount(userStats.glazing) ?? 0
+        },
+        controls: {
+          favorite: Boolean(controls.favorite),
+          target: Boolean(controls.target),
+          ignore: Boolean(controls.ignore),
+          ragebaitSensitivity: Number.isFinite(sensitivity)
+            ? Math.min(3, Math.max(0.1, sensitivity)) : 1,
+          welcomeBack: controls.welcomeBack !== false,
+          repeatMe: controls.repeatMe !== false,
+          nickname: cleanString(controls.nickname, 32)
+        }
+      });
+    }
+  }
+  if (Array.isArray(src.backups)) {
+    for (const backup of src.backups.slice(0, 50)) {
+      if (!isObj(backup)) continue;
+      const id = cleanString(backup.id, 80);
+      if (!id || !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(id)) continue;
+      out.backups.push({
+        id,
+        at: typeof backup.at === 'number' && Number.isFinite(backup.at)
+          ? new Date(backup.at).toISOString()
+          : typeof backup.createdAt === 'number'
+            && Number.isFinite(backup.createdAt)
+            ? new Date(backup.createdAt).toISOString()
+            : cleanString(backup.at ?? backup.createdAt, 40),
+        size: cleanCount(backup.size, 10_000_000_000),
+        label: cleanString(backup.label, 60)
+      });
+    }
+  }
+  if (isObj(src.alerts) && typeof src.alerts.enabled === 'boolean') {
+    out.alerts.enabled = src.alerts.enabled;
+  }
+  if (isObj(src.doctor) && Array.isArray(src.doctor.lines)) {
+    out.doctor.lines = src.doctor.lines
+      .map((line) => (typeof line === 'string'
+        ? redactSafe(line).slice(0, 300) : null))
+      .filter(Boolean).slice(0, 60);
+  }
+  const cleanStringList = (list, max, cap) => (Array.isArray(list)
+    ? list.map((v) => cleanString(
+      typeof v === 'string' ? v : v?.phrase ?? v?.name ?? v?.text, cap))
+      .filter(Boolean).slice(0, max)
+    : []);
+  out.trends = cleanStringList(src.trends, 50, 120);
+  out.slangCandidates = cleanStringList(src.slangCandidates, 100, 80);
+  out.quiet = src.quiet === true;
+  if (isObj(src.features)) {
+    const f = src.features;
+    if (isObj(f.ragebait)) {
+      const clean = sanitizeSection(SETTINGS_SCHEMA.ragebait, f.ragebait);
+      out.features.ragebait = { ...out.features.ragebait, ...clean };
+    }
+    if (typeof f.religionHelp === 'boolean') {
+      out.features.religionHelp = f.religionHelp;
+    }
+    if (isObj(f.receipts)) {
+      out.features.receipts = {
+        people: cleanCount(f.receipts.people) ?? 0,
+        entries: cleanCount(f.receipts.entries) ?? 0
+      };
+    }
+  }
+  if (isObj(src.stats)) {
+    for (const key of Object.keys(out.stats)) {
+      out.stats[key] = cleanCount(src.stats[key]);
+    }
   }
   return out;
+}
+
+// --- log sanitizer ----------------------------------------------------
+// Entries are rebuilt field by field; secret-shaped keys never
+// survive, and token-shaped substrings inside free text are
+// redacted even if the adapter forgot to.
+
+const redactText = (v, max) => String(v)
+  .replace(/[\w-]{24,}\.[\w-]{6,}\.[\w-]{27,}/g, '[redacted]')
+  .replace(/\b(sk|gsk|AIza|ghp|xox[bap])[-_][\w-]{10,}/g, '[redacted]')
+  .replace(/\bBearer\s+\S+/gi, 'Bearer [redacted]')
+  .replace(/\b\d{17,19}\b/g, (m) => `${m.slice(0, 4)}\u2026${m.slice(-2)}`)
+  .slice(0, max);
+
+export function sanitizeLogs(raw, { level = null, n = 100 } = {}) {
+  const list = Array.isArray(raw) ? raw
+    : Array.isArray(raw?.logs) ? raw.logs : [];
+  const out = [];
+  for (const entry of list.slice(-500)) {
+    if (!isObj(entry)) continue;
+    const entryLevel = LOG_LEVELS.includes(entry.level)
+      ? entry.level : 'info';
+    if (level && entryLevel !== level) continue;
+    const at = typeof entry.at === 'number' && Number.isFinite(entry.at)
+      ? new Date(entry.at).toISOString()
+      : cleanString(entry.at, 40);
+    const detail = entry.detail == null ? null
+      : redactText(entry.detail, 500).trim() || null;
+    out.push({
+      at,
+      level: entryLevel,
+      kind: entry.kind == null ? 'event' : redactText(entry.kind, 80),
+      bot: entry.bot == null ? null : redactText(entry.bot, 80),
+      detail
+    });
+  }
+  const cap = Math.min(200, Math.max(1, Math.floor(Number(n)) || 100));
+  return out.slice(-cap);
+}
+
+// --- actions ----------------------------------------------------------
+// POST /api/action allowlist. Each action declares its params:
+//   id    Discord snowflake (channel/guild/user)
+//   bot   bot record id        name  capped plain string
+//   text  capped free text     url   https URL
+//   token Discord bot token shape (never echoed or logged)
+//   bool / int / backup (backup id) / preset / group / phrase
+// Unknown params are rejected, missing required ones too, so the
+// adapter only ever sees clean, complete input.
+
+const ACTION_PARAMS = {
+  quiet: {},
+  wakeAll: {},
+  convo: { channelId: 'id', topic: 'text?' },
+  stopConvo: { channelId: 'id' },
+  summon: { channelId: 'id', botId: 'bot?' },
+  say: { channelId: 'id', botId: 'bot', text: 'text' },
+  pack: { channelId: 'id', userId: 'id' },
+  userDebate: { channelId: 'id', userId: 'id', topic: 'text?' },
+  userHype: { channelId: 'id', userId: 'id' },
+  userCompliment: { channelId: 'id', userId: 'id' },
+  backupNow: {},
+  restoreBackup: { backupId: 'backup' },
+  alertsTest: {},
+  alertsToggle: { enabled: 'bool?' },
+  renameBot: { botId: 'bot', name: 'name' },
+  pfpBot: { botId: 'bot', url: 'url' },
+  addBot: { label: 'name', token: 'token' },
+  removeBot: { botId: 'bot' },
+  applyPreset: { name: 'preset' },
+  groupCreate: { name: 'group', memberIds: 'bots?' },
+  groupDelete: { name: 'group' },
+  groupLeader: { name: 'group', botId: 'bot' },
+  groupMember: { name: 'group', botId: 'bot', add: 'bool' },
+  trendAdd: { text: 'phrase' },
+  trendRemove: { text: 'phrase' },
+  slangApprove: { phrase: 'phrase' },
+  slangReject: { phrase: 'phrase' },
+  memoryView: { userId: 'id' },
+  receiptsView: { userId: 'id' },
+  forgetUser: { userId: 'id' }
+};
+export const DASHBOARD_ACTIONS = Object.freeze(Object.keys(ACTION_PARAMS));
+
+// Discord bot token: three dot-separated base64url-ish segments.
+// Shape check only — the value is passed to the adapter untouched
+// and never appears in any response or log line from here.
+const BOT_TOKEN_RE = /^[A-Za-z0-9_-]{20,40}\.[A-Za-z0-9_-]{5,10}\.[A-Za-z0-9_-]{20,60}$/;
+const BACKUP_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/;
+
+const paramValidators = {
+  id: (v) => (DISCORD_ID_RE.test(String(v ?? ''))
+    ? { ok: true, value: String(v) } : { ok: false }),
+  bot: (v) => (BOT_ID_RE.test(String(v ?? ''))
+    ? { ok: true, value: String(v) } : { ok: false }),
+  bots: (v) => (Array.isArray(v) && v.length <= 50
+    && v.every((id) => BOT_ID_RE.test(String(id)))
+    ? { ok: true, value: [...new Set(v.map(String))] } : { ok: false }),
+  name: (v) => {
+    const clean = typeof v === 'string' ? v.trim().slice(0, 64) : '';
+    return clean ? { ok: true, value: clean } : { ok: false };
+  },
+  preset: (v) => paramValidators.name(v),
+  group: (v) => {
+    const clean = typeof v === 'string'
+      ? v.trim().toLowerCase().slice(0, 32) : '';
+    return /^[a-z0-9][a-z0-9-]*$/.test(clean)
+      ? { ok: true, value: clean } : { ok: false };
+  },
+  text: (v) => {
+    const clean = typeof v === 'string' ? v.trim().slice(0, 1000) : '';
+    return clean ? { ok: true, value: clean } : { ok: false };
+  },
+  phrase: (v) => {
+    const clean = typeof v === 'string' ? v.trim().slice(0, 120) : '';
+    return clean ? { ok: true, value: clean } : { ok: false };
+  },
+  url: (v) => {
+    if (typeof v !== 'string' || v.length > 1000) return { ok: false };
+    try {
+      const url = new URL(v);
+      return url.protocol === 'https:' && !url.username && !url.password
+        ? { ok: true, value: url.href } : { ok: false };
+    } catch { return { ok: false }; }
+  },
+  token: (v) => (typeof v === 'string' && BOT_TOKEN_RE.test(v.trim())
+    ? { ok: true, value: v.trim() } : { ok: false }),
+  bool: (v) => (typeof v === 'boolean'
+    ? { ok: true, value: v } : { ok: false }),
+  backup: (v) => (BACKUP_ID_RE.test(String(v ?? ''))
+    && !String(v).includes('..')
+    ? { ok: true, value: String(v) } : { ok: false })
+};
+
+// -> { ok: true, action, params } | { ok: false, errors: [] }
+export function validateAction(raw) {
+  if (!isObj(raw) || typeof raw.action !== 'string') {
+    return { ok: false, errors: ['action is required'] };
+  }
+  const spec = ACTION_PARAMS[raw.action];
+  if (!spec) return { ok: false, errors: [`unknown action ${raw.action.slice(0, 40)}`] };
+  const given = isObj(raw.params) ? raw.params : {};
+  const errors = [];
+  const params = {};
+  for (const key of Object.keys(given)) {
+    if (!(key in spec)) errors.push(`${raw.action}.${key} is not a parameter`);
+  }
+  for (const [key, kind] of Object.entries(spec)) {
+    const optional = kind.endsWith('?');
+    const validate = paramValidators[optional ? kind.slice(0, -1) : kind];
+    const value = given[key];
+    if (value === undefined || value === null || value === '') {
+      if (!optional) errors.push(`${raw.action}.${key} is required`);
+      continue;
+    }
+    const r = validate(value);
+    if (!r.ok) {
+      // Never echo the offending value (it may be a token).
+      errors.push(`${raw.action}.${key} has an invalid value`);
+      continue;
+    }
+    params[key] = r.value;
+  }
+  return errors.length
+    ? { ok: false, errors }
+    : { ok: true, action: raw.action, params };
+}
+
+// Adapter action results: primitives/strings/arrays only, secret
+// keys dropped, token-shaped substrings redacted, size capped.
+export function sanitizeActionData(value) {
+  const clean = sanitizePrimitives(value);
+  if (clean === undefined) return null;
+  const json = JSON.stringify(clean);
+  return json.length > 64 * 1024 ? { truncated: true } : clean;
 }
 
 // In-memory adapter: tests + coordinator smoke checks. Deep-merges
 // validated patches the same way the real adapter is expected to.
 export function createMemoryAdapter(initial = {}) {
   let state = structuredClone(isObj(initial) ? initial : {});
-  return {
+  const adapter = {
     getSettings: () => structuredClone(state),
     updateSettings(patch) {
       for (const name of ['global', 'automation', 'systems']) {
@@ -411,91 +1017,538 @@ export function createMemoryAdapter(initial = {}) {
         state.bots = Array.isArray(state.bots) ? state.bots : [];
         for (const entry of patch.bots) {
           const bot = state.bots.find((b) => String(b.id) === entry.id);
-          if (bot) Object.assign(bot, entry);
-          else state.bots.push({ ...entry });
+          if (!bot) { state.bots.push(structuredClone(entry)); continue; }
+          const { personality, ...rest } = entry;
+          Object.assign(bot, rest);
+          if (personality) {
+            bot.personality = { ...(bot.personality ?? {}), ...personality };
+          }
         }
       }
+      if (patch.users) {
+        state.users = Array.isArray(state.users) ? state.users : [];
+        for (const entry of patch.users) {
+          const user = state.users.find((u) => String(u.id) === entry.id);
+          if (user) {
+            user.controls = { ...(user.controls ?? {}), ...entry.controls };
+          } else {
+            state.users.push({ id: entry.id, controls: { ...entry.controls } });
+          }
+        }
+      }
+      if (patch.features) {
+        state.features = isObj(state.features) ? state.features : {};
+        if (patch.features.ragebait) {
+          state.features.ragebait = {
+            ...(state.features.ragebait ?? {}), ...patch.features.ragebait
+          };
+        }
+        if (patch.features.religionHelp !== undefined) {
+          state.features.religionHelp = patch.features.religionHelp;
+        }
+        if (patch.features.receipts?.clearAll) clearReceipts();
+      }
+      if (patch.receipts?.clearAll) clearReceipts();
       return { ok: true };
     },
     // Test/inspection hook; not part of the adapter contract.
     _state: () => structuredClone(state)
   };
+  function clearReceipts() {
+    state.features = isObj(state.features) ? state.features : {};
+    state.features.receipts = { people: 0, entries: 0 };
+    if (isObj(state.receipts)) state.receipts = { people: 0, entries: 0 };
+  }
+  if (Array.isArray(initial?.logs)) {
+    adapter.getLogs = ({ n = 100, level = null } = {}) => state.logs
+      .filter((e) => !level || e?.level === level)
+      .slice(-Math.min(500, Math.max(1, n)));
+  }
+  return adapter;
 }
 
 // --- single-page UI ---------------------------------------------------
-// Inline, no external assets. Client JS builds DOM with textContent
-// only (bot labels / preset names can never inject markup).
+// Inline, no external assets (Discord CDN avatars/icons only).
+// Client JS builds DOM with textContent only — bot labels, channel
+// names and log lines can never inject markup.
 
-function pageHtml(nonce) {
-  return '<!doctype html><html lang="en"><head><meta charset="utf-8">'
-    + '<meta name="viewport" content="width=device-width, initial-scale=1">'
-    + '<title>jarvis-army dashboard</title>'
-    + '<style nonce="' + nonce + '">'
-    + ':root{color-scheme:dark;--bg:#0b0d10;--panel:#14181d;--line:#232a32;'
-    + '--text:#e8ecf1;--muted:#93a1b0;--accent:#7ee2a8;--bad:#ff8a8a}'
-    + '*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);'
-    + 'font:15px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif}'
-    + 'header{display:flex;gap:16px;align-items:center;padding:16px 20px;'
-    + 'border-bottom:1px solid var(--line)}header h1{font-size:17px;margin:0;'
-    + 'font-weight:650;letter-spacing:.01em}#statusline{color:var(--muted);'
-    + 'font-size:13px;flex:1}button{background:#1b2129;color:var(--text);'
-    + 'border:1px solid var(--line);border-radius:8px;padding:7px 12px;'
-    + 'cursor:pointer;font:inherit;font-size:14px}button:hover{border-color:#39434f}'
-    + 'button.on{color:var(--accent);border-color:#2c4a38}'
-    + 'input,select{background:#0f1216;color:var(--text);border:1px solid var(--line);'
-    + 'border-radius:8px;padding:7px 10px;font:inherit;font-size:14px}'
-    + '.layout{display:grid;grid-template-columns:190px 1fr;min-height:calc(100vh - 57px)}'
-    + 'nav{border-right:1px solid var(--line);padding:14px 10px;display:flex;'
-    + 'flex-direction:column;gap:2px}nav button{text-align:left;border:0;'
-    + 'background:none;color:var(--muted);padding:8px 10px;border-radius:8px}'
-    + 'nav button.active{background:var(--panel);color:var(--text)}'
-    + 'main{padding:20px;max-width:880px}section{display:none}'
-    + 'section.active{display:block}h2{font-size:16px;margin:0 0 4px}'
-    + '.sub{color:var(--muted);font-size:13px;margin:0 0 16px}'
-    + '.row{display:flex;gap:12px;align-items:center;justify-content:space-between;'
-    + 'padding:11px 14px;background:var(--panel);border:1px solid var(--line);'
-    + 'border-radius:10px;margin-bottom:8px}.row .label{font-weight:550}'
-    + '.row .hint{color:var(--muted);font-size:13px}'
-    + 'table{width:100%;border-collapse:collapse;background:var(--panel);'
-    + 'border:1px solid var(--line);border-radius:10px;overflow:hidden}'
-    + 'th,td{padding:9px 12px;text-align:left;border-bottom:1px solid var(--line);'
-    + 'font-size:14px}th{color:var(--muted);font-weight:550;font-size:12px;'
-    + 'text-transform:uppercase;letter-spacing:.06em}'
-    + '.logintitle{font-size:17px;margin:0}'
-    + '#login{max-width:360px;margin:12vh auto;padding:24px;background:var(--panel);'
-    + 'border:1px solid var(--line);border-radius:14px}#login input{width:100%;'
-    + 'margin:12px 0}#login button{width:100%}#err{color:var(--bad);font-size:13px;'
-    + 'min-height:18px}#toast{position:fixed;bottom:18px;right:18px;background:#1b2129;'
-    + 'border:1px solid var(--line);border-radius:10px;padding:10px 14px;display:none}'
-    + '@media(max-width:700px){.layout{grid-template-columns:1fr}'
-    + 'nav{flex-direction:row;flex-wrap:wrap;border-right:0;'
-    + 'border-bottom:1px solid var(--line)}}'
-    + '</style></head><body>'
-    + '<div id="login" hidden><h1 class="logintitle">jarvis-army</h1>'
-    + '<p class="sub">Dashboard token required.</p>'
-    + '<input id="token" type="password" autocomplete="current-password" '
-    + 'placeholder="DASHBOARD_TOKEN"><div id="err"></div>'
-    + '<button id="loginbtn">Open dashboard</button></div>'
-    + '<div id="app" hidden><header><h1>jarvis-army</h1>'
-    + '<span id="statusline"></span><button id="logout">Log out</button></header>'
-    + '<div class="layout"><nav id="nav"></nav><main id="main"></main></div></div>'
-    + '<div id="toast"></div>'
-    + '<script nonce="' + nonce + '">' + CLIENT_JS + '</' + 'script>'
-    + '</body></html>';
+export function dashboardPageHtml(nonce) {
+  return `<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#08090b">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<title>jarvis-army dashboard</title>
+<style nonce="${nonce}">
+:root{color-scheme:dark;--bg:#08090b;--bg2:#0c0e11;--panel:#121419;
+--panel2:#171a20;--panel3:#1d2129;--line:rgba(255,255,255,.08);
+--line2:rgba(255,255,255,.14);--text:#f4f4f6;--muted:#a1a8b3;
+--faint:#6e7684;--red:#e5323e;--red2:#ff4757;--red-soft:rgba(229,50,62,.14);
+--green:#34c98e;--amber:#e8a33d;--radius:16px;--radius-s:11px;
+--shadow:0 10px 30px rgba(0,0,0,.35)}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html{scrollbar-color:#2a2f38 transparent}
+body{margin:0;color:var(--text);background:
+radial-gradient(900px 420px at 85% -120px,rgba(229,50,62,.13),transparent 60%),
+radial-gradient(700px 500px at -10% 0,rgba(255,255,255,.04),transparent 55%),
+var(--bg);
+font:15px/1.5 -apple-system,BlinkMacSystemFont,"SF Pro Text","Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+min-height:100vh}
+button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
+input,select,textarea{font:inherit;color:var(--text);background:var(--bg2);
+border:1px solid var(--line2);border-radius:10px;padding:9px 12px;min-height:40px}
+input:focus,select:focus,textarea:focus{outline:none;border-color:var(--red);
+box-shadow:0 0 0 3px var(--red-soft)}
+input[type=range]{padding:0;min-height:0;accent-color:var(--red);width:100%}
+::placeholder{color:var(--faint)}
+h1,h2,h3{margin:0;font-weight:700;letter-spacing:-.01em}
+p{margin:0}
+[hidden]{display:none!important}
+.brand{display:flex;align-items:center;gap:11px;min-width:0}
+.brand-mark{width:36px;height:36px;flex:none;border-radius:11px;display:grid;
+place-items:center;background:linear-gradient(145deg,#ff4757,#b80f1d);
+box-shadow:0 6px 18px rgba(229,50,62,.4);font-weight:800;font-size:17px;color:#fff}
+.brand-name{font-size:16px;font-weight:750;line-height:1.15;white-space:nowrap}
+.brand-sub{font-size:11.5px;color:var(--faint);line-height:1.2;white-space:nowrap}
+/* login + boot */
+.center-wrap{min-height:100dvh;display:grid;place-items:center;padding:20px}
+.login-card{width:100%;max-width:380px;background:linear-gradient(180deg,var(--panel2),var(--panel));
+border:1px solid var(--line);border-radius:22px;padding:30px 26px;box-shadow:var(--shadow)}
+.login-card .brand{flex-direction:column;text-align:center;gap:14px;margin-bottom:8px}
+.login-card .brand-mark{width:56px;height:56px;border-radius:17px;font-size:26px}
+.login-card h1{font-size:21px}
+.login-sub{color:var(--muted);font-size:13.5px;text-align:center;margin:6px 0 20px}
+.login-card input{width:100%;text-align:center;letter-spacing:.04em}
+.login-err{color:var(--red2);font-size:13px;min-height:20px;text-align:center;padding-top:8px}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;
+background:var(--panel3);border:1px solid var(--line2);border-radius:11px;
+padding:9px 16px;font-size:14px;font-weight:600;min-height:40px;transition:.15s}
+.btn:hover{border-color:rgba(255,255,255,.28)}
+.btn:active{transform:scale(.98)}
+.btn.primary{background:linear-gradient(180deg,#f03a47,#cf1a28);border-color:transparent;
+color:#fff;box-shadow:0 6px 18px rgba(229,50,62,.32)}
+.btn.primary:hover{filter:brightness(1.07)}
+.btn.danger{color:var(--red2);border-color:rgba(229,50,62,.45);background:var(--red-soft)}
+.btn.ghost{background:transparent;border-color:transparent;color:var(--muted)}
+.btn.ghost:hover{color:var(--text);background:var(--panel2)}
+.btn.block{width:100%}
+.btn.small{min-height:34px;padding:6px 12px;font-size:13px;border-radius:9px}
+.btn svg{width:16px;height:16px;flex:none}
+.skeleton{width:100%;max-width:880px}
+.sk{border-radius:14px;background:linear-gradient(100deg,var(--panel) 40%,var(--panel3) 50%,var(--panel) 60%);
+background-size:200% 100%;animation:shimmer 1.3s infinite;margin-bottom:14px}
+@keyframes shimmer{to{background-position:-200% 0}}
+/* app frame */
+#app{display:grid;grid-template-columns:238px minmax(0,1fr);min-height:100dvh}
+#sidebar{position:sticky;top:0;height:100dvh;display:flex;flex-direction:column;
+gap:6px;padding:20px 14px 16px;border-right:1px solid var(--line);
+background:rgba(10,11,14,.72);backdrop-filter:blur(14px)}
+#sidebar .brand{padding:2px 8px 18px}
+.nav-label{font-size:11px;font-weight:700;letter-spacing:.09em;text-transform:uppercase;
+color:var(--faint);padding:10px 10px 6px}
+.nav-btn{display:flex;align-items:center;gap:11px;width:100%;text-align:left;
+padding:10px 11px;border-radius:11px;color:var(--muted);font-size:14.5px;
+font-weight:550;transition:.13s;position:relative}
+.nav-btn svg{width:19px;height:19px;flex:none}
+.nav-btn:hover{color:var(--text);background:var(--panel2)}
+.nav-btn.active{color:#fff;background:linear-gradient(90deg,var(--red-soft),rgba(229,50,62,.04))}
+.nav-btn.active::before{content:"";position:absolute;left:-14px;top:9px;bottom:9px;
+width:3px;border-radius:3px;background:var(--red)}
+.nav-btn.active svg{color:var(--red2)}
+.sidebar-foot{margin-top:auto;padding-top:14px;border-top:1px solid var(--line);
+display:flex;flex-direction:column;gap:10px}
+#content{min-width:0;display:flex;flex-direction:column}
+#topbar{position:sticky;top:0;z-index:30;display:flex;align-items:center;gap:14px;
+padding:14px 24px;border-bottom:1px solid var(--line);
+background:rgba(8,9,11,.78);backdrop-filter:blur(16px)}
+#topbar .brand{display:none}
+.page-head{min-width:0;flex:1}
+.page-head h1{font-size:19px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.page-head p{font-size:12.5px;color:var(--faint);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.server-picker{display:flex;align-items:center;gap:9px;background:var(--panel);
+border:1px solid var(--line2);border-radius:12px;padding:5px 6px 5px 8px;min-height:44px}
+.server-picker select{background:transparent;border:0;min-height:0;padding:4px 2px;
+font-weight:600;font-size:14px;max-width:190px}
+.server-picker select:focus{box-shadow:none}
+.status-pill{display:flex;align-items:center;gap:8px;background:var(--panel);
+border:1px solid var(--line);border-radius:999px;padding:8px 13px;font-size:12.5px;
+color:var(--muted);white-space:nowrap;font-weight:550}
+.dot{width:8px;height:8px;border-radius:50%;background:var(--faint);flex:none}
+.dot.on{background:var(--green);box-shadow:0 0 0 3px rgba(52,201,142,.18)}
+.dot.warn{background:var(--amber);box-shadow:0 0 0 3px rgba(232,163,61,.16)}
+.dot.off{background:#565d68}
+.icon-btn{width:40px;height:40px;flex:none;display:grid;place-items:center;
+border-radius:11px;color:var(--muted);border:1px solid var(--line);background:var(--panel)}
+.icon-btn:hover{color:var(--text)}
+.icon-btn svg{width:17px;height:17px}
+#main{width:100%;max-width:1060px;margin:0 auto;padding:24px 24px 60px}
+#main.busy{opacity:.55;pointer-events:none;transition:opacity .15s}
+#bottomnav{display:none}
+/* cards + rows */
+.card{background:linear-gradient(180deg,var(--panel2),var(--panel));
+border:1px solid var(--line);border-radius:var(--radius);padding:18px;
+margin-bottom:16px;box-shadow:0 4px 18px rgba(0,0,0,.22)}
+.card.flush{padding:6px 18px}
+.card-head{display:flex;align-items:flex-start;gap:12px;margin-bottom:6px}
+.card-head h2{font-size:15.5px}
+.card-head p{font-size:13px;color:var(--muted);margin-top:2px}
+.card-head .spacer{flex:1}
+.grid{display:grid;gap:14px}
+.grid.stats{grid-template-columns:repeat(auto-fit,minmax(148px,1fr));margin-bottom:16px}
+.grid.bots{grid-template-columns:repeat(auto-fill,minmax(262px,1fr))}
+.grid.two{grid-template-columns:repeat(auto-fit,minmax(290px,1fr))}
+.stat{background:linear-gradient(180deg,var(--panel2),var(--panel));
+border:1px solid var(--line);border-radius:var(--radius);padding:16px}
+.stat .stat-top{display:flex;align-items:center;gap:8px;color:var(--faint);
+font-size:11.5px;font-weight:700;letter-spacing:.07em;text-transform:uppercase}
+.stat .stat-top svg{width:15px;height:15px;color:var(--red2)}
+.stat .stat-num{font-size:27px;font-weight:780;letter-spacing:-.02em;margin-top:7px;line-height:1.1}
+.stat .stat-sub{font-size:12.5px;color:var(--muted);margin-top:3px}
+.hero{display:flex;align-items:center;gap:16px;flex-wrap:wrap}
+.hero h2{font-size:20px}
+.hero .hero-sub{color:var(--muted);font-size:13.5px;margin-top:3px}
+.banner{display:flex;gap:11px;align-items:flex-start;border:1px solid rgba(232,163,61,.4);
+background:rgba(232,163,61,.09);border-radius:var(--radius);padding:14px 16px;
+margin-bottom:16px;font-size:13.5px}
+.banner svg{width:18px;height:18px;color:var(--amber);flex:none;margin-top:1px}
+.banner b{display:block}
+.banner span{color:var(--muted)}
+.toggle-row{display:flex;align-items:center;gap:14px;padding:13px 0;
+border-bottom:1px solid var(--line)}
+.toggle-row:last-child{border-bottom:0}
+.toggle-row .grow{flex:1;min-width:0}
+.row-label{font-weight:600;font-size:14.5px}
+.row-desc{font-size:12.8px;color:var(--muted);margin-top:1px}
+.switch{position:relative;width:48px;height:28px;flex:none;border-radius:999px;
+background:#2b3038;border:1px solid var(--line2);transition:.18s;padding:0}
+.switch::after{content:"";position:absolute;top:2px;left:2px;width:22px;height:22px;
+border-radius:50%;background:#c9ced6;transition:.18s}
+.switch[aria-checked="true"]{background:linear-gradient(180deg,#f03a47,#cf1a28);
+border-color:transparent}
+.switch[aria-checked="true"]::after{left:22px;background:#fff}
+.switch:disabled{opacity:.4}
+.segmented{display:inline-flex;background:var(--bg2);border:1px solid var(--line2);
+border-radius:11px;padding:3px;gap:2px;flex-wrap:wrap}
+.segmented button{padding:6px 13px;border-radius:8px;font-size:13px;font-weight:600;
+color:var(--muted);min-height:32px}
+.segmented button.active{background:var(--panel3);color:#fff;
+box-shadow:0 2px 8px rgba(0,0,0,.35)}
+.chips{display:flex;gap:8px;flex-wrap:wrap}
+.chip{display:inline-flex;align-items:center;gap:6px;background:var(--panel3);
+border:1px solid var(--line);border-radius:999px;padding:5px 11px;
+font-size:12.5px;font-weight:550;color:var(--muted)}
+.chip.on{color:#fff;border-color:rgba(229,50,62,.55);background:var(--red-soft)}
+button.chip:hover{color:var(--text)}
+.badge{display:inline-flex;align-items:center;gap:6px;border-radius:999px;
+padding:3px 9px;font-size:11.5px;font-weight:650;background:var(--panel3);
+color:var(--muted);border:1px solid var(--line);white-space:nowrap}
+.badge.green{color:#7fe3bb;border-color:rgba(52,201,142,.35);background:rgba(52,201,142,.1)}
+.badge.amber{color:#f5c67c;border-color:rgba(232,163,61,.35);background:rgba(232,163,61,.1)}
+.badge.red{color:#ff9aa2;border-color:rgba(229,50,62,.45);background:var(--red-soft)}
+.avatar{position:relative;flex:none;display:grid;place-items:center;overflow:hidden;
+border-radius:50%;background:linear-gradient(145deg,#2a2f38,#191d24);
+color:#d7dbe1;font-weight:750;border:1px solid var(--line2)}
+.avatar img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+.avatar.sq{border-radius:13px}
+.avatar-wrap{position:relative;flex:none}
+.avatar-wrap .dot{position:absolute;right:-1px;bottom:-1px;width:12px;height:12px;
+border:2.5px solid var(--panel);z-index:2}
+.empty{border:1.5px dashed var(--line2);border-radius:var(--radius);
+padding:34px 22px;text-align:center;color:var(--muted);margin-bottom:16px}
+.empty svg{width:30px;height:30px;color:var(--faint);margin-bottom:10px}
+.empty h3{color:var(--text);font-size:15px;margin-bottom:4px}
+.empty p{font-size:13.5px;max-width:420px;margin:0 auto}
+.toolbar{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-bottom:16px}
+.search{flex:1;min-width:180px;position:relative}
+.search svg{position:absolute;left:12px;top:50%;transform:translateY(-50%);
+width:16px;height:16px;color:var(--faint);pointer-events:none}
+.search input{width:100%;padding-left:37px;border-radius:12px;min-height:44px}
+.group-head{display:flex;align-items:center;gap:10px;margin:22px 2px 10px}
+.group-head:first-child{margin-top:2px}
+.group-head h3{font-size:13px;text-transform:uppercase;letter-spacing:.07em;color:var(--muted)}
+.group-head .line{flex:1;height:1px;background:var(--line)}
+.group-head .count{font-size:12px;color:var(--faint)}
+/* bot cards */
+.bot-card{background:linear-gradient(180deg,var(--panel2),var(--panel));
+border:1px solid var(--line);border-radius:var(--radius);padding:17px;
+display:flex;flex-direction:column;gap:12px}
+.bot-top{display:flex;gap:13px;align-items:center;min-width:0}
+.bot-name{font-weight:720;font-size:15.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.bot-sub{font-size:12.5px;color:var(--faint);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.bot-badges{display:flex;gap:6px;flex-wrap:wrap}
+.bot-meta{font-size:13px;color:var(--muted)}
+.bot-card .toggle-row{padding:9px 0}
+.schedule-row{display:flex;gap:8px}
+.schedule-row input{flex:1;min-width:0}
+.field-label{font-size:11.5px;font-weight:700;letter-spacing:.07em;
+text-transform:uppercase;color:var(--faint);margin-bottom:7px}
+.slider-row{display:flex;align-items:center;gap:13px}
+.slider-row input{flex:1}
+.slider-val{font-variant-numeric:tabular-nums;font-weight:650;font-size:13.5px;
+min-width:52px;text-align:right;color:var(--muted)}
+/* channel rows */
+.channel{background:linear-gradient(180deg,var(--panel2),var(--panel));
+border:1px solid var(--line);border-radius:var(--radius);margin-bottom:10px;overflow:hidden}
+.channel.blacklisted{border-color:rgba(229,50,62,.4)}
+.channel-head{display:flex;align-items:center;gap:11px;width:100%;text-align:left;
+padding:14px 16px;min-height:56px}
+.channel-hash{width:32px;height:32px;flex:none;display:grid;place-items:center;
+border-radius:9px;background:var(--panel3);color:var(--muted);font-weight:700}
+.channel-hash svg{width:16px;height:16px}
+.channel-name{font-weight:650;font-size:14.8px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.channel-sub{font-size:12px;color:var(--faint);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.channel-head .chev{margin-left:auto;color:var(--faint);flex:none;transition:.18s;display:grid}
+.channel-head .chev svg{width:18px;height:18px}
+.channel.open .chev{transform:rotate(180deg)}
+.channel-body{border-top:1px solid var(--line);padding:4px 16px 14px}
+.channel-body .toggle-row{padding:11px 0}
+.more-head{font-size:11.5px;font-weight:700;letter-spacing:.07em;text-transform:uppercase;
+color:var(--faint);margin:16px 0 4px}
+.stepper{display:inline-flex;align-items:center;gap:4px;background:var(--bg2);
+border:1px solid var(--line2);border-radius:11px;padding:3px}
+.stepper button{width:34px;height:34px;border-radius:8px;font-size:17px;color:var(--muted)}
+.stepper button:hover{background:var(--panel3);color:#fff}
+.stepper .step-val{min-width:34px;text-align:center;font-weight:700;font-variant-numeric:tabular-nums}
+.select-row{display:flex;align-items:center;gap:14px;padding:13px 0;border-bottom:1px solid var(--line)}
+.select-row:last-child{border-bottom:0}
+.select-row select{max-width:220px}
+.trait{margin-top:9px}
+.trait-top{display:flex;justify-content:space-between;font-size:12px;color:var(--muted);margin-bottom:5px}
+.trait-bar{height:6px;border-radius:6px;background:#262b33;overflow:hidden}
+.trait-fill{height:100%;border-radius:6px;background:linear-gradient(90deg,#b80f1d,var(--red2))}
+.roster{display:flex;flex-wrap:wrap;gap:9px}
+.roster-chip{display:flex;align-items:center;gap:9px;background:var(--panel3);
+border:1px solid var(--line);border-radius:999px;padding:5px 13px 5px 6px;
+font-size:13px;font-weight:600}
+.roster-chip:hover{border-color:var(--line2)}
+.roster-chip .sub{color:var(--faint);font-weight:500;font-size:12px}
+.stack{display:flex}
+.stack .avatar{border:2px solid var(--panel);margin-left:-9px}
+.stack .avatar:first-child{margin-left:0}
+.member-line{font-size:13px;color:var(--muted);line-height:1.65}
+.log-list{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12.8px}
+.log-row{display:flex;gap:10px;padding:9px 2px;border-bottom:1px solid var(--line);
+align-items:baseline;flex-wrap:wrap}
+.log-row:last-child{border-bottom:0}
+.log-time{color:var(--faint);flex:none;font-variant-numeric:tabular-nums}
+.log-kind{font-weight:700;color:var(--text)}
+.log-bot{color:#ff9aa2}
+.log-detail{color:var(--muted);word-break:break-word;flex:1;min-width:180px}
+.level{flex:none;font-size:10.5px;font-weight:800;letter-spacing:.06em;
+text-transform:uppercase;padding:2px 7px;border-radius:6px;background:var(--panel3);color:var(--muted)}
+.level.warn{color:#f5c67c;background:rgba(232,163,61,.13)}
+.level.error{color:#ff9aa2;background:var(--red-soft)}
+.level.debug{color:#8ea6c8}
+.note{font-size:12.8px;color:var(--faint);margin-top:10px}
+.note b{color:var(--muted)}
+ul.plain{margin:8px 0 0;padding-left:19px;color:var(--muted);font-size:13.8px}
+ul.plain li{margin:5px 0}
+#toast{position:fixed;left:50%;bottom:26px;transform:translate(-50%,16px);
+background:#1e232c;border:1px solid var(--line2);color:var(--text);
+border-radius:13px;padding:11px 18px;font-size:13.5px;font-weight:600;
+box-shadow:var(--shadow);opacity:0;pointer-events:none;transition:.22s;z-index:60;
+max-width:min(92vw,480px);text-align:center}
+#toast.show{opacity:1;transform:translate(-50%,0)}
+#toast.err{border-color:rgba(229,50,62,.55);color:#ffb3ba}
+.btn-row{display:flex;gap:9px;flex-wrap:wrap;align-items:center}
+.form-grid{display:grid;gap:12px;grid-template-columns:repeat(auto-fit,minmax(210px,1fr))}
+.form-grid .full{grid-column:1/-1}
+.form-grid label{display:block}
+.form-grid input,.form-grid select,.form-grid textarea{width:100%}
+textarea{border-radius:11px;padding:10px 12px;resize:vertical;min-height:64px}
+.kv{display:flex;justify-content:space-between;gap:14px;padding:9px 0;
+border-bottom:1px solid var(--line);font-size:13.8px}
+.kv:last-child{border-bottom:0}
+.kv .k{color:var(--muted)}
+.kv .v{font-weight:600;text-align:right;font-variant-numeric:tabular-nums}
+.leader-row{display:flex;align-items:center;gap:11px;padding:9px 0;border-bottom:1px solid var(--line)}
+.leader-row:last-child{border-bottom:0}
+.rank{width:24px;height:24px;flex:none;display:grid;place-items:center;border-radius:8px;
+background:var(--panel3);font-size:12px;font-weight:800;color:var(--muted)}
+.rank.first{background:var(--red-soft);color:#ff9aa2}
+.modal-backdrop{position:fixed;inset:0;z-index:70;background:rgba(4,5,7,.72);
+backdrop-filter:blur(6px);display:grid;place-items:end center;padding:0}
+.modal{width:100%;max-width:620px;max-height:88dvh;overflow:auto;
+background:linear-gradient(180deg,var(--panel2),var(--panel));
+border:1px solid var(--line2);border-radius:22px 22px 0 0;padding:22px;
+box-shadow:var(--shadow)}
+.modal-head{display:flex;align-items:flex-start;gap:12px;margin-bottom:14px}
+.modal-head h2{font-size:17px}
+.modal-head p{color:var(--muted);font-size:13px;margin-top:2px}
+.modal .close-x{margin-left:auto}
+.prewrap{white-space:pre-wrap;word-break:break-word;font-size:13.8px;color:var(--muted);
+background:var(--bg2);border:1px solid var(--line);border-radius:12px;padding:14px}
+.highlight{animation:hl 1.6s ease}
+@keyframes hl{0%,55%{box-shadow:0 0 0 3px var(--red-soft),0 0 0 1.5px var(--red)}100%{box-shadow:none}}
+.danger-zone{border-color:rgba(229,50,62,.35)}
+.search-results{margin-top:10px;display:flex;flex-direction:column;gap:6px}
+.search-hit{display:flex;align-items:center;gap:11px;text-align:left;width:100%;
+background:var(--panel3);border:1px solid var(--line);border-radius:12px;padding:11px 14px}
+.search-hit:hover{border-color:var(--line2)}
+.search-hit .where{margin-left:auto;font-size:11.5px;color:var(--faint);
+text-transform:uppercase;letter-spacing:.06em;font-weight:700;flex:none}
+@media(min-width:901px){.modal-backdrop{place-items:center;padding:24px}
+.modal{border-radius:22px}}
+@media(max-width:900px){
+#app{grid-template-columns:minmax(0,1fr)}
+#sidebar{display:none}
+#topbar{flex-wrap:wrap;padding:12px 16px;gap:10px}
+#topbar .brand{display:flex;flex:1}
+.page-head{display:none}
+.server-picker{order:5;flex:1 1 100%}
+.server-picker select{flex:1;max-width:none}
+.status-pill{padding:7px 11px}
+#main{padding:18px 15px 110px}
+#bottomnav{display:flex;position:fixed;left:0;right:0;bottom:0;z-index:40;
+overflow-x:auto;scrollbar-width:none;gap:2px;
+padding:8px 10px calc(8px + env(safe-area-inset-bottom));
+background:rgba(10,11,14,.88);backdrop-filter:blur(18px);
+border-top:1px solid var(--line)}
+#bottomnav::-webkit-scrollbar{display:none}
+#bottomnav .nav-btn{flex-direction:column;gap:3px;width:auto;flex:1 0 auto;
+padding:7px 10px;font-size:10.5px;border-radius:12px;text-align:center}
+#bottomnav .nav-btn svg{width:20px;height:20px}
+#bottomnav .nav-btn.active::before{display:none}
+#toast{bottom:calc(92px + env(safe-area-inset-bottom))}
+.grid.bots{grid-template-columns:1fr}
+.grid.stats{grid-template-columns:repeat(2,1fr)}
+.select-row{flex-wrap:wrap}
+.select-row select{max-width:none;flex:1}
+}
+@media(min-width:901px){.mobile-only{display:none!important}}
+</style></head><body>
+<div id="boot" class="center-wrap"><div class="skeleton" aria-label="Loading">
+<div class="sk" style="height:54px"></div><div class="sk" style="height:150px"></div>
+<div class="sk" style="height:110px"></div><div class="sk" style="height:110px"></div>
+</div></div>
+<div id="login" class="center-wrap" hidden><div class="login-card">
+<div class="brand"><div class="brand-mark">J</div>
+<div><h1>jarvis-army</h1><div class="brand-sub">control dashboard</div></div></div>
+<p class="login-sub">Enter your dashboard token to manage the army.</p>
+<input id="token" type="password" autocomplete="current-password"
+placeholder="Dashboard token" aria-label="Dashboard token">
+<div class="login-err" id="err" role="alert"></div>
+<button class="btn primary block" id="loginbtn">Open dashboard</button>
+<p class="note" style="text-align:center">The token is your DASHBOARD_TOKEN setting. It never leaves this server.</p>
+</div></div>
+<div id="app" hidden>
+<aside id="sidebar">
+<div class="brand"><div class="brand-mark">J</div>
+<div><div class="brand-name">jarvis-army</div>
+<div class="brand-sub" id="brand-sub">control dashboard</div></div></div>
+<div class="nav-label">Manage</div>
+<nav id="nav" aria-label="Dashboard"></nav>
+<div class="sidebar-foot">
+<div class="status-pill" id="side-status"></div>
+<button class="btn ghost" id="logout-side" style="justify-content:flex-start"></button>
+</div>
+</aside>
+<div id="content">
+<header id="topbar">
+<div class="brand"><div class="brand-mark">J</div>
+<div><div class="brand-name">jarvis-army</div>
+<div class="brand-sub" id="brand-sub-mobile">control dashboard</div></div></div>
+<div class="page-head"><h1 id="page-title">Overview</h1><p id="page-sub"></p></div>
+<div class="server-picker" id="server-picker"></div>
+<div class="status-pill" id="status-pill"></div>
+<button class="icon-btn" id="refresh" title="Refresh" aria-label="Refresh"></button>
+<button class="icon-btn mobile-only" id="logout-top" title="Log out" aria-label="Log out"></button>
+</header>
+<main id="main"></main>
+</div>
+<nav id="bottomnav" aria-label="Dashboard"></nav>
+</div>
+<noscript><div class="center-wrap"><p>This dashboard needs JavaScript.</p></div></noscript>
+<div id="toast" role="status"></div>
+<script nonce="${nonce}">${CLIENT_JS}</` + `script>
+</body></html>`;
 }
 
+export const pageHtml = dashboardPageHtml;
+
 const CLIENT_JS = `
-var S = null, CSRF = null, PAGE = 'pool';
+var S = null, CSRF = null, PAGE = 'overview', SERVER = 'all';
+var CH_SEARCH = '', CH_FILTER = 'all', BOT_SEARCH = '', BOT_FILTER = 'all';
+var USER_SEARCH = '', USER_SORT = 'recent';
+var EXPANDED = {}, EXPANDED_USER = {}, USER_CHANNEL = {};
+var LOGS = null, LOG_LEVEL = '', LOG_N = 100, LOG_LOADING = false;
+var SAVING = false, CREATE_MEMBERS = {}, PENDING_ANCHOR = null;
+
+var ICONS = {
+  overview: ['M3 3h7v7H3z', 'M14 3h7v7h-7z', 'M14 14h7v7h-7z', 'M3 14h7v7H3z'],
+  bots: ['M5 5h14v14H5z', 'M9.5 9.5h5v5h-5z', 'M9 2v3M15 2v3M9 19v3M15 19v3M2 9h3M2 15h3M19 9h3M19 15h3'],
+  users: ['M17 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2', 'M23 21v-2a4 4 0 0 0-3-3.87', 'M16 3.13a4 4 0 0 1 0 7.75'],
+  chat: ['M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z'],
+  voice: ['M12 2a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3z', 'M19 10v1a7 7 0 0 1-14 0v-1', 'M12 18v4'],
+  personalities: ['M12 3l1.9 4.6L18.5 9l-4.6 1.9L12 15.5l-1.9-4.6L5.5 9l4.6-1.4z', 'M19 15l.8 2 2 .8-2 .8-.8 2-.8-2-2-.8 2-.8z'],
+  groups: ['M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2', 'M23 21v-2a4 4 0 0 0-3-3.87', 'M16 3.13a4 4 0 0 1 0 7.75'],
+  religion: ['M2 4h6a4 4 0 0 1 4 4v12a3 3 0 0 0-3-3H2z', 'M22 4h-6a4 4 0 0 0-4 4v12a3 3 0 0 1 3-3h7z'],
+  logs: ['M4 6h16', 'M4 12h16', 'M4 18h10'],
+  settings: ['M4 21v-7', 'M4 10V3', 'M12 21v-9', 'M12 8V3', 'M20 21v-5', 'M20 12V3', 'M1.5 14h5', 'M9.5 8h5', 'M17.5 16h5'],
+  refresh: ['M23 4v6h-6', 'M1 20v-6h6', 'M3.5 9a9 9 0 0 1 14.9-3.4L23 10', 'M1 14l4.6 4.4A9 9 0 0 0 20.5 15'],
+  logout: ['M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4', 'M16 17l5-5-5-5', 'M21 12H9'],
+  search: ['M21 21l-4.35-4.35'],
+  chevron: ['M6 9l6 6 6-6'],
+  shield: ['M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z'],
+  activity: ['M22 12h-4l-3 9L9 3l-3 9H2'],
+  zap: ['M13 2L3 14h7l-1 8 10-12h-7z'],
+  flame: ['M12 22c4 0 7-2.9 7-6.8 0-3-2-5.2-3.5-7C14 6.5 13 4.5 13 2c-3 2-5 4.6-5 7-1-.7-1.7-1.7-2-3-1.2 1.4-2 3.4-2 5.2C4 15.4 7.6 22 12 22z'],
+  eye: ['M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z'],
+  alert: ['M10.3 3.9L1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z', 'M12 9v4', 'M12 17h.01'],
+  moon: ['M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z'],
+  sun: ['M12 17a5 5 0 1 0 0-10 5 5 0 0 0 0 10z', 'M12 1v2M12 21v2M4.2 4.2l1.4 1.4M18.4 18.4l1.4 1.4M1 12h2M21 12h2M4.2 19.8l1.4-1.4M18.4 5.6l1.4-1.4'],
+  hash: ['M4 9h16', 'M4 15h16', 'M10 3L8 21', 'M16 3l-2 18'],
+  volume: ['M11 5L6 9H2v6h4l5 4z', 'M15.5 8.5a5 5 0 0 1 0 7', 'M18.5 5.5a9 9 0 0 1 0 13'],
+  heart: ['M20.8 4.6a5.5 5.5 0 0 0-7.8 0L12 5.6l-1-1a5.5 5.5 0 0 0-7.8 7.8l1 1L12 21.2l7.8-7.8 1-1a5.5 5.5 0 0 0 0-7.8z'],
+  star: ['M12 2l3.1 6.3 6.9 1-5 4.9 1.2 6.8L12 17.8 5.8 21 7 14.2 2 9.3l6.9-1z'],
+  x: ['M18 6L6 18', 'M6 6l12 12'],
+  plus: ['M12 5v14', 'M5 12h14'],
+  send: ['M22 2L11 13', 'M22 2l-7 20-4-9-9-4z'],
+  database: ['M12 8c4.97 0 9-1.34 9-3s-4.03-3-9-3-9 1.34-9 3 4.03 3 9 3z', 'M3 5v14c0 1.66 4.03 3 9 3s9-1.34 9-3V5', 'M3 12c0 1.66 4.03 3 9 3s9-1.34 9-3'],
+  bell: ['M18 8a6 6 0 1 0-12 0c0 7-3 9-3 9h18s-3-2-3-9', 'M13.7 21a2 2 0 0 1-3.4 0'],
+  trash: ['M3 6h18', 'M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2', 'M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6']
+};
+var ICON_CIRCLES = {
+  users: [[9, 7, 4]], groups: [[9, 7, 4]], search: [[11, 11, 7]],
+  eye: [[12, 12, 3]]
+};
+
 function el(tag, cls, text) {
   var n = document.createElement(tag);
   if (cls) n.className = cls;
   if (text != null) n.textContent = text;
   return n;
 }
-function toast(msg) {
+function icon(name) {
+  var svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('fill', 'none');
+  svg.setAttribute('stroke', 'currentColor');
+  svg.setAttribute('stroke-width', '2');
+  svg.setAttribute('stroke-linecap', 'round');
+  svg.setAttribute('stroke-linejoin', 'round');
+  svg.setAttribute('aria-hidden', 'true');
+  (ICONS[name] || ICONS.activity).forEach(function (d) {
+    var path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    path.setAttribute('d', d);
+    svg.appendChild(path);
+  });
+  (ICON_CIRCLES[name] || []).forEach(function (c) {
+    var circle = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
+    circle.setAttribute('cx', c[0]); circle.setAttribute('cy', c[1]);
+    circle.setAttribute('r', c[2]);
+    svg.appendChild(circle);
+  });
+  return svg;
+}
+var toastTimer = null;
+function toast(msg, isErr) {
   var t = document.getElementById('toast');
-  t.textContent = msg; t.style.display = 'block';
-  setTimeout(function () { t.style.display = 'none'; }, 2600);
+  t.textContent = msg;
+  t.className = 'show' + (isErr ? ' err' : '');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(function () { t.className = ''; }, 3200);
 }
 function api(path, opts) {
   opts = opts || {};
@@ -508,295 +1561,2436 @@ function api(path, opts) {
     return r.json().catch(function () { return {}; }).then(function (body) {
       return { status: r.status, body: body };
     });
+  }).catch(function () { return { status: 0, body: {} }; });
+}
+function busy(on) {
+  SAVING = on;
+  document.getElementById('main').classList.toggle('busy', on);
+}
+function refreshSettings() {
+  return api('/api/settings').then(function (r) {
+    if (r.status === 200) { S = r.body.settings; CSRF = r.body.csrfToken || CSRF; }
+    render();
   });
 }
-function save(patch) {
+function save(patch, quiet) {
+  busy(true);
   return api('/api/settings', {
     method: 'POST', body: JSON.stringify({ patch: patch })
   }).then(function (r) {
+    busy(false);
     if (r.status === 200) {
       S = r.body.settings; CSRF = r.body.csrfToken || CSRF;
-      toast('saved'); render();
+      if (!quiet) toast('Saved');
+      render();
     } else {
-      toast('not saved: ' + ((r.body.errors || [r.body.error || r.status]).join(', ')));
+      toast('Not saved: ' + ((r.body.errors
+        || [r.body.error || 'error ' + r.status]).join(', ')), true);
+      render();
     }
   });
 }
-function toggle(label, hint, value, onChange) {
-  var row = el('div', 'row');
-  var left = el('div');
-  left.appendChild(el('div', 'label', label));
-  if (hint) left.appendChild(el('div', 'hint', hint));
-  var btn = el('button', value ? 'on' : '', value ? 'On' : 'Off');
-  btn.onclick = function () { onChange(!value); };
-  row.appendChild(left); row.appendChild(btn);
-  return row;
+function act(action, params, opts) {
+  opts = opts || {};
+  if (opts.confirmMsg && !confirm(opts.confirmMsg)) return Promise.resolve();
+  busy(true);
+  return api('/api/action', {
+    method: 'POST',
+    body: JSON.stringify({ action: action, params: params || {} })
+  }).then(function (r) {
+    busy(false);
+    if (r.status === 501) {
+      toast('That action is not wired up on the server yet', true);
+      return r;
+    }
+    if (r.status !== 200) {
+      toast('Failed: ' + ((r.body.errors
+        || [r.body.error || 'error ' + r.status]).join(', ')), true);
+      return r;
+    }
+    if (opts.showData) showDataModal(opts.showData, r.body.data);
+    else toast(opts.successMsg || 'Done');
+    if (opts.onDone) opts.onDone(r.body.data);
+    if (opts.reload !== false) return refreshSettings().then(function () { return r; });
+    render();
+    return r;
+  });
 }
-function section(id, title, sub) {
-  var s = el('section', id === PAGE ? 'active' : '');
-  s.id = 'page-' + id;
-  s.appendChild(el('h2', '', title));
-  s.appendChild(el('p', 'sub', sub || ''));
-  return s;
+function showDataModal(title, data) {
+  var lines = [];
+  function walk(v, prefix) {
+    if (v == null) return;
+    if (typeof v === 'string' || typeof v === 'number'
+      || typeof v === 'boolean') {
+      lines.push(prefix ? prefix + ': ' + v : String(v));
+    } else if (Array.isArray(v)) {
+      if (!v.length) lines.push(prefix ? prefix + ': (empty)' : '(empty)');
+      v.forEach(function (item) { walk(item, prefix); });
+    } else if (typeof v === 'object') {
+      Object.keys(v).forEach(function (k) {
+        if (k === 'ok') return;
+        walk(v[k], prefix ? prefix + ' ' + k : k);
+      });
+    }
+  }
+  walk(data, '');
+  var body = el('div', 'prewrap',
+    lines.length ? lines.join('\\n') : 'Nothing stored.');
+  modal(title, '', body);
 }
-function botPatch(id, fields) {
+function modal(title, sub, bodyEl) {
+  closeModal();
+  var backdrop = el('div', 'modal-backdrop');
+  backdrop.id = 'modal-backdrop';
+  var box = el('div', 'modal');
+  var head = el('div', 'modal-head');
+  var titles = el('div');
+  titles.appendChild(el('h2', '', title));
+  if (sub) titles.appendChild(el('p', '', sub));
+  var close = el('button', 'icon-btn close-x');
+  close.appendChild(icon('x'));
+  close.setAttribute('aria-label', 'Close');
+  close.onclick = closeModal;
+  head.appendChild(titles); head.appendChild(close);
+  box.appendChild(head); box.appendChild(bodyEl);
+  backdrop.appendChild(box);
+  backdrop.onclick = function (e) { if (e.target === backdrop) closeModal(); };
+  document.body.appendChild(backdrop);
+}
+function closeModal() {
+  var old = document.getElementById('modal-backdrop');
+  if (old) old.remove();
+}
+document.addEventListener('keydown', function (e) {
+  if (e.key === 'Escape') closeModal();
+});
+
+// --- data helpers -----------------------------------------------------
+function bots() { return S.bots || []; }
+function botById(id) {
+  return bots().filter(function (b) { return b.id === id; })[0] || null;
+}
+function botName(bot) {
+  return bot ? (bot.displayName || bot.label || bot.id) : 'unknown bot';
+}
+function botStatus(bot) {
+  if (!bot.enabled) return { label: 'disabled', cls: 'red', dot: 'off' };
+  if (!bot.online) return { label: 'offline', cls: '', dot: 'off' };
+  if (bot.asleep) return { label: 'asleep', cls: 'amber', dot: 'warn' };
+  return { label: 'online', cls: 'green', dot: 'on' };
+}
+function serversList() {
+  var byId = {};
+  (S.servers || []).forEach(function (srv) { byId[srv.id] = srv; });
+  Object.keys(S.guilds || {}).forEach(function (id) {
+    if (!byId[id]) {
+      byId[id] = {
+        id: id, name: S.guilds[id].name || 'Server',
+        iconUrl: S.guilds[id].iconUrl || null, memberCount: null,
+        channels: []
+      };
+    }
+  });
+  return Object.keys(byId).map(function (id) { return byId[id]; })
+    .sort(function (a, b) { return a.name.localeCompare(b.name); });
+}
+function serverById(id) {
+  return serversList().filter(function (s) { return s.id === id; })[0] || null;
+}
+function guildCfg(id) { return (S.guilds || {})[id] || {}; }
+function accessOf(guildId) {
+  return guildCfg(guildId).channelAccess
+    || { mode: 'all', text: [], voice: [], blacklist: [] };
+}
+var TEXT_TYPES = ['text', 'announcement', 'public-thread',
+  'private-thread', 'announcement-thread', 'forum', 'media', null];
+function isVoiceType(type) { return type === 'voice' || type === 'stage'; }
+function channelList() {
+  var byId = {};
+  serversList().forEach(function (srv) {
+    (srv.channels || []).forEach(function (ch) {
+      byId[ch.id] = {
+        id: ch.id, name: ch.name, type: ch.type,
+        parentName: ch.parentName, guildId: srv.id, guildName: srv.name
+      };
+    });
+  });
+  Object.keys(S.channels || {}).forEach(function (id) {
+    var cfg = S.channels[id];
+    var base = byId[id] || { id: id };
+    base.name = base.name || cfg.name || null;
+    base.type = base.type || cfg.type || null;
+    base.guildId = base.guildId || cfg.guildId || null;
+    base.guildName = base.guildName || cfg.guildName
+      || (base.guildId && serverById(base.guildId)
+        ? serverById(base.guildId).name : null);
+    base.parentName = base.parentName || null;
+    base.configured = true;
+    base.blacklistedFlag = Boolean(cfg.blacklisted);
+    byId[id] = base;
+  });
+  return Object.keys(byId).map(function (id) {
+    var ch = byId[id];
+    ch.name = ch.name || 'Unnamed channel';
+    ch.blacklisted = Boolean(ch.blacklistedFlag)
+      || (ch.guildId
+        && (accessOf(ch.guildId).blacklist || []).indexOf(ch.id) >= 0);
+    return ch;
+  }).filter(function (ch) { return ch.type !== 'category'; })
+    .sort(function (a, b) {
+      return String(a.guildName || '').localeCompare(String(b.guildName || ''))
+        || String(a.parentName || '').localeCompare(String(b.parentName || ''))
+        || a.name.localeCompare(b.name);
+    });
+}
+function visibleChannels(kind) {
+  return channelList().filter(function (ch) {
+    if (SERVER !== 'all' && ch.guildId !== SERVER) return false;
+    if (kind === 'voice') return isVoiceType(ch.type);
+    if (kind === 'text') return !isVoiceType(ch.type);
+    return true;
+  });
+}
+function fmtNum(n) {
+  if (n == null) return '\\u2014';
+  return Number(n).toLocaleString('en-US');
+}
+function fmtUptime(sec) {
+  if (sec == null) return null;
+  sec = Math.floor(sec);
+  var d = Math.floor(sec / 86400), h = Math.floor(sec % 86400 / 3600);
+  var m = Math.floor(sec % 3600 / 60);
+  if (d) return d + 'd ' + h + 'h';
+  if (h) return h + 'h ' + m + 'm';
+  return Math.max(1, m) + 'm';
+}
+function fmtAgo(iso) {
+  if (!iso) return 'never seen';
+  var then = new Date(iso).getTime();
+  if (!isFinite(then)) return 'last seen unknown';
+  var diff = Math.max(0, Date.now() - then);
+  var mins = Math.floor(diff / 60000);
+  if (mins < 2) return 'just now';
+  if (mins < 60) return mins + 'm ago';
+  var hours = Math.floor(mins / 60);
+  if (hours < 24) return hours + 'h ago';
+  var days = Math.floor(hours / 24);
+  if (days < 30) return days + 'd ago';
+  return new Date(iso).toLocaleDateString();
+}
+function fmtDateTime(iso) {
+  if (!iso) return 'unknown date';
+  var d = new Date(iso);
+  if (!isFinite(d.getTime())) return String(iso).slice(0, 40);
+  return d.toLocaleDateString() + ' '
+    + d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+}
+function fmtBytes(n) {
+  if (n == null) return '';
+  if (n < 1024) return n + ' B';
+  if (n < 1048576) return (n / 1024).toFixed(1) + ' KB';
+  return (n / 1048576).toFixed(1) + ' MB';
+}
+function patchChannel(id, fields) {
+  var patch = { channels: {} };
+  patch.channels[id] = fields;
+  return save(patch);
+}
+function patchGuild(id, fields) {
+  var patch = { guilds: {} };
+  patch.guilds[id] = fields;
+  return save(patch);
+}
+function patchBot(id, fields) {
   var entry = { id: id };
   Object.assign(entry, fields);
   return save({ bots: [entry] });
 }
-function botsTable(mode) {
-  var table = el('table');
-  var head = el('tr');
-  var cols = mode === 'voice'
-    ? ['Bot', 'Online', 'Ears (!listen)']
-    : ['Bot', 'Online', 'Schedule (always | off | 18-2)', ''];
-  cols.forEach(function (c) { head.appendChild(el('th', '', c)); });
-  table.appendChild(head);
-  (S.bots || []).forEach(function (bot) {
-    var tr = el('tr');
-    tr.appendChild(el('td', '', bot.displayName || bot.label));
-    tr.appendChild(el('td', '', bot.online ? (bot.asleep ? 'asleep' : 'awake') : 'offline'));
-    if (mode === 'voice') {
-      var td = el('td');
-      var btn = el('button', bot.listener ? 'on' : '', bot.listener ? 'On' : 'Off');
-      btn.onclick = function () { botPatch(bot.id, { listener: !bot.listener }); };
-      td.appendChild(btn); tr.appendChild(td);
-    } else {
-      var td2 = el('td');
-      var input = el('input');
-      input.value = bot.schedule || 'always';
-      input.size = 16;
-      td2.appendChild(input); tr.appendChild(td2);
-      var td3 = el('td');
-      var saveBtn = el('button', '', 'Save');
-      saveBtn.onclick = function () {
-        botPatch(bot.id, { schedule: input.value.trim() || 'always' });
-      };
-      td3.appendChild(saveBtn); tr.appendChild(td3);
-    }
-    table.appendChild(tr);
-  });
-  if (!(S.bots || []).length) {
-    var tr2 = el('tr');
-    var td4 = el('td', '', 'no bots in pool');
-    td4.colSpan = cols.length; tr2.appendChild(td4); table.appendChild(tr2);
+function patchUser(id, controls) {
+  return save({ users: [{ id: id, controls: controls }] });
+}
+
+// --- components -------------------------------------------------------
+function badge(text, cls) { return el('span', 'badge ' + (cls || ''), text); }
+function safeImg(url) {
+  return typeof url === 'string'
+    && (url.indexOf('https://cdn.discordapp.com/') === 0
+      || url.indexOf('https://media.discordapp.net/') === 0);
+}
+function avatarEl(name, url, size, square) {
+  var wrap = el('span', 'avatar-wrap');
+  var box = el('span', 'avatar' + (square ? ' sq' : ''),
+    (name || '?').trim().charAt(0).toUpperCase() || '?');
+  box.style.width = size + 'px'; box.style.height = size + 'px';
+  box.style.fontSize = Math.round(size * 0.42) + 'px';
+  if (safeImg(url)) {
+    var img = document.createElement('img');
+    img.src = url; img.alt = ''; img.loading = 'lazy';
+    img.onerror = function () { img.remove(); };
+    box.appendChild(img);
   }
-  return table;
+  wrap.appendChild(box);
+  return wrap;
+}
+function botAvatar(bot, size) {
+  var wrap = avatarEl(botName(bot), bot.avatarUrl, size);
+  var dot = el('span', 'dot ' + botStatus(bot).dot);
+  wrap.appendChild(dot);
+  return wrap;
+}
+function btn(label, cls, onclick, iconName) {
+  var b = el('button', 'btn ' + (cls || ''));
+  if (iconName) b.appendChild(icon(iconName));
+  if (label) b.appendChild(el('span', '', label));
+  b.onclick = onclick;
+  return b;
+}
+function card(anchor) {
+  var c = el('div', 'card');
+  if (anchor) c.dataset.anchor = anchor;
+  return c;
+}
+function cardHead(title, desc) {
+  var head = el('div', 'card-head');
+  var titles = el('div');
+  titles.appendChild(el('h2', '', title));
+  if (desc) titles.appendChild(el('p', '', desc));
+  head.appendChild(titles);
+  head.appendChild(el('div', 'spacer'));
+  return head;
+}
+function switchBtn(value, onChange, label) {
+  var sw = el('button', 'switch');
+  sw.setAttribute('role', 'switch');
+  sw.setAttribute('aria-checked', value ? 'true' : 'false');
+  if (label) sw.setAttribute('aria-label', label);
+  sw.onclick = function () { onChange(!value); };
+  return sw;
+}
+function toggleRow(label, desc, value, onChange, anchor) {
+  var row = el('div', 'toggle-row');
+  if (anchor) row.dataset.anchor = anchor;
+  var grow = el('div', 'grow');
+  grow.appendChild(el('div', 'row-label', label));
+  if (desc) grow.appendChild(el('div', 'row-desc', desc));
+  row.appendChild(grow);
+  row.appendChild(switchBtn(value, onChange, label));
+  return row;
+}
+function segmented(options, current, onChange) {
+  var wrap = el('div', 'segmented');
+  options.forEach(function (opt) {
+    var b = el('button', opt.value === current ? 'active' : '', opt.label);
+    b.onclick = function () { if (opt.value !== current) onChange(opt.value); };
+    wrap.appendChild(b);
+  });
+  return wrap;
+}
+function selectEl(options, current, onChange, label) {
+  var sel = document.createElement('select');
+  if (label) sel.setAttribute('aria-label', label);
+  var has = options.some(function (o) { return String(o.value) === String(current); });
+  if (!has && current != null && current !== '') {
+    options = [{ value: current, label: String(current) }].concat(options);
+  }
+  options.forEach(function (opt) {
+    var o = el('option', '', opt.label);
+    o.value = opt.value == null ? '' : String(opt.value);
+    if (String(opt.value) === String(current)) o.selected = true;
+    sel.appendChild(o);
+  });
+  sel.onchange = function () { onChange(sel.value); };
+  return sel;
+}
+function sliderRow(label, desc, min, max, step, value, format, onChange) {
+  var wrap = el('div');
+  wrap.style.padding = '11px 0';
+  wrap.appendChild(el('div', 'row-label', label));
+  if (desc) wrap.appendChild(el('div', 'row-desc', desc));
+  var row = el('div', 'slider-row');
+  row.style.marginTop = '8px';
+  var input = document.createElement('input');
+  input.type = 'range'; input.min = min; input.max = max; input.step = step;
+  input.value = value;
+  input.setAttribute('aria-label', label);
+  var val = el('span', 'slider-val', format(Number(value)));
+  input.oninput = function () { val.textContent = format(Number(input.value)); };
+  input.onchange = function () { onChange(Number(input.value)); };
+  row.appendChild(input); row.appendChild(val);
+  wrap.appendChild(row);
+  return wrap;
+}
+function stepperRow(label, desc, value, min, max, onChange) {
+  var row = el('div', 'select-row');
+  var grow = el('div', 'grow');
+  grow.style.flex = '1';
+  grow.appendChild(el('div', 'row-label', label));
+  if (desc) grow.appendChild(el('div', 'row-desc', desc));
+  row.appendChild(grow);
+  var stepper = el('div', 'stepper');
+  var minus = el('button', '', '\\u2212');
+  minus.setAttribute('aria-label', 'Decrease ' + label);
+  minus.onclick = function () { if (value > min) onChange(value - 1); };
+  var plus = el('button', '', '+');
+  plus.setAttribute('aria-label', 'Increase ' + label);
+  plus.onclick = function () { if (value < max) onChange(value + 1); };
+  stepper.appendChild(minus);
+  stepper.appendChild(el('span', 'step-val', String(value)));
+  stepper.appendChild(plus);
+  row.appendChild(stepper);
+  return row;
+}
+function emptyState(iconName, title, desc) {
+  var box = el('div', 'empty');
+  box.appendChild(icon(iconName));
+  box.appendChild(el('h3', '', title));
+  box.appendChild(el('p', '', desc));
+  return box;
+}
+function groupHead(title, count) {
+  var head = el('div', 'group-head');
+  head.appendChild(el('h3', '', title));
+  head.appendChild(el('div', 'line'));
+  if (count != null) head.appendChild(el('span', 'count', String(count)));
+  return head;
+}
+function field(label, control, full) {
+  var wrap = el('label', full ? 'full' : '');
+  wrap.appendChild(el('div', 'field-label', label));
+  wrap.appendChild(control);
+  return wrap;
+}
+function textInput(placeholder, value, type) {
+  var input = document.createElement('input');
+  input.type = type || 'text';
+  input.placeholder = placeholder || '';
+  if (value != null) input.value = value;
+  if (type === 'password') input.autocomplete = 'new-password';
+  return input;
+}
+function channelSelect(kind, selected, label, guildId) {
+  var sel = document.createElement('select');
+  sel.setAttribute('aria-label', label || 'Channel');
+  var list = channelList().filter(function (ch) {
+    if (guildId && ch.guildId !== guildId) return false;
+    if (!guildId && SERVER !== 'all' && ch.guildId !== SERVER) return false;
+    return kind === 'voice' ? isVoiceType(ch.type) : !isVoiceType(ch.type);
+  });
+  if (!list.length) {
+    var none = el('option', '', 'No channels found');
+    none.value = '';
+    sel.appendChild(none);
+    return sel;
+  }
+  var groups = {};
+  list.forEach(function (ch) {
+    var key = ch.guildName || 'Channels';
+    groups[key] = groups[key] || [];
+    groups[key].push(ch);
+  });
+  Object.keys(groups).forEach(function (key) {
+    var parent = sel;
+    if (Object.keys(groups).length > 1) {
+      parent = document.createElement('optgroup');
+      parent.label = key;
+      sel.appendChild(parent);
+    }
+    groups[key].forEach(function (ch) {
+      var o = el('option', '',
+        (kind === 'voice' ? '' : '#') + ch.name
+        + (ch.parentName ? '  \\u00b7  ' + ch.parentName : ''));
+      o.value = ch.id;
+      o.title = ch.id;
+      if (ch.id === selected) o.selected = true;
+      parent.appendChild(o);
+    });
+  });
+  return sel;
+}
+function botSelect(selected, anyLabel) {
+  var options = [];
+  if (anyLabel) options.push({ value: '', label: anyLabel });
+  bots().forEach(function (bot) {
+    options.push({ value: bot.id, label: botName(bot) });
+  });
+  return selectEl(options, selected || (options[0] && options[0].value),
+    function () {}, 'Bot');
+}
+function searchBox(placeholder, value, onInput) {
+  var wrap = el('div', 'search');
+  wrap.appendChild(icon('search'));
+  var input = textInput(placeholder, value);
+  input.setAttribute('aria-label', placeholder);
+  input.oninput = function () { onInput(input.value); };
+  wrap.appendChild(input);
+  return wrap;
+}
+
+// --- shell ------------------------------------------------------------
+var PAGE_TITLES = {
+  overview: ['Overview', 'Status, today\\u2019s numbers and quick toggles'],
+  bots: ['Bots', 'The pool: enable, ears, schedules and voices'],
+  users: ['Users', 'People the army knows'],
+  chat: ['Chat', 'Per-channel behavior, by channel name'],
+  voice: ['Voice', 'Auto-join voice, join-to-create and ears'],
+  personalities: ['Personalities', 'Archetype and dialect per bot'],
+  groups: ['Groups', 'Squads, leaders and presets'],
+  religion: ['Religion', 'Sourced, respectful religion answers'],
+  logs: ['Logs', 'Recent events from the army'],
+  settings: ['Settings', 'Global switches, systems and safety nets']
+};
+function goPage(page, anchor) {
+  PAGE = page;
+  PENDING_ANCHOR = anchor || null;
+  render();
+  if (!anchor) window.scrollTo(0, 0);
+  if (page === 'logs' && !LOGS) loadLogs();
+}
+function renderNav() {
+  var cats = S.categories && S.categories.length ? S.categories
+    : Object.keys(PAGE_TITLES).map(function (id) {
+      return { id: id, label: PAGE_TITLES[id][0] };
+    });
+  ['nav', 'bottomnav'].forEach(function (navId) {
+    var nav = document.getElementById(navId);
+    nav.textContent = '';
+    cats.forEach(function (cat) {
+      var b = el('button', 'nav-btn' + (cat.id === PAGE ? ' active' : ''));
+      b.appendChild(icon(cat.id));
+      b.appendChild(el('span', '', cat.label));
+      if (cat.description) b.title = cat.description;
+      b.onclick = function () { goPage(cat.id); };
+      nav.appendChild(b);
+    });
+  });
+}
+function renderHeader() {
+  var meta = S.meta || {};
+  var version = meta.version
+    ? (String(meta.version).charAt(0) === 'v'
+      ? meta.version : 'v' + meta.version)
+    : null;
+  var sub = version ? 'control dashboard \\u00b7 ' + version
+    : 'control dashboard';
+  document.getElementById('brand-sub').textContent = sub;
+  document.getElementById('brand-sub-mobile').textContent = sub;
+  var titles = PAGE_TITLES[PAGE] || [PAGE, ''];
+  document.getElementById('page-title').textContent = titles[0];
+  document.getElementById('page-sub').textContent = titles[1];
+
+  var picker = document.getElementById('server-picker');
+  picker.textContent = '';
+  var servers = serversList();
+  if (SERVER !== 'all' && !serverById(SERVER)) SERVER = 'all';
+  var current = SERVER === 'all' ? null : serverById(SERVER);
+  picker.appendChild(avatarEl(current ? current.name : 'All servers',
+    current ? current.iconUrl : null, 30, true));
+  var sel = document.createElement('select');
+  sel.setAttribute('aria-label', 'Server');
+  var allOpt = el('option', '', 'All servers');
+  allOpt.value = 'all';
+  if (SERVER === 'all') allOpt.selected = true;
+  sel.appendChild(allOpt);
+  servers.forEach(function (srv) {
+    var o = el('option', '', srv.name);
+    o.value = srv.id;
+    if (srv.id === SERVER) o.selected = true;
+    sel.appendChild(o);
+  });
+  sel.onchange = function () { SERVER = sel.value; render(); };
+  picker.appendChild(sel);
+
+  var st = S.status || {};
+  var online = st.online != null ? st.online
+    : bots().filter(function (b) { return b.online; }).length;
+  var total = st.total != null ? st.total : bots().length;
+  var parts = [online + '/' + total + ' online'];
+  var up = fmtUptime(meta.uptimeSec);
+  if (up) parts.push('up ' + up);
+  if (version) parts.push(version);
+  ['status-pill', 'side-status'].forEach(function (id) {
+    var pill = document.getElementById(id);
+    pill.textContent = '';
+    pill.appendChild(el('span',
+      'dot ' + (S.quiet ? 'warn' : online ? 'on' : 'off')));
+    pill.appendChild(el('span', '',
+      (S.quiet ? 'quiet \\u00b7 ' : '') + parts.join(' \\u00b7 ')));
+  });
 }
 function render() {
-  var nav = document.getElementById('nav');
-  nav.textContent = '';
-  S.categories.forEach(function (cat) {
-    var b = el('button', cat.id === PAGE ? 'active' : '', cat.label);
-    b.title = cat.description;
-    b.onclick = function () { PAGE = cat.id; render(); };
-    nav.appendChild(b);
-  });
-  var st = S.status || {};
-  document.getElementById('statusline').textContent =
-    (st.online != null ? st.online + '/' + (st.total != null ? st.total : '?')
-      + ' bots online' : '')
-    + (st.inVoice != null ? ' · ' + st.inVoice + ' in voice' : '')
-    + (st.ears ? ' · ears: ' + st.ears : '');
+  if (!S) return;
+  var scrollY = window.scrollY;
+  renderNav();
+  renderHeader();
   var main = document.getElementById('main');
   main.textContent = '';
-  var g = S.global || {}, a = S.automation || {};
-
-  var pool = section('pool', 'Pool', 'army status summary');
-  Object.keys(st).forEach(function (k) {
-    var row = el('div', 'row');
-    row.appendChild(el('span', 'label', k));
-    row.appendChild(el('span', '', String(st[k])));
-    pool.appendChild(row);
-  });
-  if (!Object.keys(st).length) pool.appendChild(el('p', 'sub', 'no status reported'));
-  main.appendChild(pool);
-
-  var chat = section('chat', 'Chat', 'global defaults + per-channel settings');
-  chat.appendChild(toggle('Interaction default',
-    'people can wake bots in new channels', g.interactDefault !== false,
-    function (v) { save({ global: { interactDefault: v } }); }));
-  Object.keys(S.channels || {}).forEach(function (id) {
-    var c = S.channels[id];
-    var row = el('div', 'row');
-    row.appendChild(el('span', 'label', '#' + id));
-    var controls = el('span');
-    [['interact', 'Interact'], ['reply', 'Ambient'], ['react', 'React'],
-     ['speakReplies', 'Speak'], ['revival', 'Revival']].forEach(function (pair) {
-      var b = el('button', c[pair[0]] ? 'on' : '', pair[1]);
-      b.style.marginLeft = '6px';
-      b.onclick = function () {
-        var patch = { channels: {} };
-        patch.channels[id] = {};
-        patch.channels[id][pair[0]] = !c[pair[0]];
-        save(patch);
-      };
-      controls.appendChild(b);
-    });
-    var vibe = el('select');
-    ['chill', 'normal', 'chaotic'].forEach(function (v) {
-      var o = el('option', '', v); o.value = v;
-      if (c.vibe === v) o.selected = true;
-      vibe.appendChild(o);
-    });
-    vibe.style.marginLeft = '6px';
-    vibe.onchange = function () {
-      var patch = { channels: {} };
-      patch.channels[id] = { vibe: vibe.value };
-      save(patch);
-    };
-    controls.appendChild(vibe);
-    row.appendChild(controls);
-    chat.appendChild(row);
-  });
-  main.appendChild(chat);
-
-  var channels = section('channels', 'Channels',
-    'allowlist: where bots may act (DMs always work)');
-  Object.keys(S.guilds || {}).forEach(function (id) {
-    var guild = S.guilds[id];
-    var access = guild.channelAccess || { mode: 'all', text: [], voice: [] };
-    var row = el('div', 'row');
-    var left = el('div');
-    left.appendChild(el('div', 'label', 'guild ' + id));
-    left.appendChild(el('div', 'hint',
-      'text: ' + (access.text || []).join(', ') + ' · voice: '
-      + (access.voice || []).join(', ')));
-    var mode = el('select');
-    ['all', 'allowlist'].forEach(function (m) {
-      var o = el('option', '', m); o.value = m;
-      if (access.mode === m) o.selected = true;
-      mode.appendChild(o);
-    });
-    mode.onchange = function () {
-      var patch = { guilds: {} };
-      patch.guilds[id] = { channelAccess: { mode: mode.value } };
-      save(patch);
-    };
-    row.appendChild(left); row.appendChild(mode);
-    channels.appendChild(row);
-  });
-  if (!Object.keys(S.guilds || {}).length) {
-    channels.appendChild(el('p', 'sub', 'no guilds reported yet'));
+  var builders = {
+    overview: pageOverview, bots: pageBots, users: pageUsers,
+    chat: pageChat, voice: pageVoice,
+    personalities: pagePersonalities, groups: pageGroups,
+    religion: pageReligion, logs: pageLogs, settings: pageSettings
+  };
+  (builders[PAGE] || pageOverview)(main);
+  if (PENDING_ANCHOR) {
+    var target = main.querySelector(
+      '[data-anchor="' + PENDING_ANCHOR + '"]');
+    PENDING_ANCHOR = null;
+    if (target) {
+      target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      target.classList.add('highlight');
+      return;
+    }
   }
-  main.appendChild(channels);
+  window.scrollTo(0, scrollY);
+}
 
-  var voice = section('voice', 'Voice',
-    'ears per bot — needs AI_MODE=free + GROQ_API_KEY for STT, speak-only otherwise');
-  voice.appendChild(botsTable('voice'));
-  main.appendChild(voice);
+// --- overview ---------------------------------------------------------
+function statCard(iconName, label, num, sub) {
+  var box = el('div', 'stat');
+  var top = el('div', 'stat-top');
+  top.appendChild(icon(iconName));
+  top.appendChild(el('span', '', label));
+  box.appendChild(top);
+  box.appendChild(el('div', 'stat-num', num));
+  if (sub) box.appendChild(el('div', 'stat-sub', sub));
+  return box;
+}
+function pageOverview(main) {
+  var g = S.global || {}, a = S.automation || {};
+  var st = S.status || {}, stats = S.stats || {};
+  var servers = serversList();
+  var current = SERVER === 'all' ? null : serverById(SERVER);
 
-  var presence = section('presence', 'Presence',
-    'statuses + sleep schedule + per-bot schedules');
-  presence.appendChild(toggle('Statuses', 'rotating presence',
-    g.presenceEnabled !== false,
-    function (v) { save({ global: { presenceEnabled: v } }); }));
-  presence.appendChild(toggle('Sleep schedule', 'staggered windows + night watch',
-    g.sleepEnabled !== false,
-    function (v) { save({ global: { sleepEnabled: v } }); }));
-  presence.appendChild(toggle('Force everybody off',
-    'owner override: night-watch guard stands down even if all schedules are off',
-    Boolean(g.scheduleForceOff),
-    function (v) { save({ global: { scheduleForceOff: v } }); }));
-  presence.appendChild(botsTable('schedule'));
-  main.appendChild(presence);
+  if (S.quiet) {
+    var banner = el('div', 'banner');
+    banner.appendChild(icon('moon'));
+    var bText = el('div');
+    bText.appendChild(el('b', '', 'Quiet mode is on'));
+    bText.appendChild(el('span', '',
+      'Everything is stopped but the bots stay online. Wake them when you are ready.'));
+    banner.appendChild(bText);
+    main.appendChild(banner);
+  }
+  if (g.scheduleForceOff) {
+    var banner2 = el('div', 'banner');
+    banner2.appendChild(icon('alert'));
+    var b2 = el('div');
+    b2.appendChild(el('b', '', 'Force-off is on'));
+    b2.appendChild(el('span', '',
+      'Every bot is held offline by the owner override, whatever their schedules say.'));
+    banner2.appendChild(b2);
+    main.appendChild(banner2);
+  }
 
-  var automation = section('automation', 'Automation',
-    'auto mode, active hours, revival');
-  automation.appendChild(toggle('Auto mode', 'army runs itself',
+  var hero = card();
+  var heroRow = el('div', 'hero');
+  heroRow.appendChild(avatarEl(current ? current.name : 'jarvis-army',
+    current ? current.iconUrl : null, 54, true));
+  var heroText = el('div');
+  heroText.style.flex = '1';
+  heroText.style.minWidth = '180px';
+  heroText.appendChild(el('h2', '',
+    current ? current.name : 'All servers'));
+  var members = current ? current.memberCount
+    : servers.reduce(function (sum, s) {
+      return sum + (s.memberCount || 0);
+    }, 0);
+  heroText.appendChild(el('p', 'hero-sub',
+    (current ? '' : servers.length + ' server'
+      + (servers.length === 1 ? '' : 's') + ' \\u00b7 ')
+    + fmtNum(members || null) + ' members \\u00b7 '
+    + visibleChannels('text').length + ' text channels'));
+  heroRow.appendChild(heroText);
+  var heroBtns = el('div', 'btn-row');
+  heroBtns.appendChild(btn('Wake all', 'primary', function () {
+    act('wakeAll', {}, { successMsg: 'Waking everybody up' });
+  }, 'sun'));
+  heroBtns.appendChild(btn('Quiet', 'danger', function () {
+    act('quiet', {}, {
+      confirmMsg: 'Quiet mode stops everything everywhere. '
+        + 'Bots stay online but will not talk, join voice or act. Continue?',
+      successMsg: 'Quiet mode on'
+    });
+  }, 'moon'));
+  heroRow.appendChild(heroBtns);
+  hero.appendChild(heroRow);
+  main.appendChild(hero);
+
+  var online = st.online != null ? st.online
+    : bots().filter(function (b) { return b.online; }).length;
+  var total = st.total != null ? st.total : bots().length;
+  var inVoice = st.inVoice != null ? st.inVoice
+    : bots().filter(function (b) { return b.inVoice; }).length;
+  var statsGrid = el('div', 'grid stats');
+  statsGrid.appendChild(statCard('bots', 'Bots online',
+    online + '/' + total,
+    bots().filter(function (b) { return b.asleep; }).length + ' asleep'));
+  statsGrid.appendChild(statCard('voice', 'In voice', fmtNum(inVoice),
+    bots().filter(function (b) { return b.listener; }).length + ' with ears on'));
+  statsGrid.appendChild(statCard('chat', 'Replies today',
+    fmtNum(stats.repliesToday), 'messages sent'));
+  statsGrid.appendChild(statCard('flame', 'Crashouts today',
+    fmtNum(stats.crashoutsToday), 'ragebait meltdowns'));
+  statsGrid.appendChild(statCard('volume', 'VC joins today',
+    fmtNum(stats.vcJoinsToday), 'voice pull-ups'));
+  statsGrid.appendChild(statCard('alert', 'Errors today',
+    fmtNum(stats.errorsToday), 'check Logs if this climbs'));
+  main.appendChild(statsGrid);
+
+  var grid = el('div', 'grid two');
+  var quick = card('overview-quick');
+  quick.appendChild(cardHead('Quick toggles', 'The switches you reach for most'));
+  quick.appendChild(toggleRow('Auto mode',
+    'The army runs itself: banter, revival and voice socializing',
     Boolean(a.autoMode),
     function (v) { save({ automation: { autoMode: v } }); }));
-  automation.appendChild(toggle('Dead-chat revival', '', a.revival !== false,
+  quick.appendChild(toggleRow('Dead-chat revival',
+    'Bots restart a conversation when chat goes quiet',
+    a.revival !== false,
     function (v) { save({ automation: { revival: v } }); }));
+  quick.appendChild(toggleRow('Interaction default',
+    'People can wake bots in brand-new channels',
+    g.interactDefault !== false,
+    function (v) { save({ global: { interactDefault: v } }); }));
+  quick.appendChild(toggleRow('Sleep schedule',
+    'Staggered sleep windows with a night watch',
+    g.sleepEnabled !== false,
+    function (v) { save({ global: { sleepEnabled: v } }); }));
+  quick.appendChild(toggleRow('Statuses',
+    'Rotating presence lines on every bot',
+    g.presenceEnabled !== false,
+    function (v) { save({ global: { presenceEnabled: v } }); }));
+  grid.appendChild(quick);
+
+  var health = card('overview-health');
+  health.appendChild(cardHead('Health', 'Doctor, backups and alerts'));
+  var lines = (S.doctor && S.doctor.lines) || [];
+  if (lines.length) {
+    var pre = el('div', 'prewrap', lines.join('\\n'));
+    pre.style.marginBottom = '6px';
+    health.appendChild(pre);
+  } else {
+    health.appendChild(el('p', 'note',
+      'No doctor report right now. It shows up here when the server sends one.'));
+  }
+  var backups = S.backups || [];
+  var kv1 = el('div', 'kv');
+  kv1.appendChild(el('span', 'k', 'Backups'));
+  kv1.appendChild(el('span', 'v', backups.length
+    ? backups.length + ' \\u00b7 latest ' + fmtAgo(backups[0].at)
+    : 'none yet'));
+  health.appendChild(kv1);
+  var kv2 = el('div', 'kv');
+  kv2.appendChild(el('span', 'k', 'Owner alerts'));
+  kv2.appendChild(el('span', 'v',
+    S.alerts && S.alerts.enabled == null ? 'unknown'
+      : S.alerts.enabled ? 'on' : 'off'));
+  health.appendChild(kv2);
+  var healthBtns = el('div', 'btn-row');
+  healthBtns.style.marginTop = '12px';
+  healthBtns.appendChild(btn('Back up now', '', function () {
+    act('backupNow', {}, { successMsg: 'Backup started' });
+  }, 'database'));
+  healthBtns.appendChild(btn('Test alert', '', function () {
+    act('alertsTest', {}, { successMsg: 'Test alert sent' });
+  }, 'bell'));
+  healthBtns.appendChild(btn('Manage', 'ghost', function () {
+    goPage('settings', 'settings-backups');
+  }));
+  health.appendChild(healthBtns);
+  grid.appendChild(health);
+  main.appendChild(grid);
+
+  var roster = card();
+  roster.appendChild(cardHead('The army', 'Tap a bot to manage it'));
+  if (!bots().length) {
+    roster.appendChild(el('p', 'note', 'No bots in the pool yet. Add one on the Bots page.'));
+  } else {
+    var chips = el('div', 'roster');
+    bots().forEach(function (bot) {
+      var chip = el('button', 'roster-chip');
+      chip.appendChild(botAvatar(bot, 26));
+      chip.appendChild(el('span', '', botName(bot)));
+      var label = bot.personality && bot.personality.archetypeLabel;
+      if (label) chip.appendChild(el('span', 'sub', label));
+      chip.onclick = function () { goPage('bots'); };
+      chips.appendChild(chip);
+    });
+    roster.appendChild(chips);
+  }
+  main.appendChild(roster);
+}
+
+// --- bots -------------------------------------------------------------
+function pageBots(main) {
+  var add = card('bots-add');
+  add.appendChild(cardHead('Add a bot',
+    'Paste a Discord bot token. It goes straight to the server and is never shown again.'));
+  var form = el('div', 'form-grid');
+  var labelInput = textInput('Label, e.g. zo');
+  var tokenInput = textInput('Bot token', null, 'password');
+  form.appendChild(field('Label', labelInput));
+  form.appendChild(field('Token', tokenInput));
+  add.appendChild(form);
+  var addRow = el('div', 'btn-row');
+  addRow.style.marginTop = '14px';
+  addRow.appendChild(btn('Add bot', 'primary', function () {
+    var label = labelInput.value.trim();
+    var token = tokenInput.value.trim();
+    tokenInput.value = '';
+    if (!label || !token) { toast('Label and token are both required', true); return; }
+    act('addBot', { label: label, token: token }, {
+      confirmMsg: 'Add "' + label + '" to the pool?',
+      successMsg: 'Bot added'
+    });
+  }, 'plus'));
+  add.appendChild(addRow);
+  main.appendChild(add);
+
+  var toolbar = el('div', 'toolbar');
+  toolbar.appendChild(searchBox('Search bots', BOT_SEARCH, function (v) {
+    BOT_SEARCH = v;
+    var list = document.getElementById('bot-list');
+    if (list) { list.textContent = ''; fillBotList(list); }
+  }));
+  var filters = el('div', 'chips');
+  [['all', 'All'], ['online', 'Online'], ['asleep', 'Asleep'],
+   ['offline', 'Offline'], ['voice', 'In voice']].forEach(function (pair) {
+    var chip = el('button',
+      'chip' + (BOT_FILTER === pair[0] ? ' on' : ''), pair[1]);
+    chip.onclick = function () { BOT_FILTER = pair[0]; render(); };
+    filters.appendChild(chip);
+  });
+  toolbar.appendChild(filters);
+  main.appendChild(toolbar);
+
+  var list = el('div');
+  list.id = 'bot-list';
+  fillBotList(list);
+  main.appendChild(list);
+}
+function fillBotList(list) {
+  var query = BOT_SEARCH.trim().toLowerCase();
+  var shown = bots().filter(function (bot) {
+    if (query && (botName(bot) + ' ' + (bot.username || '') + ' '
+      + bot.label).toLowerCase().indexOf(query) < 0) return false;
+    if (BOT_FILTER === 'online') return bot.online && !bot.asleep;
+    if (BOT_FILTER === 'asleep') return bot.asleep;
+    if (BOT_FILTER === 'offline') return !bot.online;
+    if (BOT_FILTER === 'voice') return bot.inVoice;
+    return true;
+  });
+  if (!shown.length) {
+    list.appendChild(emptyState('bots', 'No bots match',
+      bots().length ? 'Try a different search or filter.'
+        : 'Add your first bot above and it will show up here.'));
+    return;
+  }
+  var grid = el('div', 'grid bots');
+  shown.forEach(function (bot) { grid.appendChild(botCard(bot)); });
+  list.appendChild(grid);
+}
+function botCard(bot) {
+  var status = botStatus(bot);
+  var box = el('div', 'bot-card');
+  var top = el('div', 'bot-top');
+  top.appendChild(botAvatar(bot, 48));
+  var names = el('div');
+  names.style.minWidth = '0';
+  names.appendChild(el('div', 'bot-name', botName(bot)));
+  names.appendChild(el('div', 'bot-sub',
+    bot.username ? '@' + bot.username : bot.label));
+  top.appendChild(names);
+  box.appendChild(top);
+
+  var badges = el('div', 'bot-badges');
+  badges.appendChild(badge(status.label, status.cls));
+  if (bot.inVoice) badges.appendChild(badge('in voice', ''));
+  if (bot.listener) badges.appendChild(badge('ears on', ''));
+  var p = bot.personality;
+  if (p && p.archetypeLabel) {
+    badges.appendChild(badge(p.archetypeLabel
+      + (p.dialect ? ' \\u00b7 ' + p.dialect : ''), ''));
+  }
+  box.appendChild(badges);
+
+  box.appendChild(toggleRow('Enabled',
+    bot.enabled ? 'In the pool and allowed online' : 'Parked offline',
+    bot.enabled, function (v) {
+      if (!v && !confirm('Disable ' + botName(bot)
+        + '? It goes offline until you turn it back on.')) { render(); return; }
+      patchBot(bot.id, { enabled: v });
+    }));
+  box.appendChild(toggleRow('Ears',
+    'Listens in voice and can answer out loud',
+    bot.listener, function (v) { patchBot(bot.id, { listener: v }); }));
+
+  var schedWrap = el('div');
+  schedWrap.appendChild(el('div', 'field-label', 'Schedule'));
+  var schedRow = el('div', 'schedule-row');
+  var schedInput = textInput('always, off, or 18-2', bot.schedule || 'always');
+  schedRow.appendChild(schedInput);
+  schedRow.appendChild(btn('Save', 'small', function () {
+    patchBot(bot.id, { schedule: schedInput.value.trim() || 'always' });
+  }));
+  schedWrap.appendChild(schedRow);
+  var schedChips = el('div', 'chips');
+  schedChips.style.marginTop = '8px';
+  ['always', 'off'].forEach(function (value) {
+    var chip = el('button',
+      'chip' + ((bot.schedule || 'always') === value ? ' on' : ''), value);
+    chip.onclick = function () { patchBot(bot.id, { schedule: value }); };
+    schedChips.appendChild(chip);
+  });
+  schedWrap.appendChild(schedChips);
+  box.appendChild(schedWrap);
+
+  box.appendChild(sliderRow('Voice pitch', 'How high this bot speaks',
+    0.5, 2, 0.05, bot.pitch == null ? 1 : bot.pitch,
+    function (v) { return v.toFixed(2) + 'x'; },
+    function (v) { patchBot(bot.id, { pitch: v }); }));
+
+  var manage = el('div');
+  manage.appendChild(el('div', 'field-label', 'Manage'));
+  var renameRow = el('div', 'schedule-row');
+  var renameInput = textInput('New name', botName(bot));
+  renameRow.appendChild(renameInput);
+  renameRow.appendChild(btn('Rename', 'small', function () {
+    var name = renameInput.value.trim();
+    if (!name) { toast('Name cannot be empty', true); return; }
+    act('renameBot', { botId: bot.id, name: name },
+      { successMsg: 'Renamed to ' + name });
+  }));
+  manage.appendChild(renameRow);
+  var pfpRow = el('div', 'schedule-row');
+  pfpRow.style.marginTop = '8px';
+  var pfpInput = textInput('https:// image URL for profile picture');
+  pfpRow.appendChild(pfpInput);
+  pfpRow.appendChild(btn('Set picture', 'small', function () {
+    var url = pfpInput.value.trim();
+    if (!url) { toast('Paste an image URL first', true); return; }
+    act('pfpBot', { botId: bot.id, url: url },
+      { successMsg: 'Profile picture updated' });
+  }));
+  manage.appendChild(pfpRow);
+  var removeRow = el('div', 'btn-row');
+  removeRow.style.marginTop = '10px';
+  removeRow.appendChild(btn('Remove bot', 'danger small', function () {
+    act('removeBot', { botId: bot.id }, {
+      confirmMsg: 'Remove ' + botName(bot)
+        + ' from the pool for good? Its token and settings go with it.',
+      successMsg: botName(bot) + ' removed'
+    });
+  }, 'trash'));
+  manage.appendChild(removeRow);
+  box.appendChild(manage);
+  return box;
+}
+
+// --- users ------------------------------------------------------------
+function angerBadge(anger) {
+  if (!anger) return badge('calm', 'green');
+  if (anger >= 100) return badge('crashout level', 'red');
+  if (anger >= 65) return badge('heated', 'red');
+  if (anger >= 35) return badge('annoyed', 'amber');
+  return badge('a little heated', 'amber');
+}
+function pageUsers(main) {
+  var users = S.users || [];
+  var board = card('users-leaderboard');
+  board.appendChild(cardHead('Leaderboard',
+    'Who the army has been cooking'));
+  var cols = el('div', 'grid two');
+  [['Most roasted', 'roasted'], ['Most crashouts caused', 'crashoutsCaused']]
+    .forEach(function (pair) {
+      var col = el('div');
+      col.appendChild(el('div', 'field-label', pair[0]));
+      var top = users.slice().sort(function (a, b) {
+        return (b.stats[pair[1]] || 0) - (a.stats[pair[1]] || 0);
+      }).filter(function (u) { return u.stats[pair[1]] > 0; }).slice(0, 5);
+      if (!top.length) {
+        col.appendChild(el('p', 'note', 'Nobody yet. Peaceful server.'));
+      }
+      top.forEach(function (user, i) {
+        var row = el('div', 'leader-row');
+        row.appendChild(el('span', 'rank' + (i === 0 ? ' first' : ''),
+          String(i + 1)));
+        row.appendChild(avatarEl(user.name, user.avatarUrl, 30));
+        var name = el('span', '', user.name);
+        name.style.flex = '1';
+        row.appendChild(name);
+        row.appendChild(el('b', '', fmtNum(user.stats[pair[1]])));
+        col.appendChild(row);
+      });
+      cols.appendChild(col);
+    });
+  board.appendChild(cols);
+  main.appendChild(board);
+
+  var toolbar = el('div', 'toolbar');
+  toolbar.appendChild(searchBox('Search people', USER_SEARCH, function (v) {
+    USER_SEARCH = v;
+    var list = document.getElementById('user-list');
+    if (list) { list.textContent = ''; fillUserList(list); }
+  }));
+  toolbar.appendChild(segmented([
+    { value: 'recent', label: 'Recent' },
+    { value: 'roasted', label: 'Roasted' },
+    { value: 'anger', label: 'Anger' }
+  ], USER_SORT, function (v) { USER_SORT = v; render(); }));
+  main.appendChild(toolbar);
+
+  var list = el('div');
+  list.id = 'user-list';
+  fillUserList(list);
+  main.appendChild(list);
+}
+function fillUserList(list) {
+  var query = USER_SEARCH.trim().toLowerCase();
+  var shown = (S.users || []).filter(function (user) {
+    return !query || user.name.toLowerCase().indexOf(query) >= 0
+      || (user.controls.nickname || '').toLowerCase().indexOf(query) >= 0;
+  }).sort(function (a, b) {
+    if (USER_SORT === 'roasted') return b.stats.roasted - a.stats.roasted;
+    if (USER_SORT === 'anger') return b.anger - a.anger;
+    return String(b.lastSeenAt || '').localeCompare(String(a.lastSeenAt || ''));
+  });
+  if (!shown.length) {
+    list.appendChild(emptyState('users', 'No people yet',
+      'As people talk in the server, the army remembers them and they show up here.'));
+    return;
+  }
+  var grid = el('div', 'grid bots');
+  shown.forEach(function (user) { grid.appendChild(userCard(user)); });
+  list.appendChild(grid);
+}
+function userCard(user) {
+  var c = user.controls;
+  var box = el('div', 'bot-card');
+  var top = el('div', 'bot-top');
+  top.appendChild(avatarEl(user.name, user.avatarUrl, 48));
+  var names = el('div');
+  names.style.minWidth = '0';
+  names.appendChild(el('div', 'bot-name',
+    c.nickname ? user.name + ' (' + c.nickname + ')' : user.name));
+  names.appendChild(el('div', 'bot-sub',
+    (user.familiarity != null ? user.familiarity + ' \\u00b7 ' : '')
+    + fmtAgo(user.lastSeenAt)));
+  top.appendChild(names);
+  box.appendChild(top);
+
+  var badges = el('div', 'bot-badges');
+  badges.appendChild(angerBadge(user.anger));
+  if (user.grudge) badges.appendChild(badge('grudge held', 'red'));
+  if (c.favorite) badges.appendChild(badge('favorite', 'green'));
+  if (c.target) badges.appendChild(badge('target', 'amber'));
+  if (c.ignore) badges.appendChild(badge('ignored', ''));
+  if (user.receipts) {
+    badges.appendChild(badge(user.receipts + ' receipts', ''));
+  }
+  box.appendChild(badges);
+  box.appendChild(el('p', 'bot-meta',
+    'Roasted ' + fmtNum(user.stats.roasted)
+    + ' \\u00b7 crashouts caused ' + fmtNum(user.stats.crashoutsCaused)
+    + ' \\u00b7 glazed ' + fmtNum(user.stats.glazing)));
+
+  var open = Boolean(EXPANDED_USER[user.id]);
+  var expandBtn = btn(open ? 'Hide controls' : 'Controls', 'small ghost',
+    function () {
+      EXPANDED_USER[user.id] = !open;
+      render();
+    }, 'chevron');
+  box.appendChild(expandBtn);
+  if (!open) return box;
+
+  box.appendChild(toggleRow('Favorite',
+    'Bots are warmer with them and check in more',
+    c.favorite, function (v) { patchUser(user.id, { favorite: v }); }));
+  box.appendChild(toggleRow('Target',
+    'Bots focus their banter and roasts on them',
+    c.target, function (v) { patchUser(user.id, { target: v }); }));
+  box.appendChild(toggleRow('Ignore',
+    'Bots leave them completely alone',
+    c.ignore, function (v) { patchUser(user.id, { ignore: v }); }));
+  box.appendChild(toggleRow('Welcome back',
+    'Greet them when they return after being away',
+    c.welcomeBack, function (v) { patchUser(user.id, { welcomeBack: v }); }));
+  box.appendChild(toggleRow('Repeat callbacks',
+    'Bots may repeat their funny lines back later',
+    c.repeatMe, function (v) { patchUser(user.id, { repeatMe: v }); }));
+  box.appendChild(sliderRow('Ragebait sensitivity',
+    'How fast baiting them heats the bots up',
+    0.1, 3, 0.1, c.ragebaitSensitivity,
+    function (v) { return v.toFixed(1) + 'x'; },
+    function (v) { patchUser(user.id, { ragebaitSensitivity: v }); }));
+
+  var nickWrap = el('div');
+  nickWrap.appendChild(el('div', 'field-label', 'Nickname bots use'));
+  var nickRow = el('div', 'schedule-row');
+  var nickInput = textInput('e.g. twin', c.nickname || '');
+  nickRow.appendChild(nickInput);
+  nickRow.appendChild(btn('Save', 'small', function () {
+    patchUser(user.id, { nickname: nickInput.value.trim() || null });
+  }));
+  nickWrap.appendChild(nickRow);
+  box.appendChild(nickWrap);
+
+  var actWrap = el('div');
+  actWrap.appendChild(el('div', 'field-label', 'Send the army'));
+  var chanSel = channelSelect('text', USER_CHANNEL[user.id], 'Channel');
+  chanSel.style.width = '100%';
+  chanSel.onchange = function () { USER_CHANNEL[user.id] = chanSel.value; };
+  actWrap.appendChild(chanSel);
+  var actRow = el('div', 'btn-row');
+  actRow.style.marginTop = '10px';
+  function userAction(action, label, confirmMsg, successMsg) {
+    return btn(label, 'small', function () {
+      if (!chanSel.value) { toast('Pick a channel first', true); return; }
+      act(action, { channelId: chanSel.value, userId: user.id }, {
+        confirmMsg: confirmMsg, successMsg: successMsg
+      });
+    });
+  }
+  actRow.appendChild(userAction('pack', 'Pack',
+    'Start pack mode on ' + user.name
+    + '? The whole army roasts them, playful only, and saying stop ends it instantly.',
+    'Pack started'));
+  actRow.appendChild(userAction('userDebate', 'Debate', null,
+    'Debate started'));
+  actRow.appendChild(userAction('userHype', 'Hype up', null, 'Hyping them up'));
+  actRow.appendChild(userAction('userCompliment', 'Compliment', null,
+    'Compliment sent'));
+  actWrap.appendChild(actRow);
+  var viewRow = el('div', 'btn-row');
+  viewRow.style.marginTop = '8px';
+  viewRow.appendChild(btn('Memory', 'small ghost', function () {
+    act('memoryView', { userId: user.id },
+      { showData: 'What the army remembers about ' + user.name, reload: false });
+  }, 'eye'));
+  viewRow.appendChild(btn('Receipts', 'small ghost', function () {
+    act('receiptsView', { userId: user.id },
+      { showData: 'Receipts on ' + user.name, reload: false });
+  }, 'logs'));
+  viewRow.appendChild(btn('Forget them', 'danger small', function () {
+    act('forgetUser', { userId: user.id }, {
+      confirmMsg: 'Forget everything about ' + user.name
+        + '? Memory, receipts and grudges all go. This cannot be undone.',
+      successMsg: user.name + ' forgotten'
+    });
+  }, 'trash'));
+  actWrap.appendChild(viewRow);
+  box.appendChild(actWrap);
+  return box;
+}
+
+// --- chat -------------------------------------------------------------
+function pageChat(main) {
+  var actions = card('chat-actions');
+  actions.appendChild(cardHead('Start something',
+    'Convos, speaking as a bot, and summoning'));
+  var form = el('div', 'form-grid');
+  var convoChan = channelSelect('text', null, 'Convo channel');
+  var topicInput = textInput('Topic, e.g. is cereal soup');
+  form.appendChild(field('Convo channel', convoChan));
+  form.appendChild(field('Topic (optional)', topicInput));
+  actions.appendChild(form);
+  var convoRow = el('div', 'btn-row');
+  convoRow.style.marginTop = '12px';
+  convoRow.appendChild(btn('Start convo', 'primary', function () {
+    if (!convoChan.value) { toast('Pick a channel first', true); return; }
+    var params = { channelId: convoChan.value };
+    if (topicInput.value.trim()) params.topic = topicInput.value.trim();
+    act('convo', params, { successMsg: 'Convo started' });
+  }, 'chat'));
+  convoRow.appendChild(btn('Stop convo', '', function () {
+    if (!convoChan.value) { toast('Pick a channel first', true); return; }
+    act('stopConvo', { channelId: convoChan.value },
+      { successMsg: 'Convo stopped' });
+  }));
+  actions.appendChild(convoRow);
+
+  var sayForm = el('div', 'form-grid');
+  sayForm.style.marginTop = '18px';
+  var sayBot = botSelect(null, null);
+  var sayChan = channelSelect('text', null, 'Say channel');
+  var sayText = textInput('What should they say?');
+  sayForm.appendChild(field('Say as', sayBot));
+  sayForm.appendChild(field('In channel', sayChan));
+  sayForm.appendChild(field('Message', sayText, true));
+  actions.appendChild(sayForm);
+  var sayRow = el('div', 'btn-row');
+  sayRow.style.marginTop = '12px';
+  sayRow.appendChild(btn('Send', 'primary', function () {
+    if (!sayBot.value || !sayChan.value || !sayText.value.trim()) {
+      toast('Bot, channel and message are all required', true); return;
+    }
+    act('say', {
+      botId: sayBot.value, channelId: sayChan.value,
+      text: sayText.value.trim()
+    }, { successMsg: 'Sent' });
+  }, 'send'));
+  actions.appendChild(sayRow);
+
+  var summonForm = el('div', 'form-grid');
+  summonForm.style.marginTop = '18px';
+  var summonBot = botSelect('', 'Any awake bot');
+  var summonChan = channelSelect('text', null, 'Summon channel');
+  summonForm.appendChild(field('Summon', summonBot));
+  summonForm.appendChild(field('To channel', summonChan));
+  actions.appendChild(summonForm);
+  var summonRow = el('div', 'btn-row');
+  summonRow.style.marginTop = '12px';
+  summonRow.appendChild(btn('Summon', '', function () {
+    if (!summonChan.value) { toast('Pick a channel first', true); return; }
+    var params = { channelId: summonChan.value };
+    if (summonBot.value) params.botId = summonBot.value;
+    act('summon', params, { successMsg: 'Summoned' });
+  }, 'zap'));
+  actions.appendChild(summonRow);
+  main.appendChild(actions);
+
+  serversList().filter(function (srv) {
+    return SERVER === 'all' || srv.id === SERVER;
+  }).forEach(function (srv) {
+    main.appendChild(serverAccessCard(srv));
+  });
+
+  var toolbar = el('div', 'toolbar');
+  toolbar.appendChild(searchBox('Search channels', CH_SEARCH, function (v) {
+    CH_SEARCH = v;
+    var list = document.getElementById('channel-list');
+    if (list) { list.textContent = ''; fillChannelList(list); }
+  }));
+  var filters = el('div', 'chips');
+  [['all', 'All'], ['blacklisted', 'Blacklisted'],
+   ['configured', 'Configured']].forEach(function (pair) {
+    var chip = el('button',
+      'chip' + (CH_FILTER === pair[0] ? ' on' : ''), pair[1]);
+    chip.onclick = function () { CH_FILTER = pair[0]; render(); };
+    filters.appendChild(chip);
+  });
+  toolbar.appendChild(filters);
+  main.appendChild(toolbar);
+
+  var list = el('div');
+  list.id = 'channel-list';
+  fillChannelList(list);
+  main.appendChild(list);
+}
+function serverAccessCard(srv) {
+  var cfg = guildCfg(srv.id);
+  var access = accessOf(srv.id);
+  var welcome = cfg.welcome || { enabled: true, channelId: null };
+  var box = card();
+  var head = cardHead(srv.name, 'Where bots may act, and the welcome squad');
+  head.insertBefore(avatarEl(srv.name, srv.iconUrl, 38, true), head.firstChild);
+  box.appendChild(head);
+  var modeRow = el('div', 'select-row');
+  var grow = el('div', 'grow');
+  grow.style.flex = '1';
+  grow.appendChild(el('div', 'row-label', 'Channel access'));
+  grow.appendChild(el('div', 'row-desc', access.mode === 'allowlist'
+    ? 'Bots only act in allowlisted channels (DMs always work)'
+    : 'Bots may act everywhere except blacklisted channels'));
+  modeRow.appendChild(grow);
+  modeRow.appendChild(segmented([
+    { value: 'all', label: 'All channels' },
+    { value: 'allowlist', label: 'Allowlist only' }
+  ], access.mode, function (v) {
+    patchGuild(srv.id, { channelAccess: { mode: v } });
+  }));
+  box.appendChild(modeRow);
+  box.appendChild(toggleRow('Welcome squad',
+    'Bots greet new members when they join',
+    welcome.enabled !== false, function (v) {
+      patchGuild(srv.id, { welcome: { enabled: v } });
+    }));
+  var welcomeRow = el('div', 'select-row');
+  var wGrow = el('div', 'grow');
+  wGrow.style.flex = '1';
+  wGrow.appendChild(el('div', 'row-label', 'Welcome channel'));
+  wGrow.appendChild(el('div', 'row-desc',
+    'Where the greeting lands. System channel uses Discord\\u2019s default.'));
+  welcomeRow.appendChild(wGrow);
+  var welcomeSel = channelSelect('text', welcome.channelId,
+    'Welcome channel', srv.id);
+  var sysOpt = el('option', '', 'System channel');
+  sysOpt.value = '';
+  if (!welcome.channelId) sysOpt.selected = true;
+  welcomeSel.insertBefore(sysOpt, welcomeSel.firstChild);
+  welcomeSel.onchange = function () {
+    patchGuild(srv.id, {
+      welcome: { channelId: welcomeSel.value || null }
+    });
+  };
+  welcomeRow.appendChild(welcomeSel);
+  box.appendChild(welcomeRow);
+  return box;
+}
+function fillChannelList(list) {
+  var query = CH_SEARCH.trim().toLowerCase();
+  var shown = visibleChannels('text').filter(function (ch) {
+    if (CH_FILTER === 'blacklisted' && !ch.blacklisted) return false;
+    if (CH_FILTER === 'configured' && !ch.configured) return false;
+    if (!query) return true;
+    return (ch.name + ' ' + (ch.guildName || '') + ' '
+      + (ch.parentName || '')).toLowerCase().indexOf(query) >= 0;
+  });
+  if (!shown.length) {
+    list.appendChild(emptyState('chat', 'No channels found',
+      'Once the bots are in a server, its channels show up here by name.'));
+    return;
+  }
+  var lastGroup = null;
+  shown.forEach(function (ch) {
+    var groupParts = [];
+    if (SERVER === 'all') groupParts.push(ch.guildName || 'Other channels');
+    if (ch.parentName) groupParts.push(ch.parentName);
+    var group = groupParts.join(' \\u00b7 ');
+    if (group && group !== lastGroup) {
+      list.appendChild(groupHead(group));
+      lastGroup = group;
+    }
+    list.appendChild(channelRow(ch));
+  });
+}
+function channelRow(ch) {
+  var cfg = (S.channels || {})[ch.id] || {};
+  var val = function (key, def) {
+    return cfg[key] === undefined ? def : cfg[key];
+  };
+  var open = Boolean(EXPANDED[ch.id]);
+  var box = el('div', 'channel' + (open ? ' open' : '')
+    + (ch.blacklisted ? ' blacklisted' : ''));
+  var head = el('button', 'channel-head');
+  head.title = ch.id;
+  var hash = el('span', 'channel-hash');
+  hash.appendChild(icon('hash'));
+  head.appendChild(hash);
+  var names = el('div');
+  names.style.minWidth = '0';
+  names.appendChild(el('div', 'channel-name', ch.name));
+  var sub = [];
+  if (SERVER === 'all' && ch.guildName) sub.push(ch.guildName);
+  if (ch.parentName) sub.push(ch.parentName);
+  if (ch.type && ch.type !== 'text') sub.push(ch.type);
+  if (!ch.configured) sub.push('using defaults');
+  if (sub.length) names.appendChild(el('div', 'channel-sub', sub.join(' \\u00b7 ')));
+  head.appendChild(names);
+  if (ch.blacklisted) head.appendChild(badge('blacklisted', 'red'));
+  else if (val('interact', true) === false) {
+    head.appendChild(badge('interaction off', 'amber'));
+  }
+  var chev = el('span', 'chev');
+  chev.appendChild(icon('chevron'));
+  head.appendChild(chev);
+  head.onclick = function () { EXPANDED[ch.id] = !open; render(); };
+  box.appendChild(head);
+  if (!open) return box;
+
+  var body = el('div', 'channel-body');
+  body.appendChild(toggleRow('Let people wake bots here',
+    'Bots respond when mentioned or called by name',
+    val('interact', true), function (v) {
+      patchChannel(ch.id, { interact: v });
+    }));
+  body.appendChild(toggleRow('Ambient replies',
+    'Bots occasionally join in without being mentioned',
+    val('reply', false), function (v) {
+      patchChannel(ch.id, { reply: v });
+    }));
+  body.appendChild(toggleRow('Reactions',
+    'Bots react to messages here',
+    val('react', false), function (v) {
+      patchChannel(ch.id, { react: v });
+    }));
+  var autoRow = el('div', 'select-row');
+  var autoGrow = el('div', 'grow');
+  autoGrow.style.flex = '1';
+  autoGrow.appendChild(el('div', 'row-label', 'Auto-chat'));
+  autoGrow.appendChild(el('div', 'row-desc',
+    'Bots start conversations on their own. Auto follows the global setting.'));
+  autoRow.appendChild(autoGrow);
+  var autoVal = val('autoChat', null);
+  autoRow.appendChild(segmented([
+    { value: 'auto', label: 'Auto' },
+    { value: 'on', label: 'On' },
+    { value: 'off', label: 'Off' }
+  ], autoVal === null ? 'auto' : autoVal ? 'on' : 'off', function (v) {
+    patchChannel(ch.id, {
+      autoChat: v === 'auto' ? null : v === 'on'
+    });
+  }));
+  body.appendChild(autoRow);
+  body.appendChild(toggleRow('Speak replies',
+    'Bots read their replies aloud when they are in voice',
+    val('speakReplies', false), function (v) {
+      patchChannel(ch.id, { speakReplies: v });
+    }));
+  body.appendChild(toggleRow('Dead-chat revival',
+    'Bots can restart the conversation when it dies here',
+    val('revival', true), function (v) {
+      patchChannel(ch.id, { revival: v });
+    }));
+  body.appendChild(toggleRow('Repeat callbacks',
+    'Bots may repeat a funny line back later',
+    val('repeatEnabled', true), function (v) {
+      patchChannel(ch.id, { repeatEnabled: v });
+    }));
+
+  var vibeRow = el('div', 'select-row');
+  var vibeGrow = el('div', 'grow');
+  vibeGrow.style.flex = '1';
+  vibeGrow.appendChild(el('div', 'row-label', 'Vibe'));
+  vibeGrow.appendChild(el('div', 'row-desc',
+    'How unhinged the bots get in this channel'));
+  vibeRow.appendChild(vibeGrow);
+  vibeRow.appendChild(segmented([
+    { value: 'chill', label: 'Chill' },
+    { value: 'normal', label: 'Normal' },
+    { value: 'chaotic', label: 'Chaotic' }
+  ], val('vibe', 'normal'), function (v) {
+    patchChannel(ch.id, { vibe: v });
+  }));
+  body.appendChild(vibeRow);
+
+  if (ch.guildId && accessOf(ch.guildId).mode === 'allowlist') {
+    var list = accessOf(ch.guildId).text || [];
+    body.appendChild(toggleRow('On the allowlist',
+      'Allowlist mode is on, so bots only act in listed channels',
+      list.indexOf(ch.id) >= 0, function (v) {
+        var next = v ? list.concat([ch.id])
+          : list.filter(function (id) { return id !== ch.id; });
+        patchGuild(ch.guildId, { channelAccess: { text: next } });
+      }));
+  }
+  if (ch.guildId) {
+    body.appendChild(toggleRow('Blacklisted',
+      'Bots never act here. Beats every other setting.',
+      ch.blacklisted, function (v) {
+        var list = accessOf(ch.guildId).blacklist || [];
+        var next = v ? list.concat([ch.id])
+          : list.filter(function (id) { return id !== ch.id; });
+        patchGuild(ch.guildId, { channelAccess: { blacklist: next } });
+      }));
+  }
+
+  body.appendChild(el('div', 'more-head', 'Fine tuning'));
+  var speedRow = el('div', 'select-row');
+  var speedGrow = el('div', 'grow');
+  speedGrow.style.flex = '1';
+  speedGrow.appendChild(el('div', 'row-label', 'Reply speed'));
+  speedGrow.appendChild(el('div', 'row-desc', 'How fast bots type back here'));
+  speedRow.appendChild(speedGrow);
+  var speedVal = val('speed', null);
+  speedRow.appendChild(selectEl([
+    { value: '', label: 'Global speed' },
+    { value: 'instant', label: 'Instant' },
+    { value: '0.5', label: '0.5x (slow)' },
+    { value: '0.75', label: '0.75x' },
+    { value: '1', label: '1x' },
+    { value: '1.5', label: '1.5x' },
+    { value: '2', label: '2x (fast)' }
+  ], speedVal === null ? '' : String(speedVal), function (v) {
+    patchChannel(ch.id, {
+      speed: v === '' ? null : v === 'instant' ? 'instant' : Number(v)
+    });
+  }, 'Reply speed'));
+  body.appendChild(speedRow);
+  body.appendChild(sliderRow('Banter amount',
+    'How much back-and-forth bots stir up here',
+    0.25, 4, 0.25, val('banterScale', 1),
+    function (v) { return v.toFixed(2).replace(/0$/, '') + 'x'; },
+    function (v) { patchChannel(ch.id, { banterScale: v }); }));
+  body.appendChild(sliderRow('Reaction rate',
+    'Chance a message gets a reaction',
+    0.02, 1, 0.01, val('reactRate', 0.15),
+    function (v) { return Math.round(v * 100) + '%'; },
+    function (v) { patchChannel(ch.id, { reactRate: v }); }));
+  body.appendChild(sliderRow('Repeat rate',
+    'Chance a funny line gets repeated back',
+    0, 1, 0.01, val('repeatRate', 0.08),
+    function (v) { return Math.round(v * 100) + '%'; },
+    function (v) { patchChannel(ch.id, { repeatRate: v }); }));
+  box.appendChild(body);
+  return box;
+}
+
+// --- voice ------------------------------------------------------------
+function pageVoice(main) {
+  var servers = serversList().filter(function (srv) {
+    return SERVER === 'all' || srv.id === SERVER;
+  });
+  if (!servers.length) {
+    main.appendChild(emptyState('voice', 'No servers yet',
+      'Voice controls appear once the bots join a server.'));
+  }
+  servers.forEach(function (srv) {
+    main.appendChild(voiceServerCard(srv));
+  });
+
+  var ears = card();
+  ears.appendChild(cardHead('Ears',
+    'Bots that listen in voice and can answer out loud. '
+    + 'Speech-to-text needs the free AI mode; without it they only speak.'));
+  if (!bots().length) {
+    ears.appendChild(el('p', 'note', 'No bots in the pool yet.'));
+  }
+  bots().forEach(function (bot) {
+    var row = el('div', 'toggle-row');
+    row.appendChild(botAvatar(bot, 38));
+    var grow = el('div', 'grow');
+    grow.appendChild(el('div', 'row-label', botName(bot)));
+    grow.appendChild(el('div', 'row-desc',
+      botStatus(bot).label + (bot.inVoice ? ' \\u00b7 in voice now' : '')));
+    row.appendChild(grow);
+    row.appendChild(switchBtn(bot.listener, function (v) {
+      patchBot(bot.id, { listener: v });
+    }, 'Ears for ' + botName(bot)));
+    ears.appendChild(row);
+  });
+  main.appendChild(ears);
+}
+function voiceServerCard(srv) {
+  var cfg = guildCfg(srv.id);
+  var vcAuto = cfg.vcAuto || { enabled: true, minHumans: 1, maxBots: 3 };
+  var jtc = cfg.jtc || null;
+  var box = card('voice-jtc');
+  var head = cardHead(srv.name, 'Voice behavior in this server');
+  head.insertBefore(avatarEl(srv.name, srv.iconUrl, 38, true), head.firstChild);
+  box.appendChild(head);
+
+  box.appendChild(toggleRow('Auto-join voice',
+    'Bots pull up on their own when people are in voice, scaled to the room',
+    vcAuto.enabled !== false, function (v) {
+      patchGuild(srv.id, { vcAuto: { enabled: v } });
+    }));
+  box.appendChild(stepperRow('Minimum people',
+    'How many humans before bots join in',
+    vcAuto.minHumans == null ? 1 : vcAuto.minHumans, 1, 20, function (v) {
+      patchGuild(srv.id, { vcAuto: { minHumans: v } });
+    }));
+  box.appendChild(stepperRow('Most bots at once',
+    'Cap so a small VC never gets flooded',
+    vcAuto.maxBots == null ? 3 : vcAuto.maxBots, 1, 8, function (v) {
+      patchGuild(srv.id, { vcAuto: { maxBots: v } });
+    }));
+
+  box.appendChild(el('div', 'more-head', 'Join-to-create'));
+  var jtcRow = el('div', 'select-row');
+  var jtcGrow = el('div', 'grow');
+  jtcGrow.style.flex = '1';
+  jtcGrow.appendChild(el('div', 'row-label', 'Lobby channel'));
+  jtcGrow.appendChild(el('div', 'row-desc',
+    'Joining it spins up a temp VC and a squad of bots joins you'));
+  jtcRow.appendChild(jtcGrow);
+  var jtcSel = channelSelect('voice', jtc ? jtc.channelId : null,
+    'Join-to-create lobby', srv.id);
+  var offOpt = el('option', '', 'Off');
+  offOpt.value = '';
+  if (!jtc || !jtc.channelId) offOpt.selected = true;
+  jtcSel.insertBefore(offOpt, jtcSel.firstChild);
+  jtcSel.onchange = function () {
+    if (!jtcSel.value) {
+      patchGuild(srv.id, { jtc: { channelId: null } });
+    } else {
+      patchGuild(srv.id, {
+        jtc: {
+          channelId: jtcSel.value,
+          min: jtc && jtc.min ? jtc.min : 3,
+          max: jtc && jtc.max ? jtc.max : 5
+        }
+      });
+    }
+  };
+  jtcRow.appendChild(jtcSel);
+  box.appendChild(jtcRow);
+  if (jtc && jtc.channelId) {
+    box.appendChild(stepperRow('Fewest bots',
+      'Squad size floor for the temp channel',
+      jtc.min == null ? 3 : jtc.min, 1, 10, function (v) {
+        patchGuild(srv.id, { jtc: { min: v } });
+      }));
+    box.appendChild(stepperRow('Most bots',
+      'Squad size ceiling for the temp channel',
+      jtc.max == null ? 5 : jtc.max, 1, 15, function (v) {
+        patchGuild(srv.id, { jtc: { max: v } });
+      }));
+    var groupRow = el('div', 'select-row');
+    var groupGrow = el('div', 'grow');
+    groupGrow.style.flex = '1';
+    groupGrow.appendChild(el('div', 'row-label', 'Squad'));
+    groupGrow.appendChild(el('div', 'row-desc',
+      'Which group answers the lobby. The leader joins first.'));
+    groupRow.appendChild(groupGrow);
+    var groupOptions = [{ value: '', label: 'Any awake bots' }]
+      .concat((S.groups || []).map(function (g) {
+        return { value: g.name, label: g.name };
+      }));
+    groupRow.appendChild(selectEl(groupOptions, jtc.groupName || '',
+      function (v) {
+        patchGuild(srv.id, { jtc: { groupName: v || null } });
+      }, 'Join-to-create squad'));
+    box.appendChild(groupRow);
+  }
+
+  var voiceChannels = channelList().filter(function (ch) {
+    return ch.guildId === srv.id && isVoiceType(ch.type);
+  });
+  if (voiceChannels.length) {
+    box.appendChild(el('div', 'more-head', 'Voice channels'));
+    voiceChannels.forEach(function (ch) {
+      var row = el('div', 'toggle-row');
+      var hash = el('span', 'channel-hash');
+      hash.appendChild(icon('volume'));
+      row.appendChild(hash);
+      var grow = el('div', 'grow');
+      grow.appendChild(el('div', 'row-label', ch.name));
+      grow.appendChild(el('div', 'row-desc', ch.blacklisted
+        ? 'Blacklisted: bots never join here'
+        : 'Bots may join here'));
+      row.appendChild(grow);
+      row.appendChild(switchBtn(!ch.blacklisted, function (v) {
+        var list = accessOf(srv.id).blacklist || [];
+        var next = v ? list.filter(function (id) { return id !== ch.id; })
+          : list.concat([ch.id]);
+        patchGuild(srv.id, { channelAccess: { blacklist: next } });
+      }, 'Allow bots in ' + ch.name));
+      box.appendChild(row);
+    });
+  }
+  return box;
+}
+
+// --- personalities ------------------------------------------------------
+function traitBar(label, value) {
+  var wrap = el('div', 'trait');
+  var top = el('div', 'trait-top');
+  top.appendChild(el('span', '', label));
+  top.appendChild(el('span', '', Math.round(value * 100) + '%'));
+  wrap.appendChild(top);
+  var bar = el('div', 'trait-bar');
+  var fill = el('div', 'trait-fill');
+  fill.style.width = Math.round(value * 100) + '%';
+  bar.appendChild(fill);
+  wrap.appendChild(bar);
+  return wrap;
+}
+function pagePersonalities(main) {
+  var intro = card();
+  intro.appendChild(cardHead('Personalities',
+    'Every bot has its own archetype and dialect. Changes apply to new replies right away.'));
+  main.appendChild(intro);
+  if (!bots().length) {
+    main.appendChild(emptyState('personalities', 'No bots yet',
+      'Add a bot first, then shape how it talks here.'));
+    return;
+  }
+  var archetypes = (S.options && S.options.archetypes) || [];
+  var dialects = (S.options && S.options.dialects) || [];
+  var grid = el('div', 'grid bots');
+  bots().forEach(function (bot) {
+    var p = bot.personality || {};
+    var box = el('div', 'bot-card');
+    var top = el('div', 'bot-top');
+    top.appendChild(botAvatar(bot, 48));
+    var names = el('div');
+    names.style.minWidth = '0';
+    names.appendChild(el('div', 'bot-name', botName(bot)));
+    names.appendChild(el('div', 'bot-sub',
+      p.archetypeLabel || 'seeded personality'));
+    top.appendChild(names);
+    box.appendChild(top);
+
+    var archOptions = archetypes.map(function (a) {
+      return { value: a.id, label: a.label };
+    });
+    if (!p.archetype) {
+      archOptions = [{ value: '', label: 'Choose archetype' }]
+        .concat(archOptions);
+    }
+    var archField = field('Archetype', selectEl(archOptions,
+      p.archetype || '', function (v) {
+        if (v) patchBot(bot.id, { personality: { archetype: v } });
+      }, 'Archetype for ' + botName(bot)));
+    archField.querySelector('select').style.width = '100%';
+    box.appendChild(archField);
+    var known = archetypes.filter(function (a) {
+      return a.id === p.archetype;
+    })[0];
+    if (known && known.blurb) {
+      box.appendChild(el('p', 'bot-meta', known.blurb));
+    }
+
+    var dialectOptions = dialects.map(function (d) {
+      return typeof d === 'string'
+        ? { value: d, label: d } : { value: d.id, label: d.label };
+    });
+    if (!p.dialect) {
+      dialectOptions = [{ value: '', label: 'Choose dialect' }]
+        .concat(dialectOptions);
+    }
+    var dialectField = field('Dialect', selectEl(dialectOptions,
+      p.dialect || '', function (v) {
+        if (v) patchBot(bot.id, { personality: { dialect: v } });
+      }, 'Dialect for ' + botName(bot)));
+    dialectField.querySelector('select').style.width = '100%';
+    box.appendChild(dialectField);
+
+    var chips = el('div', 'chips');
+    [['humor', p.humor], ['typing', p.typing],
+     ['warmth', p.warmth], ['chaos', p.chaos]].forEach(function (pair) {
+      if (pair[1]) chips.appendChild(el('span', 'chip',
+        pair[0] + ': ' + pair[1]));
+    });
+    if (chips.childNodes.length) box.appendChild(chips);
+    if (p.mean != null) box.appendChild(traitBar('Mean', p.mean));
+    if (p.energy != null) box.appendChild(traitBar('Energy', p.energy));
+    grid.appendChild(box);
+  });
+  main.appendChild(grid);
+}
+
+// --- groups -------------------------------------------------------------
+function presetsCard(anchor) {
+  var box = card(anchor);
+  box.appendChild(cardHead('Presets',
+    'One-tap bundles. Applying one rewrites the matching settings.'));
+  var presets = S.presets || [];
+  if (!presets.length) {
+    box.appendChild(el('p', 'note', 'No presets reported yet.'));
+    return box;
+  }
+  presets.forEach(function (preset) {
+    var name = typeof preset === 'string' ? preset : preset.name;
+    var row = el('div', 'toggle-row');
+    var grow = el('div', 'grow');
+    grow.appendChild(el('div', 'row-label', name));
+    grow.appendChild(el('div', 'row-desc',
+      preset.builtin ? 'Built in' : 'Your preset'));
+    row.appendChild(grow);
+    row.appendChild(btn('Apply', 'small', function () {
+      act('applyPreset', { name: name }, {
+        confirmMsg: 'Apply the "' + name
+          + '" preset? It overwrites the settings it covers.',
+        successMsg: 'Preset "' + name + '" applied'
+      });
+    }));
+    box.appendChild(row);
+  });
+  return box;
+}
+function pageGroups(main) {
+  var create = card('groups-create');
+  create.appendChild(cardHead('Create a group',
+    'A squad of bots that acts together. The first member leads.'));
+  var nameInput = textInput('Group name, e.g. night-shift');
+  create.appendChild(field('Name', nameInput));
+  create.appendChild(el('div', 'field-label', 'Members'));
+  var memberChips = el('div', 'chips');
+  bots().forEach(function (bot) {
+    var chip = el('button',
+      'chip' + (CREATE_MEMBERS[bot.id] ? ' on' : ''), botName(bot));
+    chip.onclick = function () {
+      CREATE_MEMBERS[bot.id] = !CREATE_MEMBERS[bot.id];
+      render();
+    };
+    memberChips.appendChild(chip);
+  });
+  if (!bots().length) {
+    memberChips.appendChild(el('span', 'note', 'No bots to add yet.'));
+  }
+  create.appendChild(memberChips);
+  var createRow = el('div', 'btn-row');
+  createRow.style.marginTop = '14px';
+  createRow.appendChild(btn('Create group', 'primary', function () {
+    var name = nameInput.value.trim().toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+    if (!name) { toast('Give the group a name first', true); return; }
+    var memberIds = Object.keys(CREATE_MEMBERS)
+      .filter(function (id) { return CREATE_MEMBERS[id]; });
+    act('groupCreate', { name: name, memberIds: memberIds }, {
+      successMsg: 'Group "' + name + '" created',
+      onDone: function () { CREATE_MEMBERS = {}; }
+    });
+  }, 'plus'));
+  create.appendChild(createRow);
+  main.appendChild(create);
+
+  var groups = S.groups || [];
+  if (!groups.length) {
+    main.appendChild(emptyState('groups', 'No groups yet',
+      'Groups let a squad share a vibe, channels and voice duty.'));
+  }
+  groups.forEach(function (group) {
+    main.appendChild(groupCard(group));
+  });
+  main.appendChild(presetsCard('groups-presets'));
+}
+function groupCard(group) {
+  var box = card();
+  var head = cardHead(group.name,
+    group.memberIds.length + ' bot'
+    + (group.memberIds.length === 1 ? '' : 's'));
+  head.appendChild(btn('Delete', 'danger small', function () {
+    act('groupDelete', { name: group.name }, {
+      confirmMsg: 'Delete the "' + group.name + '" group? Bots stay in the pool.',
+      successMsg: 'Group deleted'
+    });
+  }, 'trash'));
+  box.appendChild(head);
+
+  var members = group.memberIds.map(botById).filter(Boolean);
+  if (members.length) {
+    var stackRow = el('div', 'btn-row');
+    var stack = el('div', 'stack');
+    members.slice(0, 8).forEach(function (bot) {
+      stack.appendChild(avatarEl(botName(bot), bot.avatarUrl, 34));
+    });
+    stackRow.appendChild(stack);
+    stackRow.appendChild(el('span', 'member-line',
+      members.map(botName).join(', ')));
+    box.appendChild(stackRow);
+  } else {
+    box.appendChild(el('p', 'note', 'No members yet. Add some below.'));
+  }
+
+  var chips = el('div', 'chips');
+  chips.style.marginTop = '12px';
+  var gs = group.settings || {};
+  if (gs.vibe) chips.appendChild(el('span', 'chip', 'vibe: ' + gs.vibe));
+  if (gs.niche) chips.appendChild(el('span', 'chip', 'niche: ' + gs.niche));
+  if (gs.sleepExempt) chips.appendChild(el('span', 'chip', 'sleep exempt'));
+  var automation = group.automation || {};
+  Object.keys(automation).forEach(function (key) {
+    if (automation[key]) chips.appendChild(el('span', 'chip', key + ' on'));
+  });
+  if (chips.childNodes.length) box.appendChild(chips);
+
+  if (members.length) {
+    var leaderRow = el('div', 'select-row');
+    var leaderGrow = el('div', 'grow');
+    leaderGrow.style.flex = '1';
+    leaderGrow.appendChild(el('div', 'row-label', 'Leader'));
+    leaderGrow.appendChild(el('div', 'row-desc',
+      'Acts first for the squad, including join-to-create'));
+    leaderRow.appendChild(leaderGrow);
+    leaderRow.appendChild(selectEl(members.map(function (bot) {
+      return { value: bot.id, label: botName(bot) };
+    }), group.leaderId || members[0].id, function (v) {
+      act('groupLeader', { name: group.name, botId: v },
+        { successMsg: 'Leader updated' });
+    }, 'Leader of ' + group.name));
+    box.appendChild(leaderRow);
+  }
+
+  members.forEach(function (bot) {
+    var row = el('div', 'toggle-row');
+    row.appendChild(botAvatar(bot, 34));
+    var grow = el('div', 'grow');
+    grow.appendChild(el('div', 'row-label', botName(bot)
+      + (bot.id === group.leaderId ? ' (leader)' : '')));
+    grow.appendChild(el('div', 'row-desc', botStatus(bot).label));
+    row.appendChild(grow);
+    row.appendChild(btn('Remove', 'small ghost', function () {
+      act('groupMember', { name: group.name, botId: bot.id, add: false },
+        { successMsg: botName(bot) + ' removed from ' + group.name });
+    }));
+    box.appendChild(row);
+  });
+
+  var nonMembers = bots().filter(function (bot) {
+    return group.memberIds.indexOf(bot.id) < 0;
+  });
+  if (nonMembers.length) {
+    var addRow = el('div', 'schedule-row');
+    addRow.style.marginTop = '12px';
+    var addSel = selectEl(nonMembers.map(function (bot) {
+      return { value: bot.id, label: botName(bot) };
+    }), nonMembers[0].id, function () {}, 'Add bot to ' + group.name);
+    addSel.style.flex = '1';
+    addRow.appendChild(addSel);
+    addRow.appendChild(btn('Add to group', 'small', function () {
+      act('groupMember', { name: group.name, botId: addSel.value, add: true },
+        { successMsg: 'Added to ' + group.name });
+    }, 'plus'));
+    box.appendChild(addRow);
+  }
+  return box;
+}
+
+// --- religion -----------------------------------------------------------
+function religionOn() {
+  if (S.features && S.features.religionHelp != null) {
+    return S.features.religionHelp;
+  }
+  return !S.systems || S.systems.religionHelp !== false;
+}
+function pageReligion(main) {
+  var box = card('religion-toggle');
+  var head = cardHead('Religion help',
+    'When someone asks about Islam or religion, bots answer with sourced verses and plain explanations.');
+  head.insertBefore(avatarEl('Religion', null, 38, true), head.firstChild);
+  box.appendChild(head);
+  box.appendChild(toggleRow('Religion help',
+    'Sourced answers to religion questions, in every channel',
+    religionOn(), function (v) {
+      save({
+        systems: { religionHelp: v },
+        features: { religionHelp: v }
+      });
+    }));
+  var list = el('ul', 'plain');
+  [
+    'Verses come with references, never made-up quotes.',
+    'Bots explain, they do not preach, mock or debate anyone\\u2019s faith.',
+    'Ragebait and pack mode never apply to religion. A heated thread gets calmed down, not crashed out on.',
+    'Turn it off and bots simply steer religion questions away.'
+  ].forEach(function (line) { list.appendChild(el('li', '', line)); });
+  box.appendChild(list);
+  main.appendChild(box);
+
+  var note = card();
+  note.appendChild(cardHead('Related controls', ''));
+  note.appendChild(el('p', 'note',
+    'Ragebait strength and receipts live in Settings. Per-person sensitivity is on the Users page.'));
+  var row = el('div', 'btn-row');
+  row.style.marginTop = '12px';
+  row.appendChild(btn('Open Settings', '', function () {
+    goPage('settings', 'settings-ragebait');
+  }, 'settings'));
+  row.appendChild(btn('Open Users', 'ghost', function () {
+    goPage('users');
+  }, 'users'));
+  note.appendChild(row);
+  main.appendChild(note);
+}
+
+// --- logs ---------------------------------------------------------------
+function loadLogs() {
+  LOG_LOADING = true;
+  if (PAGE === 'logs') render();
+  var query = '/api/logs?n=' + LOG_N
+    + (LOG_LEVEL ? '&level=' + encodeURIComponent(LOG_LEVEL) : '');
+  return api(query).then(function (r) {
+    LOG_LOADING = false;
+    LOGS = r.status === 200 && Array.isArray(r.body.logs) ? r.body.logs : [];
+    if (PAGE === 'logs') render();
+  });
+}
+function pageLogs(main) {
+  var toolbar = el('div', 'toolbar');
+  toolbar.appendChild(segmented([
+    { value: '', label: 'All' },
+    { value: 'info', label: 'Info' },
+    { value: 'warn', label: 'Warn' },
+    { value: 'error', label: 'Error' },
+    { value: 'debug', label: 'Debug' }
+  ], LOG_LEVEL, function (v) { LOG_LEVEL = v; loadLogs(); }));
+  toolbar.appendChild(selectEl([
+    { value: '50', label: 'Last 50' },
+    { value: '100', label: 'Last 100' },
+    { value: '200', label: 'Last 200' }
+  ], String(LOG_N), function (v) { LOG_N = Number(v); loadLogs(); },
+    'How many logs'));
+  toolbar.appendChild(btn('Refresh', '', function () { loadLogs(); },
+    'refresh'));
+  main.appendChild(toolbar);
+
+  var box = card('logs-list');
+  box.appendChild(cardHead('Recent events',
+    'Newest last. Tokens and secrets are redacted before they get here.'));
+  if (LOG_LOADING && !LOGS) {
+    box.appendChild(el('p', 'note', 'Loading logs\\u2026'));
+  } else if (!LOGS || !LOGS.length) {
+    box.appendChild(emptyState('logs', 'No logs yet',
+      'When the army does something worth writing down, it lands here.'));
+  } else {
+    var list = el('div', 'log-list');
+    LOGS.forEach(function (entry) {
+      var row = el('div', 'log-row');
+      var time = entry.at ? new Date(entry.at) : null;
+      row.appendChild(el('span', 'log-time',
+        time && isFinite(time.getTime())
+          ? time.toLocaleTimeString([], { hour12: false })
+          : '--:--:--'));
+      row.appendChild(el('span', 'level ' + entry.level, entry.level));
+      row.appendChild(el('span', 'log-kind', entry.kind || 'event'));
+      if (entry.bot) row.appendChild(el('span', 'log-bot', entry.bot));
+      if (entry.detail) {
+        row.appendChild(el('span', 'log-detail', entry.detail));
+      }
+      list.appendChild(row);
+    });
+    box.appendChild(list);
+  }
+  main.appendChild(box);
+}
+
+// --- settings -----------------------------------------------------------
+var SYSTEM_INFO = {
+  activity: ['Activity', 'Interventions, events and chaos moments'],
+  events: ['Events', 'Server events and announcements'],
+  converse: ['Converse', 'Bots talk to each other, not just to people'],
+  advanced: ['Advanced', 'The advanced behavior layer'],
+  realism: ['Realism', 'Human-like timing, typos and imperfections'],
+  content: ['Content', 'Trend and content awareness'],
+  retention: ['Retention', 'Long-term memory of people and moments'],
+  voiceLife: ['Voice life', 'Bots hang out in voice channels'],
+  slangLearning: ['Slang learning', 'Bots pick up the server\\u2019s slang'],
+  progression: ['Progression', 'XP, levels and onboarding'],
+  engine: ['Engine', 'The core reply engine. Off means silence.'],
+  religionHelp: ['Religion help', 'Sourced answers to religion questions']
+};
+var SEARCH_INDEX = [
+  ['Quiet mode / wake all', 'panic stop and restart', 'overview', null],
+  ['Doctor and health', 'diagnostics, backups, alerts', 'overview', 'overview-health'],
+  ['Add a bot', 'token, new bot', 'bots', 'bots-add'],
+  ['Bot schedule and pitch', 'sleep hours, voice pitch', 'bots', null],
+  ['Rename or remove a bot', 'profile picture, delete', 'bots', null],
+  ['User controls', 'favorite, target, ignore, nickname', 'users', null],
+  ['Leaderboard', 'most roasted, crashouts caused', 'users', 'users-leaderboard'],
+  ['Start a convo', 'topic, stop convo', 'chat', 'chat-actions'],
+  ['Say as a bot', 'send a message as a bot', 'chat', 'chat-actions'],
+  ['Summon a bot', 'call a bot to a channel', 'chat', 'chat-actions'],
+  ['Channel access and blacklist', 'allowlist, welcome squad', 'chat', null],
+  ['Auto-join voice', 'vc auto, minimum people', 'voice', null],
+  ['Join-to-create', 'jtc lobby, squad size', 'voice', 'voice-jtc'],
+  ['Ears', 'listen in voice, speak replies', 'voice', null],
+  ['Archetype and dialect', 'personality per bot', 'personalities', null],
+  ['Create a group', 'squad, leader, members', 'groups', 'groups-create'],
+  ['Presets', 'apply a bundle', 'groups', 'groups-presets'],
+  ['Religion help', 'verses, sourced answers', 'religion', 'religion-toggle'],
+  ['Logs', 'events, errors, warnings', 'logs', 'logs-list'],
+  ['Global switches', 'presence, sleep, chat speed, force off', 'settings', 'settings-global'],
+  ['Automation', 'auto mode, revival, active hours, banter', 'settings', 'settings-automation'],
+  ['Systems kill switches', 'activity, engine, realism and more', 'settings', 'settings-systems'],
+  ['Ragebait', 'anger meter, crashouts, rate', 'settings', 'settings-ragebait'],
+  ['Receipts', 'clear stored receipts', 'settings', 'settings-receipts'],
+  ['Trends', 'add or remove live trends', 'settings', 'settings-trends'],
+  ['Slang candidates', 'approve learned slang', 'settings', 'settings-slang'],
+  ['Backups', 'backup now, restore', 'settings', 'settings-backups'],
+  ['Owner alerts', 'alert toggle and test', 'settings', 'settings-alerts']
+];
+function settingsSearchCard(main) {
+  var box = card('settings-search');
+  box.appendChild(cardHead('Find a setting',
+    'Search every page. Tap a result to jump to it.'));
+  var wrap = searchBox('Search settings, e.g. blacklist or sleep', '',
+    function (v) { runSettingsSearch(v); });
+  wrap.style.width = '100%';
+  box.appendChild(wrap);
+  var results = el('div', 'search-results');
+  results.id = 'search-results';
+  box.appendChild(results);
+  return box;
+}
+function runSettingsSearch(query) {
+  var results = document.getElementById('search-results');
+  if (!results) return;
+  results.textContent = '';
+  var q = query.trim().toLowerCase();
+  // Live-filter the rows on this page too.
+  document.querySelectorAll('#main .card[data-searchable]')
+    .forEach(function (cardEl) {
+      var anyVisible = false;
+      cardEl.querySelectorAll('.toggle-row, .select-row')
+        .forEach(function (row) {
+          var match = !q
+            || row.textContent.toLowerCase().indexOf(q) >= 0;
+          row.style.display = match ? '' : 'none';
+          if (match) anyVisible = true;
+        });
+      var titleMatch = !q
+        || cardEl.textContent.toLowerCase().indexOf(q) >= 0;
+      cardEl.style.display = (anyVisible || titleMatch) ? '' : 'none';
+    });
+  if (!q) return;
+  var hits = SEARCH_INDEX.filter(function (entry) {
+    return (entry[0] + ' ' + entry[1]).toLowerCase().indexOf(q) >= 0;
+  }).slice(0, 8);
+  if (!hits.length) {
+    results.appendChild(el('p', 'note', 'Nothing matches "' + query + '".'));
+    return;
+  }
+  hits.forEach(function (entry) {
+    var hit = el('button', 'search-hit');
+    var text = el('span');
+    text.appendChild(el('span', 'row-label', entry[0]));
+    text.appendChild(el('div', 'row-desc', entry[1]));
+    hit.appendChild(text);
+    hit.appendChild(el('span', 'where',
+      (PAGE_TITLES[entry[2]] || [entry[2]])[0]));
+    hit.onclick = function () { goPage(entry[2], entry[3]); };
+    results.appendChild(hit);
+  });
+}
+function searchable(box) {
+  box.dataset.searchable = '1';
+  return box;
+}
+function hourLabel(h) {
+  if (h === 0) return '12am';
+  if (h === 12) return '12pm';
+  return h < 12 ? h + 'am' : (h - 12) + 'pm';
+}
+function pageSettings(main) {
+  var g = S.global || {}, a = S.automation || {};
+  var features = S.features || {};
+  var ragebait = features.ragebait || { enabled: true, rate: 1 };
+  var receipts = features.receipts || { people: 0, entries: 0 };
+  main.appendChild(settingsSearchCard(main));
+
+  var global = searchable(card('settings-global'));
+  global.appendChild(cardHead('Global', 'Army-wide behavior'));
+  global.appendChild(toggleRow('Statuses',
+    'Rotating presence lines on every bot',
+    g.presenceEnabled !== false,
+    function (v) { save({ global: { presenceEnabled: v } }); }));
+  global.appendChild(toggleRow('Sleep schedule',
+    'Staggered sleep windows with a night watch',
+    g.sleepEnabled !== false,
+    function (v) { save({ global: { sleepEnabled: v } }); }));
+  global.appendChild(toggleRow('Interaction default',
+    'People can wake bots in brand-new channels',
+    g.interactDefault !== false,
+    function (v) { save({ global: { interactDefault: v } }); }));
+  var speedRow = el('div', 'select-row');
+  var speedGrow = el('div', 'grow');
+  speedGrow.style.flex = '1';
+  speedGrow.appendChild(el('div', 'row-label', 'Chat speed'));
+  speedGrow.appendChild(el('div', 'row-desc',
+    'How fast bots type back, everywhere'));
+  speedRow.appendChild(speedGrow);
+  speedRow.appendChild(selectEl([
+    { value: 'instant', label: 'Instant' },
+    { value: '0.5', label: '0.5x (slow)' },
+    { value: '0.75', label: '0.75x' },
+    { value: '1', label: '1x' },
+    { value: '1.5', label: '1.5x' },
+    { value: '2', label: '2x (fast)' }
+  ], String(g.chatSpeed == null ? 1 : g.chatSpeed), function (v) {
+    save({ global: {
+      chatSpeed: v === 'instant' ? 'instant' : Number(v)
+    } });
+  }, 'Chat speed'));
+  global.appendChild(speedRow);
+  global.appendChild(toggleRow('Force everybody off',
+    'Owner override: every bot stays offline, schedules ignored',
+    Boolean(g.scheduleForceOff), function (v) {
+      if (v && !confirm('Force every bot off? '
+        + 'They stay offline until you turn this back off.')) {
+        render(); return;
+      }
+      save({ global: { scheduleForceOff: v } });
+    }));
+  main.appendChild(global);
+
+  var automation = searchable(card('settings-automation'));
+  automation.appendChild(cardHead('Automation',
+    'How much the army does on its own'));
+  automation.appendChild(toggleRow('Auto mode',
+    'The army runs itself: banter, revival and voice socializing',
+    Boolean(a.autoMode),
+    function (v) { save({ automation: { autoMode: v } }); }));
+  automation.appendChild(toggleRow('Dead-chat revival',
+    'Bots restart a conversation when chat goes quiet',
+    a.revival !== false,
+    function (v) { save({ automation: { revival: v } }); }));
+  automation.appendChild(sliderRow('Banter amount',
+    'How much back-and-forth bots stir up',
+    0.25, 4, 0.25, a.banterScale == null ? 1 : a.banterScale,
+    function (v) { return v.toFixed(2).replace(/0$/, '') + 'x'; },
+    function (v) { save({ automation: { banterScale: v } }); }));
+  var hours = a.activeHours || null;
+  var hoursRow = el('div', 'select-row');
+  var hoursGrow = el('div', 'grow');
+  hoursGrow.style.flex = '1';
+  hoursGrow.appendChild(el('div', 'row-label', 'Active hours'));
+  hoursGrow.appendChild(el('div', 'row-desc', hours
+    ? 'Bots are active ' + hourLabel(hours.start)
+      + ' to ' + hourLabel(hours.end)
+    : 'Bots can be active around the clock'));
+  hoursRow.appendChild(hoursGrow);
+  if (!hours) {
+    hoursRow.appendChild(btn('Set hours', 'small', function () {
+      save({ automation: { activeHours: { start: 18, end: 2 } } });
+    }));
+  } else {
+    var hourOptions = [];
+    for (var h = 0; h < 24; h++) {
+      hourOptions.push({ value: String(h), label: hourLabel(h) });
+    }
+    hoursRow.appendChild(selectEl(hourOptions, String(hours.start),
+      function (v) {
+        if (Number(v) === hours.end) {
+          toast('Start and end cannot match', true); render(); return;
+        }
+        save({ automation: {
+          activeHours: { start: Number(v), end: hours.end }
+        } });
+      }, 'Active from'));
+    hoursRow.appendChild(el('span', 'note', 'to'));
+    hoursRow.appendChild(selectEl(hourOptions, String(hours.end),
+      function (v) {
+        if (Number(v) === hours.start) {
+          toast('Start and end cannot match', true); render(); return;
+        }
+        save({ automation: {
+          activeHours: { start: hours.start, end: Number(v) }
+        } });
+      }, 'Active until'));
+    hoursRow.appendChild(btn('Always', 'small ghost', function () {
+      save({ automation: { activeHours: null } });
+    }));
+  }
+  automation.appendChild(hoursRow);
   main.appendChild(automation);
 
-  var systems = section('systems', 'Systems', 'kill switches');
-  Object.keys(S.systems || {}).forEach(function (key) {
-    systems.appendChild(toggle(key, '', S.systems[key] !== false,
-      function (v) {
+  var systems = searchable(card('settings-systems'));
+  systems.appendChild(cardHead('Systems',
+    'Kill switches. Turning one off stops that whole layer.'));
+  Object.keys(SYSTEM_INFO).forEach(function (key) {
+    var info = SYSTEM_INFO[key];
+    var on = key === 'religionHelp' ? religionOn()
+      : !S.systems || S.systems[key] !== false;
+    systems.appendChild(toggleRow(info[0], info[1], on, function (v) {
+      if (key === 'religionHelp') {
+        save({ systems: { religionHelp: v },
+          features: { religionHelp: v } });
+      } else {
         var patch = { systems: {} };
         patch.systems[key] = v;
         save(patch);
-      }));
+      }
+    }));
   });
   main.appendChild(systems);
 
-  var welcome = section('welcome', 'Welcome', 'welcome squad per guild');
-  Object.keys(S.guilds || {}).forEach(function (id) {
-    var w = (S.guilds[id] || {}).welcome || {};
-    welcome.appendChild(toggle('guild ' + id,
-      w.channelId ? 'channel ' + w.channelId : 'system channel',
-      w.enabled !== false, function (v) {
-        var patch = { guilds: {} };
-        patch.guilds[id] = { welcome: { enabled: v } };
-        save(patch);
-      }));
-  });
-  main.appendChild(welcome);
+  var rage = searchable(card('settings-ragebait'));
+  rage.appendChild(cardHead('Ragebait',
+    'Repeated bait heats a bot up until it crashes out, then it cools off. Hard lines always hold: no slurs, no protected traits, no real threats.'));
+  rage.appendChild(toggleRow('Ragebait meter',
+    'Bots get visibly heated when people bait them',
+    ragebait.enabled !== false, function (v) {
+      save({ features: { ragebait: { enabled: v } } });
+    }));
+  rage.appendChild(sliderRow('Heat rate',
+    'How fast the meter climbs',
+    0.1, 3, 0.1, ragebait.rate == null ? 1 : ragebait.rate,
+    function (v) { return v.toFixed(1) + 'x'; },
+    function (v) { save({ features: { ragebait: { rate: v } } }); }));
+  main.appendChild(rage);
 
-  var groups = section('groups', 'Groups', 'squads (read-only here)');
-  (S.groups || []).forEach(function (group) {
-    var row = el('div', 'row');
-    row.appendChild(el('span', 'label', group.name));
-    row.appendChild(el('span', 'hint',
-      (group.memberIds || []).length + ' bot(s)'));
-    groups.appendChild(row);
-  });
-  if (!(S.groups || []).length) groups.appendChild(el('p', 'sub', 'no groups'));
-  main.appendChild(groups);
+  var receiptsCard = searchable(card('settings-receipts'));
+  receiptsCard.appendChild(cardHead('Receipts',
+    'Things people said that bots can throw back at them later'));
+  var rKv = el('div', 'kv');
+  rKv.appendChild(el('span', 'k', 'Stored'));
+  rKv.appendChild(el('span', 'v',
+    fmtNum(receipts.entries) + ' receipts on '
+    + fmtNum(receipts.people) + ' people'));
+  receiptsCard.appendChild(rKv);
+  var rRow = el('div', 'btn-row');
+  rRow.style.marginTop = '12px';
+  rRow.appendChild(btn('Clear all receipts', 'danger', function () {
+    if (!confirm('Clear every stored receipt? '
+      + 'Bots forget all of it and it cannot be undone.')) return;
+    save({ features: { receipts: { clearAll: true } },
+      receipts: { clearAll: true } });
+  }, 'trash'));
+  receiptsCard.appendChild(rRow);
+  main.appendChild(receiptsCard);
 
-  var presets = section('presets', 'Presets', 'one-tap bundles (apply in /config)');
-  (S.presets || []).forEach(function (name) {
-    var row = el('div', 'row');
-    row.appendChild(el('span', 'label', name));
-    presets.appendChild(row);
-  });
-  if (!(S.presets || []).length) presets.appendChild(el('p', 'sub', 'none reported'));
-  main.appendChild(presets);
+  main.appendChild(searchable(presetsCard('settings-presets')));
 
-  ['personality', 'activity', 'progression', 'pack'].forEach(function (id) {
-    var cat = S.categories.filter(function (c) { return c.id === id; })[0];
-    var s = section(id, cat ? cat.label : id, cat ? cat.description : '');
-    s.appendChild(el('p', 'sub',
-      'managed in the Discord /config panel for now'));
-    main.appendChild(s);
+  var trends = searchable(card('settings-trends'));
+  trends.appendChild(cardHead('Live trends',
+    'Current phrases bots weave into banter. Keep them fresh.'));
+  var trendChips = el('div', 'chips');
+  (S.trends || []).forEach(function (trend) {
+    var chip = el('span', 'chip', trend + '  ');
+    var remove = el('button', '', '\\u00d7');
+    remove.setAttribute('aria-label', 'Remove trend ' + trend);
+    remove.style.color = 'var(--red2)';
+    remove.style.fontWeight = '800';
+    remove.onclick = function () {
+      act('trendRemove', { text: trend }, { successMsg: 'Trend removed' });
+    };
+    chip.appendChild(remove);
+    trendChips.appendChild(chip);
   });
+  if (!(S.trends || []).length) {
+    trendChips.appendChild(el('span', 'note', 'No live trends right now.'));
+  }
+  trends.appendChild(trendChips);
+  var trendRow = el('div', 'schedule-row');
+  trendRow.style.marginTop = '14px';
+  var trendInput = textInput('Add a trend phrase');
+  trendRow.appendChild(trendInput);
+  trendRow.appendChild(btn('Add', 'small', function () {
+    var text = trendInput.value.trim();
+    if (!text) { toast('Type a trend first', true); return; }
+    act('trendAdd', { text: text }, { successMsg: 'Trend added' });
+  }, 'plus'));
+  trends.appendChild(trendRow);
+  main.appendChild(trends);
+
+  var slang = searchable(card('settings-slang'));
+  slang.appendChild(cardHead('Slang candidates',
+    'Phrases bots heard and want to adopt. Nothing is learned without your say-so.'));
+  if (!(S.slangCandidates || []).length) {
+    slang.appendChild(el('p', 'note',
+      'No candidates waiting. Bots suggest new slang as they hear it.'));
+  }
+  (S.slangCandidates || []).forEach(function (phrase) {
+    var row = el('div', 'toggle-row');
+    var grow = el('div', 'grow');
+    grow.appendChild(el('div', 'row-label', phrase));
+    row.appendChild(grow);
+    row.appendChild(btn('Approve', 'small primary', function () {
+      act('slangApprove', { phrase: phrase },
+        { successMsg: 'Slang approved' });
+    }));
+    row.appendChild(btn('Reject', 'small ghost', function () {
+      act('slangReject', { phrase: phrase },
+        { successMsg: 'Slang rejected' });
+    }));
+    slang.appendChild(row);
+  });
+  main.appendChild(slang);
+
+  var backups = searchable(card('settings-backups'));
+  var backupsHead = cardHead('Backups',
+    'Snapshots of state and tokens. Restoring takes a safety backup first.');
+  backupsHead.appendChild(btn('Back up now', 'small primary', function () {
+    act('backupNow', {}, { successMsg: 'Backup started' });
+  }, 'database'));
+  backups.appendChild(backupsHead);
+  if (!(S.backups || []).length) {
+    backups.appendChild(el('p', 'note',
+      'No backups yet. Take one before big changes.'));
+  }
+  (S.backups || []).forEach(function (backup) {
+    var row = el('div', 'toggle-row');
+    var grow = el('div', 'grow');
+    grow.appendChild(el('div', 'row-label',
+      backup.label || fmtDateTime(backup.at)));
+    grow.appendChild(el('div', 'row-desc',
+      fmtDateTime(backup.at)
+      + (backup.size ? ' \\u00b7 ' + fmtBytes(backup.size) : '')));
+    row.appendChild(grow);
+    row.appendChild(btn('Restore', 'danger small', function () {
+      act('restoreBackup', { backupId: backup.id }, {
+        confirmMsg: 'Restore the backup from ' + fmtDateTime(backup.at)
+          + '? Current state is backed up first, then replaced. '
+          + 'Bots may restart.',
+        successMsg: 'Restore started'
+      });
+    }));
+    backups.appendChild(row);
+  });
+  main.appendChild(backups);
+
+  var alerts = searchable(card('settings-alerts'));
+  alerts.appendChild(cardHead('Owner alerts',
+    'A DM when something breaks: crashes, login failures, dead bots.'));
+  var alertsOn = S.alerts && S.alerts.enabled;
+  alerts.appendChild(toggleRow('Alerts',
+    S.alerts && S.alerts.enabled == null
+      ? 'Current state unknown until the server reports it'
+      : 'Send owner alerts when things break',
+    Boolean(alertsOn), function (v) {
+      act('alertsToggle', { enabled: v },
+        { successMsg: v ? 'Alerts on' : 'Alerts off' });
+    }));
+  var alertRow = el('div', 'btn-row');
+  alertRow.style.marginTop = '12px';
+  alertRow.appendChild(btn('Send test alert', '', function () {
+    act('alertsTest', {}, { successMsg: 'Test alert sent' });
+  }, 'bell'));
+  alerts.appendChild(alertRow);
+  main.appendChild(alerts);
+
+  var about = card();
+  about.appendChild(cardHead('About', ''));
+  var meta = S.meta || {};
+  [['Version', meta.version || 'unknown'],
+   ['Uptime', fmtUptime(meta.uptimeSec) || 'unknown'],
+   ['Servers', String(serversList().length)],
+   ['Bots', String(bots().length)],
+   ['People known', String((S.users || []).length)]
+  ].forEach(function (pair) {
+    var kv = el('div', 'kv');
+    kv.appendChild(el('span', 'k', pair[0]));
+    kv.appendChild(el('span', 'v', pair[1]));
+    about.appendChild(kv);
+  });
+  main.appendChild(about);
 }
+
+// --- boot ---------------------------------------------------------------
 function showApp() {
+  document.getElementById('boot').hidden = true;
   document.getElementById('login').hidden = true;
   document.getElementById('app').hidden = false;
   render();
+}
+function showLogin() {
+  document.getElementById('boot').hidden = true;
+  document.getElementById('app').hidden = true;
+  document.getElementById('login').hidden = false;
 }
 function load() {
   return api('/api/settings').then(function (r) {
     if (r.status === 200) {
       S = r.body.settings; CSRF = r.body.csrfToken;
       showApp();
-    } else {
-      document.getElementById('login').hidden = false;
-      document.getElementById('app').hidden = true;
-    }
+    } else showLogin();
   });
 }
-document.getElementById('loginbtn').onclick = function () {
+function doLogin() {
   var token = document.getElementById('token').value;
+  var err = document.getElementById('err');
+  err.textContent = '';
   api('/login', { method: 'POST', body: JSON.stringify({ token: token }) })
     .then(function (r) {
-      if (r.status === 200) { CSRF = r.body.csrfToken; load(); }
-      else {
-        document.getElementById('err').textContent =
-          r.status === 429 ? 'too many attempts — wait a bit'
-            : 'wrong token';
+      if (r.status === 200) {
+        document.getElementById('token').value = '';
+        CSRF = r.body.csrfToken;
+        load();
+      } else {
+        err.textContent = r.status === 429
+          ? 'Too many attempts. Wait a few minutes and try again.'
+          : 'That token did not work.';
       }
     });
-};
-document.getElementById('logout').onclick = function () {
+}
+function doLogout() {
   api('/logout', { method: 'POST', body: '{}' }).then(function () {
-    S = null; CSRF = null;
-    document.getElementById('app').hidden = true;
-    document.getElementById('login').hidden = false;
+    S = null; CSRF = null; LOGS = null;
+    showLogin();
   });
+}
+document.getElementById('loginbtn').onclick = doLogin;
+document.getElementById('token').addEventListener('keydown', function (e) {
+  if (e.key === 'Enter') doLogin();
+});
+var refreshBtn = document.getElementById('refresh');
+refreshBtn.appendChild(icon('refresh'));
+refreshBtn.onclick = function () {
+  refreshSettings().then(function () { toast('Refreshed'); });
+  if (PAGE === 'logs') loadLogs();
 };
+['logout-top'].forEach(function (id) {
+  var b = document.getElementById(id);
+  b.appendChild(icon('logout'));
+  b.onclick = doLogout;
+});
+var logoutSide = document.getElementById('logout-side');
+logoutSide.appendChild(icon('logout'));
+logoutSide.appendChild(el('span', '', 'Log out'));
+logoutSide.onclick = doLogout;
 load();
 `;
 
@@ -891,8 +4085,9 @@ export function createDashboard({
     res.setHeader('content-security-policy', nonce
       ? `default-src 'none'; script-src 'nonce-${nonce}'; `
         + `style-src 'nonce-${nonce}'; connect-src 'self'; `
-        + `img-src 'none'; base-uri 'none'; form-action 'none'; `
-        + `frame-ancestors 'none'`
+        + `img-src https://cdn.discordapp.com `
+        + `https://media.discordapp.net; base-uri 'none'; `
+        + `form-action 'none'; frame-ancestors 'none'`
       : "default-src 'none'; frame-ancestors 'none'");
   }
 
@@ -931,7 +4126,7 @@ export function createDashboard({
       const nonce = crypto.randomBytes(16).toString('base64');
       securityHeaders(res, nonce);
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
-      return res.end(pageHtml(nonce));
+      return res.end(dashboardPageHtml(nonce));
     }
 
     if (path === '/login') {
@@ -999,13 +4194,71 @@ export function createDashboard({
         if (applied && applied.ok === false) {
           return sendJson(res, 400, {
             error: 'adapter rejected patch',
-            errors: [String(applied.error ?? 'rejected').slice(0, 200)]
+            errors: [redactSafe(applied.error ?? 'rejected').slice(0, 200)]
           });
         }
         const settings = sanitizeSettings(await adapter.getSettings());
         return sendJson(res, 200, { ok: true, settings, csrfToken: auth.csrf });
       }
       return sendJson(res, 405, { error: 'method not allowed' });
+    }
+
+    if (path === '/api/logs') {
+      const auth = authenticate(req);
+      if (!auth) return sendJson(res, 401, { error: 'unauthorized' });
+      if (method !== 'GET') return sendJson(res, 405, { error: 'method not allowed' });
+      if (typeof adapter.getLogs !== 'function') {
+        return sendJson(res, 200, { ok: true, logs: [] });
+      }
+      const nRaw = Number.parseInt(url.searchParams.get('n') ?? '', 10);
+      const n = Number.isFinite(nRaw)
+        ? Math.min(200, Math.max(1, nRaw)) : 100;
+      const levelRaw = url.searchParams.get('level');
+      const level = LOG_LEVELS.includes(levelRaw) ? levelRaw : null;
+      const raw = await adapter.getLogs({ n, level });
+      return sendJson(res, 200, {
+        ok: true, logs: sanitizeLogs(raw, { n, level })
+      });
+    }
+
+    if (path === '/api/action') {
+      const auth = authenticate(req);
+      if (!auth) return sendJson(res, 401, { error: 'unauthorized' });
+      if (method !== 'POST') return sendJson(res, 405, { error: 'method not allowed' });
+      if (!tokenMatches(req.headers['x-csrf-token'], auth.csrf)) {
+        return sendJson(res, 403, { error: 'csrf token required' });
+      }
+      const body = await readJson(req);
+      const result = validateAction(body);
+      if (!result.ok) {
+        return sendJson(res, 400, { error: 'invalid action', errors: result.errors });
+      }
+      if (typeof adapter.performAction !== 'function') {
+        return sendJson(res, 501, {
+          error: 'actions are not available on this server yet'
+        });
+      }
+      let applied;
+      try {
+        // Params may carry an addBot token: never log them.
+        applied = await adapter.performAction(
+          result.action, result.params, { via: 'dashboard' });
+      } catch (e) {
+        logger.error?.('dashboard action failed', result.action);
+        return sendJson(res, 500, { error: 'action failed' });
+      }
+      if (applied && applied.ok === false) {
+        return sendJson(res, 400, {
+          error: 'action rejected',
+          errors: [redactSafe(applied.error ?? 'rejected').slice(0, 200)]
+        });
+      }
+      const data = applied && typeof applied === 'object'
+        && 'data' in applied ? applied.data : applied;
+      return sendJson(res, 200, {
+        ok: true, action: result.action,
+        data: sanitizeActionData(data ?? null)
+      });
     }
 
     return sendJson(res, 404, { error: 'not found' });
@@ -1017,7 +4270,7 @@ export function createDashboard({
         sendJson(res, e.status ?? 500,
           { error: e.status ? e.message : 'internal error' });
       } else res.end();
-      if (!e.status) logger.error?.('dashboard', e.message);
+      if (!e.status) logger.error?.('dashboard', redactSafe(e.message));
     });
   });
   server.headersTimeout = 10_000;
@@ -1065,6 +4318,6 @@ export function startDashboard({ env = process.env, adapter, logger = console } 
     logger
   });
   dashboard.listen().catch((e) =>
-    logger.error?.('dashboard failed to start', e.message));
+    logger.error?.('dashboard failed to start', redactSafe(e.message)));
   return dashboard;
 }

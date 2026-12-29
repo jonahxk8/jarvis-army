@@ -31,9 +31,15 @@ export function initLogging({ dataDir = null, level = 'info' } = {}) {
 
 export function logEvent(kind, fields = {}, level = 'info') {
   if (LOG_LEVELS.indexOf(level) < LOG_LEVELS.indexOf(minLevel)) return null;
+  // fields.kind is the caller's send-kind (chat.js passes the
+  // sendAsBot kind); it must never overwrite the event kind, or
+  // stats counting kind==='reply' silently reads zero. It is
+  // preserved as sendKind. at/level are likewise not caller-owned.
+  const { kind: sendKind, at: _at, level: _level, ...rest } = fields ?? {};
   const entry = {
     at: new Date().toISOString(), level, kind,
-    ...Object.fromEntries(Object.entries(fields).map(([k, v]) =>
+    ...(sendKind !== undefined ? { sendKind } : {}),
+    ...Object.fromEntries(Object.entries(rest).map(([k, v]) =>
       [k, typeof v === 'string' ? redact(v) : v]))
   };
   ring.push(entry);
@@ -56,7 +62,7 @@ export function recentLogs({ n = 20, kind = null, level = null } = {}) {
   return ring
     .filter((e) => (!kind || e.kind === kind)
       && (!level || e.level === level))
-    .slice(-Math.min(100, Math.max(1, n)));
+    .slice(-Math.min(1000, Math.max(1, n)));
 }
 
 export function formatLogs(entries) {

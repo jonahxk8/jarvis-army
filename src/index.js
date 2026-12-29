@@ -3,14 +3,15 @@ import {
   SlashCommandBuilder
 } from 'discord.js';
 import { config, log, setStats, startHealth } from './core.js';
-import { initLogging, logEvent } from './logging.js';
-import { drainStoreRecoveryEvents, store } from './store.js';
+import { initLogging, logEvent, recentLogs } from './logging.js';
+import { drainStoreRecoveryEvents, store, unseal } from './store.js';
 import {
   attachEars, detachEars, kill, killAll, live, refreshBotIdentity,
   spawn, spawnAll
 } from './army.js';
 import {
-  connections, join, registerArmyBotIds, speak, voiceProfileForBot
+  connections, join, leave, registerArmyBotIds, speak,
+  voiceProfileForBot
 } from './voice.js';
 import {
   enforceVoiceAllowlist, followers, handlePanelInteraction,
@@ -18,16 +19,32 @@ import {
   restoreFollowers, route, trackMessage
 } from './commands.js';
 import {
-  contextStore, handleMemberJoin, humanActive, noteVoiceEvent,
-  onMotherMessage, reactAll, resumeRecoverySessions, runConvo,
-  sendRecoveryCloseLines, startSession
+  contextStore, endAllSessions, handleMemberJoin, humanActive,
+  isBusy, noteVoiceEvent, onMotherMessage, reactAll,
+  resumeRecoverySessions, runConvo, sendAsBot,
+  sendRecoveryCloseLines, startPack, startSession, stopAllConvos,
+  stopConvo, stopGames
 } from './chat.js';
 import * as chatNs from './chat.js';
-import { cfg, flushState, guildCfg, saveState, state } from './state.js';
+import {
+  cfg, clearAllModes, flushState, guildCfg, saveState,
+  setInteractAll, state
+} from './state.js';
+import { forgetBrainUser } from './brain.js';
+import { debateLines } from './games.js';
+import {
+  applyNickname, planRename, summarizeNickResults
+} from './names.js';
+import {
+  fetchAvatarImage, formatAvatarError, validateAvatarUrl
+} from './presence.js';
+import { userControlsFor } from './ragebait.js';
+import { endEvent } from './activity.js';
 import { createAlertDispatcher } from './alerts.js';
 import { setAlertSink } from './alert-sink.js';
 import {
-  BACKUP_INTERVAL_MS, backupDue, createBackup, markBackupDone
+  BACKUP_INTERVAL_MS, backupDue, createBackup, getBackup,
+  listBackups, markBackupDone, restoreBackup
 } from './backup.js';
 import { recoverOnBoot } from './recovery.js';
 import { startDashboard } from './dashboard.js';
@@ -36,7 +53,8 @@ import {
   noteMemberJoined, refresh, start as startAutopilot, stop as stopAutopilot
 } from './autopilot.js';
 import {
-  effectivePersonality, ensureV3State, recordHumanProgress, systemEnabled,
+  effectivePersonality, ensureV3State, guildActivity,
+  recordHumanProgress, setSystemEnabled, systemEnabled,
   textGate, voiceGate
 } from './v3.js';
 import { vcFarewell, vcGreeting } from './content.js';
@@ -45,7 +63,7 @@ import { applyMode, clamp, redactTokens } from './util.js';
 import {
   awakeRecords, setBotSchedule, setPresenceEnabled,
   setScheduleForceOff, setSleepEnabled, sleepStates, startAlive,
-  stopAlive, wakeBot
+  stopAlive, wakeBot, wakeBots
 } from './alive.js';
 
 initLogging({ dataDir: config.dataDir, level: process.env.LOG_LEVEL || 'info' });
@@ -101,6 +119,406 @@ const alertDispatcher = createAlertDispatcher({
 });
 setAlertSink(alertDispatcher);
 
+// --- dashboard action runtime hooks -------------------------------
+// adapter.performAction delegates runtime actions here; state-only
+// actions live in dashboard-adapter.js. Every hook returns
+// { ok, data?, error? } and respects the same allowlist gates as
+// the equivalent owner commands.
+const dashFail = (error) => ({ ok: false, error });
+const dashSleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+async function dashChannel(channelId) {
+  if (!channelId) return null;
+  return mother.channels.cache.get(String(channelId))
+    ?? await mother.channels.fetch(String(channelId)).catch(() => null);
+}
+
+async function dashTextChannel(channelId) {
+  const channel = await dashChannel(channelId);
+  if (!channel?.isTextBased?.() || !channel.guildId) {
+    return { error: 'that is not a server text channel' };
+  }
+  if (!textGate(state, channel.guildId, channel.id)) {
+    return { error: 'channel is not on the allowlist (blacklisted?)' };
+  }
+  return { channel };
+}
+
+// Awake live bots that can see this guild, shuffled.
+function dashCast(guildId, n = 2) {
+  const awake = new Set(awakeRecords(store.all()).map((r) => r.id));
+  return [...live.entries()]
+    .filter(([id, client]) => awake.has(id)
+      && (!guildId || client.guilds.cache.has(guildId)))
+    .map(([id, client]) => ({ id, client, rec: store.byId(id) }))
+    .filter((e) => e.rec)
+    .sort(() => Math.random() - 0.5)
+    .slice(0, n);
+}
+
+async function dashUser(guildId, userId) {
+  const guild = guildId ? mother.guilds.cache.get(guildId) : null;
+  const member = guild?.members.cache.get(String(userId))
+    ?? await guild?.members.fetch(String(userId)).catch(() => null);
+  const user = member?.user
+    ?? await mother.users.fetch(String(userId)).catch(() => null);
+  if (!user) return null;
+  const controls = userControlsFor(state, userId);
+  return {
+    id: String(userId), user, member,
+    name: controls.nickname ?? member?.displayName ?? user.username
+  };
+}
+
+async function dashSendLines(channel, cast, lines, kind) {
+  let sent = 0;
+  for (const [i, line] of lines.entries()) {
+    const entry = cast.find((e) => e.rec.label === line.label)
+      ?? cast[i % cast.length];
+    if (!entry) break;
+    const ok = await sendAsBot(entry.client, entry.rec, channel,
+      line.text, kind, { guildId: channel.guildId, fastLane: true });
+    if (ok) sent++;
+    if (i < lines.length - 1) await dashSleep(700);
+  }
+  return sent;
+}
+
+const dashboardActions = {
+  // Full !quiet (minus VC-pack sessions, which live in commands.js;
+  // text packs/games/convos/sessions all stop here). Off =
+  // interact back on everywhere; systems stay off until re-enabled
+  // individually, same contract as !quiet's undo note.
+  quiet: ({ on = true } = {}) => {
+    if (!on) {
+      setInteractAll(true);
+      refresh();
+      return {
+        ok: true,
+        data: {
+          quiet: false,
+          note: 'interaction back on; systems silenced by quiet '
+            + 'stay off until re-enabled'
+        }
+      };
+    }
+    const sessions = endAllSessions();
+    const convos = stopAllConvos() + stopGames();
+    const following = followers.size;
+    followers.clear();
+    for (const r of store.all()) {
+      if (r.follow) store.update(r.id, { follow: false });
+    }
+    clearAllModes();
+    const silenced = ['activity', 'events', 'converse', 'retention']
+      .filter((k) => systemEnabled(state, k));
+    for (const k of silenced) setSystemEnabled(state, k, false);
+    if (state.automation) state.automation.autoMode = false;
+    for (const gid of Object.keys(state.guilds ?? {})) {
+      const act = guildActivity(state, gid);
+      if (act?.events?.active) endEvent(act);
+    }
+    saveState();
+    refresh();
+    const inVoice = connections.size;
+    for (const client of live.values()) leave(client);
+    return {
+      ok: true,
+      data: { quiet: true, sessions, convos, following, silenced, inVoice }
+    };
+  },
+  wakeAll: () => {
+    wakeBots(store.all());
+    return { ok: true, data: { woken: store.all().length } };
+  },
+  convo: async ({ channelId, topic = null, rounds = 6 } = {}) => {
+    const { channel, error } = await dashTextChannel(channelId);
+    if (error) return dashFail(error);
+    if (isBusy(channel.id)) {
+      return dashFail('a convo is already running there');
+    }
+    const cast = dashCast(channel.guildId, 2);
+    if (cast.length < 2) {
+      return dashFail('need two awake bots online (wake all first)');
+    }
+    const turns = clamp(Math.round(Number(rounds)) || 6, 1, 20);
+    runConvo(channel, cast[0].rec, cast[1].rec, turns, {
+      clients: live,
+      topic: topic ? String(topic).slice(0, 200) : null
+    }).catch((e) => log.warn('dashboard convo', e.message));
+    return {
+      ok: true,
+      data: { started: true, bots: cast.map((e) => e.rec.label), turns }
+    };
+  },
+  stopConvo: ({ channelId } = {}) => (stopConvo(String(channelId ?? ''))
+    ? { ok: true, data: { stopped: true } }
+    : dashFail('no convo running there')),
+  // Voice channel = join the VC; text channel = wake the bot
+  // (or any awake bot) and drop an arrival line there.
+  summon: async ({ channelId, botId = null } = {}) => {
+    const channel = await dashChannel(channelId);
+    if (!channel?.guildId) return dashFail('unknown channel');
+    let rec = botId ? store.byId(botId) : null;
+    if (botId && !rec) return dashFail(`unknown bot ${botId}`);
+    if (!rec) rec = dashCast(channel.guildId, 1)[0]?.rec ?? null;
+    if (!rec) return dashFail('no awake bots online');
+    const client = live.get(rec.id);
+    if (!client) return dashFail(`${rec.label} is offline`);
+    wakeBot(rec);
+    if (channel.isVoiceBased?.()) {
+      if (!voiceGate(state, channel.guildId, channel.id)) {
+        return dashFail('that vc is not on the allowlist');
+      }
+      await join(client, channel.id);
+      if (rec.listener) attachEars(client, rec);
+      return { ok: true, data: { bot: rec.label, channel: channel.name } };
+    }
+    if (!channel.isTextBased?.()) return dashFail('unknown channel type');
+    if (!textGate(state, channel.guildId, channel.id)) {
+      return dashFail('channel is not on the allowlist (blacklisted?)');
+    }
+    const sent = await sendAsBot(client, rec, channel,
+      'summoned. whats good', 'owner', { guildId: channel.guildId });
+    return sent
+      ? { ok: true, data: { bot: rec.label, channel: channel.name } }
+      : dashFail(`${rec.label} could not send there`);
+  },
+  say: async ({ channelId, botId, text } = {}) => {
+    const rec = store.byId(botId);
+    if (!rec) return dashFail(`unknown bot ${botId}`);
+    const client = live.get(rec.id);
+    if (!client) return dashFail(`${rec.label} is offline`);
+    const body = String(text ?? '').trim().slice(0, 500);
+    if (!body) return dashFail('say text is empty');
+    const { channel, error } = await dashTextChannel(channelId);
+    if (error) return dashFail(error);
+    wakeBot(rec);
+    const sent = await sendAsBot(client, rec, channel, body, 'owner',
+      { guildId: channel.guildId });
+    return sent
+      ? { ok: true, data: { bot: rec.label } }
+      : dashFail(`${rec.label} could not send there`);
+  },
+  pack: async ({ channelId, userId } = {}) => {
+    const { channel, error } = await dashTextChannel(channelId);
+    if (error) return dashFail(error);
+    const target = await dashUser(channel.guildId, userId);
+    if (!target) return dashFail('unknown user');
+    if (target.user.bot) return dashFail('pack is for people, not bots');
+    const pool = [...live.entries()]
+      .map(([id, client]) => ({ id, client, rec: store.byId(id) }))
+      .filter((e) => e.rec);
+    if (!pool.length) return dashFail('no bots online to pack with');
+    const person = state.people?.[`${channel.guildId}:${target.id}`];
+    const run = startPack(pool, channel, {
+      id: target.id, name: target.name,
+      likes: (person?.likes ?? []).map((l) => l.value)
+    }, 10, { wakeSleeping: true });
+    // startPack settles fast on busy/cooldown/empty; a running
+    // pack takes a while, so race a short window then report
+    // started (the pack itself is stoppable by the target).
+    const early = await Promise.race([
+      run, dashSleep(1500).then(() => 'started')
+    ]).catch((e) => `error: ${e.message}`);
+    if (early === 'busy') return dashFail('a pack is already running there');
+    if (early === 'cooldown') {
+      return dashFail('that user is on pack cooldown, give it a minute');
+    }
+    if (early === 'empty' || early === 'disallowed') {
+      return dashFail(`pack could not start (${early})`);
+    }
+    if (typeof early === 'string' && early.startsWith('error:')) {
+      return dashFail(early);
+    }
+    return { ok: true, data: { started: true, target: target.name } };
+  },
+  userDebate: async ({ channelId, userId, topic = null } = {}) => {
+    const { channel, error } = await dashTextChannel(channelId);
+    if (error) return dashFail(error);
+    const target = await dashUser(channel.guildId, userId);
+    if (!target) return dashFail('unknown user');
+    const cast = dashCast(channel.guildId, 2);
+    if (cast.length < 2) return dashFail('need two awake bots online');
+    const subject = String(topic ?? 'the group chat').slice(0, 120);
+    const { lines } = debateLines(cast.map((e) => e.rec), subject,
+      { botSocial: state.botSocial ?? {}, turns: 4 });
+    lines[0] = {
+      ...lines[0],
+      text: `<@${target.id}> debate: ${subject}. pick a side, `
+        + 'we already picked ours'
+    };
+    const sent = await dashSendLines(channel, cast, lines, 'debate');
+    return sent
+      ? { ok: true, data: { sent, topic: subject } }
+      : dashFail('bots could not send there');
+  },
+  userHype: async ({ channelId, userId } = {}) => {
+    const { channel, error } = await dashTextChannel(channelId);
+    if (error) return dashFail(error);
+    const target = await dashUser(channel.guildId, userId);
+    if (!target) return dashFail('unknown user');
+    const cast = dashCast(channel.guildId, 3);
+    if (!cast.length) return dashFail('no awake bots online');
+    const bank = [
+      `${target.name} actually tuff rn, not gonna lie`,
+      `nah ${target.name} been carrying chat lately`,
+      `${target.name} w. thats it thats the message`,
+      `chat sleeping on ${target.name} fr`
+    ];
+    const lines = cast.map((e, i) => ({
+      label: e.rec.label, text: bank[i % bank.length]
+    }));
+    const sent = await dashSendLines(channel, cast, lines, 'hype');
+    return sent
+      ? { ok: true, data: { sent } }
+      : dashFail('bots could not send there');
+  },
+  userCompliment: async ({ channelId, userId } = {}) => {
+    const { channel, error } = await dashTextChannel(channelId);
+    if (error) return dashFail(error);
+    const target = await dashUser(channel.guildId, userId);
+    if (!target) return dashFail('unknown user');
+    const cast = dashCast(channel.guildId, 2);
+    if (!cast.length) return dashFail('no awake bots online');
+    const bank = [
+      `${target.name} ur actually solid, dont let it go to ur head`,
+      `lowkey ${target.name} is one of the good ones here`,
+      `${target.name} got taste, ill give u that`
+    ];
+    const lines = cast.map((e, i) => ({
+      label: e.rec.label, text: bank[i % bank.length]
+    }));
+    const sent = await dashSendLines(channel, cast, lines, 'compliment');
+    return sent
+      ? { ok: true, data: { sent } }
+      : dashFail('bots could not send there');
+  },
+  backupNow: () => {
+    const result = runBackup('dashboard');
+    return result?.ok
+      ? { ok: true, data: { id: result.id } }
+      : dashFail(`backup failed (${result?.reason ?? 'error'})`);
+  },
+  // Dashboard is owner-auth + CSRF, which stands in for the
+  // !backup confirm token. Restores raw bytes, then restarts the
+  // process (in-memory state is stale after a restore) exactly
+  // like the command path.
+  restoreBackup: ({ id, backupId } = {}) => {
+    id = id ?? backupId;
+    if (!getBackup({ dataDir: config.dataDir, id })) {
+      return dashFail(`no backup ${id}`);
+    }
+    flushState();
+    const result = restoreBackup({
+      dataDir: config.dataDir, id, confirmed: true,
+      keep: state.backups?.keep ?? 10, unseal, logger: log
+    });
+    if (!result.ok) {
+      return dashFail(`restore failed (${result.reason}`
+        + `${result.errors ? `: ${result.errors.join(', ')}` : ''})`);
+    }
+    log.warn(`dashboard restored backup ${id} — restarting`);
+    setTimeout(() => process.exit(1), 750).unref?.();
+    return {
+      ok: true,
+      data: {
+        id, restored: result.restored,
+        safetyBackupId: result.safetyBackupId, restartRequired: true
+      }
+    };
+  },
+  alertsTest: async () => {
+    const sent = await alertDispatcher.test();
+    return sent.ok
+      ? { ok: true, data: { sent: true } }
+      : dashFail(`test alert failed (${sent.reason ?? 'send failed'})`);
+  },
+  alertsToggle: ({ on, enabled } = {}) => ({
+    ok: true,
+    data: {
+      enabled: alertDispatcher.setEnabled((enabled ?? on) !== false)
+    }
+  }),
+  renameBot: async ({ botId, name } = {}) => {
+    const rec = store.byId(botId);
+    if (!rec) return dashFail(`unknown bot ${botId}`);
+    const plan = planRename(rec, store.all(), name);
+    if (!plan.ok) return dashFail(plan.error);
+    store.update(rec.id, {
+      label: plan.label, displayName: plan.displayName,
+      aliases: plan.aliases
+    });
+    const client = live.get(rec.id);
+    let nick = 'bot offline — nickname applies when it comes online';
+    if (client) {
+      const results = await applyNickname(client, plan.displayName);
+      nick = summarizeNickResults(results, plan.displayName)
+        ?? 'bot is in no servers yet';
+    }
+    return {
+      ok: true,
+      data: { label: plan.label, displayName: plan.displayName, nick }
+    };
+  },
+  pfpBot: async ({ botId, url } = {}) => {
+    const rec = store.byId(botId);
+    if (!rec) return dashFail(`unknown bot ${botId}`);
+    const client = live.get(rec.id);
+    if (!client) return dashFail(`${rec.label} is offline`);
+    const checked = validateAvatarUrl(url);
+    if (!checked.ok) return dashFail(checked.error);
+    let image;
+    try { image = await fetchAvatarImage(checked.url); }
+    catch (e) { return dashFail(e.message); }
+    if (!rec.originalAvatarCaptured) {
+      store.update(rec.id, {
+        originalAvatarUrl: client.user.avatarURL({ size: 1024 }) ?? null,
+        originalAvatarCaptured: true
+      });
+    }
+    try {
+      await client.user.setAvatar(image.buffer);
+    } catch (e) {
+      return dashFail(formatAvatarError(e));
+    }
+    store.update(rec.id, { customAvatarUrl: checked.url });
+    return { ok: true, data: { bot: rec.label } };
+  },
+  // Token is never echoed back or logged, including in errors.
+  addBot: async ({ label = null, token } = {}) => {
+    const raw = String(token ?? '').trim();
+    if (!raw) return dashFail('token is empty');
+    if (live.size >= config.maxBots
+      || store.all().length >= config.maxBots) {
+      return dashFail(`bot cap reached (${config.maxBots})`);
+    }
+    let rec;
+    try {
+      rec = store.add({ token: raw, label: label || null });
+      const client = await spawn(rec);
+      return {
+        ok: true,
+        data: { bot: { id: rec.id, label: rec.label, username: client.user.username } }
+      };
+    } catch (e) {
+      if (rec) { kill(rec); store.remove(rec.id); }
+      return dashFail(
+        redactTokens(e.message).split(raw).join('«token»'));
+    }
+  },
+  removeBot: ({ botId } = {}) => {
+    const rec = store.byId(botId);
+    if (!rec) return dashFail(`unknown bot ${botId}`);
+    kill(rec);
+    store.remove(rec.id);
+    return { ok: true, data: { removed: rec.label } };
+  },
+  onForgetUser: (userId) => {
+    forgetBrainUser({ userId, allGuilds: true, state });
+  }
+};
+
 // Dashboard vs health port: with DASHBOARD_TOKEN set (min 12
 // chars) the dashboard owns PORT and serves /health itself, so
 // Railway's healthcheck still passes with one server. A distinct
@@ -114,6 +532,49 @@ const dashboardAdapter = createDashboardAdapter({
       .map((id) => store.byId(id)).filter(Boolean)).values()]
       .filter((x) => x.asleep).map((x) => x.bot.id)),
   inVoice: () => connections.size,
+  // Dashboard directory: mother's guild/channel caches, channels
+  // in Discord position order. Caps mirror the adapter's.
+  directory: () => [...mother.guilds.cache.values()].slice(0, 50)
+    .map((guild) => ({
+      id: guild.id,
+      name: guild.name,
+      iconUrl: guild.iconURL({ size: 128 }) ?? null,
+      memberCount: guild.memberCount ?? null,
+      channels: [...guild.channels.cache.values()]
+        .sort((a, b) => (a.position ?? 0) - (b.position ?? 0))
+        .slice(0, 500)
+        .map((ch) => ({
+          id: ch.id,
+          name: ch.name,
+          type: ch.type === ChannelType.GuildVoice ? 'voice'
+            : ch.type === ChannelType.GuildStageVoice ? 'stage'
+            : ch.type === ChannelType.GuildCategory ? 'category'
+            : [ChannelType.PublicThread, ChannelType.PrivateThread,
+              ChannelType.AnnouncementThread].includes(ch.type)
+              ? 'thread' : 'text',
+          parentName: ch.parent?.name ?? null
+        })),
+      // Cached non-bot members (name/avatar for Users page).
+      // Cache may be partial until members are seen; cap 200.
+      users: [...guild.members.cache.values()]
+        .filter((m) => !m.user?.bot)
+        .slice(0, 200)
+        .map((m) => ({
+          id: m.id,
+          name: m.displayName ?? m.user.username,
+          avatarUrl: m.displayAvatarURL?.({ size: 128 })
+            ?? m.user.displayAvatarURL?.({ size: 128 }) ?? null
+        }))
+    })),
+  listBackups: () => listBackups({ dataDir: config.dataDir }),
+  actions: dashboardActions,
+  botAvatar: (rec) => live.get(rec.id)?.user
+    ?.displayAvatarURL({ size: 128 }) ?? rec.customAvatarUrl ?? null,
+  inVoiceIds: () => new Set([...live.entries()]
+    .filter(([, client]) => client?.user?.id
+      && connections.has(client.user.id))
+    .map(([id]) => id)),
+  logs: recentLogs,
   save: saveState,
   refresh: () => { refresh(); enforceVoiceAllowlist(); },
   setPresenceEnabled,

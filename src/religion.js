@@ -112,6 +112,18 @@ export const TOPIC_VERSES = Object.freeze({
 // -> correct premise -> evidence -> conclusion), refs.
 export const KNOWLEDGE = Object.freeze([
   {
+    id: 'overview-whats-good',
+    match: /\b(tell me about|what is|explain|describe) islam\b|\bwhat do muslims believe\b|\bmuslim beliefs\b|what'?s good about (it|islam)|why (is )?islam (good|beautiful)|good (things )?about islam\b/,
+    reply: 'Islam means submission to God — tawhid, the absolute oneness of Allah (112:1), with Muhammad as final messenger in a line including Abraham, Moses, and Jesus. What draws people: mercy is the headline (the Prophet is called a mercy to the worlds, 21:107), charity is obligatory not optional (zakat), community and family ties are sacred, prayer five times a day keeps you grounded, and repentance is always open — do not despair of the mercy of Allah (39:53). It is a complete way of life: worship, ethics, business honesty, and how you treat neighbors all count.',
+    refs: ['112:1', '21:107', '39:53']
+  },
+  {
+    id: 'jihad-explain',
+    match: /^jihad\b|\b(explain|tell me about|about) jihad\b|\bjihad\?*$/,
+    reply: 'Jihad literally means striving. The everyday jihad is against your own ego, laziness, and injustice — striving with patience, wealth, and speech. Armed jihad exists in classical law as a regulated, defensive category with strict rules: no killing non-combatants, no transgression, accept peace when offered (8:61). It is not a synonym for terrorism; the Quran equates killing one innocent with killing all mankind (5:32).',
+    refs: ['8:61', '5:32']
+  },
+  {
     id: 'women-oppressed',
     match: /\b(women|woman|girls?) (are |is )?(oppressed|treated badly|second class|have no rights)\b|\bislam (oppresses|hates) women\b/,
     reply: 'That claim usually mixes culture with the religion itself. The Quran addresses men and women as equally accountable souls created from one soul (4:1), ranks people only by righteousness (49:13), and gave women inheritance, property, and consent rights in the 7th century when most of the world had none. Where women are mistreated, that is people violating the text, not following it.',
@@ -400,8 +412,8 @@ export async function religionReply(text, opts = {}) {
           `On that, the Quran says: ${cite(v)} Ask me more specifically and I will go deeper, wallahu a'lam.`);
       }
     }
-    return sanitizeReligionReply(
-      'I can help with that. Ask me specifically — a verse (like 2:255), a topic (patience, women, jihad), or a claim you heard — and I will answer with sources, respectfully.');
+    const overviewEntry = KNOWLEDGE.find((k) => k.id === 'overview-whats-good');
+    return sanitizeReligionReply(overviewEntry.reply);
   }
   return null;
 }
@@ -420,6 +432,18 @@ export function religionReplySync(text) {
   }
   if (read.kind === 'debate') {
     return sanitizeReligionReply(read.entry.reply);
+  }
+  if (read.kind === 'question' || read.kind === 'general') {
+    const refs = TOPIC_VERSES[read.topic] ?? [];
+    const parts = refs.slice(0, 2)
+      .filter((r) => EMBEDDED_VERSES[r])
+      .map((r) => cite({ ref: r, text: EMBEDDED_VERSES[r] }));
+    if (parts.length) {
+      return sanitizeReligionReply(
+        `On that, the Quran says: ${parts.join(' ')} Ask me more specifically and I will go deeper, wallahu a'lam.`);
+    }
+    const overviewEntry = KNOWLEDGE.find((k) => k.id === 'overview-whats-good');
+    return sanitizeReligionReply(overviewEntry.reply);
   }
   if (read.kind === 'mockery' || read.kind === 'fatwa') {
     return sanitizeReligionReply(read.kind === 'mockery'

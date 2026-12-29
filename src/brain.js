@@ -14,7 +14,10 @@ import { trendsSummary } from './trends.js';
 import { pruneMap, traitFor } from './util.js';
 import { containsSlur, hasBrokenGrammar, sanitizeBotOutput } from './safety.js';
 import { religionReply, religionReplySync } from './religion.js';
-import { crashoutLines, heatedLine, recordBait } from './ragebait.js';
+import {
+  bumpUserStat, crashoutLines, heatedLine, recordBait,
+  userControlsFor
+} from './ragebait.js';
 import {
   forgetReceipts, receiptCallback, recordReceipt
 } from './receipts.js';
@@ -269,11 +272,32 @@ const nameOf = (v, fallback = null) =>
 
 // Build the one rich payload every engine call shares.
 function engineOpts(rec, opts = {}) {
-  const profile = opts.personality?.archetypeId
+  let profile = opts.personality?.archetypeId
     ? opts.personality
     : opts.personality && typeof opts.personality === 'object'
       ? personalityFor({ ...rec, personality: opts.personality })
       : personalityFor(rec);
+  // Dashboard user controls: favorite softens every bot toward
+  // this person, target sharpens them (favorite wins if both).
+  // Clone so the stored/cached profile is never mutated. The
+  // nickname replaces the speaker name the brain inserts.
+  const controlsUserId = opts.userId ?? idOf(opts.user)
+    ?? opts.authorId ?? null;
+  const userControls = opts.state && controlsUserId
+    ? userControlsFor(opts.state, controlsUserId) : null;
+  if (userControls?.favorite) {
+    profile = {
+      ...profile,
+      mean: Math.min(Number(profile.mean) || 0, 0.15), warmth: 'warm'
+    };
+  } else if (userControls?.target) {
+    profile = {
+      ...profile,
+      mean: Math.max(Number(profile.mean) || 0, 0.75), warmth: 'cold'
+    };
+  }
+  const speakerName = userControls?.nickname
+    ?? opts.speaker ?? nameOf(opts.user) ?? 'someone';
   const moodName = typeof opts.mood === 'string' ? opts.mood
     : (opts.mood?.mood ?? null);
   const userId = opts.userId ?? idOf(opts.user) ?? opts.authorId ?? null;
@@ -301,11 +325,12 @@ function engineOpts(rec, opts = {}) {
     opinionScore: opts.opinion?.score ?? opts.opinionScore ?? null,
     topic: opts.topic ?? null,
     text: opts.text ?? '', messageText: opts.text ?? '',
-    speaker: opts.speaker ?? nameOf(opts.user) ?? 'someone',
-    speakerName: opts.speaker ?? nameOf(opts.user) ?? 'someone',
+    speaker: speakerName,
+    speakerName,
+    userControls,
     userId: userId ? String(userId) : null,
     authorId: userId ? String(userId) : null,
-    userName: opts.speaker ?? nameOf(opts.user),
+    userName: speakerName,
     guildId: guildId ? String(guildId) : null,
     channelId: channelId ? String(channelId) : null,
     context: opts.contextSummary ?? '',
@@ -705,11 +730,28 @@ export function localThinkWithMeta(rec, opts = {}) {
       pickedOut = { ...picked, text: inserted, parts: [inserted] };
     }
   }
+  // Favorite control: insults from a favorite get a warm
+  // deflection, never a roast back, and never feed the meter.
+  if (rich.userControls?.favorite && !rich.supportOnly
+    && ['insultReply', 'accusationReply'].includes(picked.category)) {
+    const who = rich.speakerName && rich.speakerName !== 'someone'
+      ? rich.speakerName : null;
+    const bank = who ? [
+      `ok ${who}, i deserved that one`,
+      `fair enough ${who}, we good`,
+      `lol alright ${who}, noted`
+    ] : ['ok i deserved that one', 'fair enough, we good', 'lol alright, noted'];
+    const rng = typeof opts.rng === 'function' ? opts.rng : Math.random;
+    const text = bank[Math.floor(rng() * bank.length) % bank.length];
+    pickedOut = { ...pickedOut, text, parts: [text] };
+  }
   // Ragebait meter: repeated insults escalate annoyed -> heated
   // -> crash out burst, then exhaustion. Religion/support exempt.
   if (picked.category === 'insultReply' && opts.state
-    && !rich.supportOnly) {
+    && !rich.supportOnly && !rich.userControls?.favorite) {
     try {
+      bumpUserStat(opts.state,
+        opts.userId ?? opts.authorId, 'roasted');
       const anger = recordBait(opts.state, {
         botId: rec.id ?? rec.label,
         userId: opts.userId ?? opts.authorId ?? 'unknown',
@@ -717,6 +759,9 @@ export function localThinkWithMeta(rec, opts = {}) {
         config: opts.state.ragebaitConfig
       });
       if (anger.crashed) {
+        bumpUserStat(opts.state,
+          opts.userId ?? opts.authorId, 'crashoutsCaused');
+        logEvent('crashout', { bot: rec.label });
         const parts = crashoutLines({
           dialect: rich.profile?.dialect,
           rng: typeof opts.rng === 'function' ? opts.rng : Math.random
@@ -744,13 +789,18 @@ export function localThinkWithMeta(rec, opts = {}) {
   }
   if (opts.state && opts.text) {
     try {
-      recordReceipt(opts.state, {
+      const receiptItem = recordReceipt(opts.state, {
         guildId: opts.guildId ?? null,
         userId: opts.userId ?? opts.authorId,
         name: opts.speaker ?? null, text: opts.text
       });
-      if (['disagree', 'insultReply', 'accusationReply']
-        .includes(picked.category)) {
+      if (receiptItem?.tag === 'glazing') {
+        bumpUserStat(opts.state,
+          opts.userId ?? opts.authorId, 'glazing');
+      }
+      if (!rich.userControls?.favorite
+        && ['disagree', 'insultReply', 'accusationReply']
+          .includes(picked.category)) {
         const receipt = receiptCallback(opts.state, {
           guildId: opts.guildId ?? null,
           userId: opts.userId ?? opts.authorId, text: opts.text,
@@ -826,6 +876,11 @@ export function buildSystemPrompt(rec, opts = {}) {
     rich.familiarity
       ? `Familiarity: ${rich.familiarity.level ?? 'stranger'}${rich.familiarity.absentDays >= 3 ? `, back after ${rich.familiarity.absentDays} days` : ''}. Talk to them like that, do not announce it.`
       : null,
+    rich.userControls?.favorite
+      ? 'This person is a favorite: warm, defend them, no roasting them.'
+      : rich.userControls?.target
+        ? 'This person is a target: sharper and meaner with them than usual, within the hard lines.'
+        : null,
     rich.sentiment ? `Their mood reads ${rich.sentiment.mood}. ${rich.supportOnly ? 'Supportive only, zero roasting.' : 'Match their energy.'}` : null,
     `Channel vibe: ${rich.vibe}. ${rich.vibe === 'chill' ? 'Keep it low-key, light teasing only.' : rich.vibe === 'chaotic' ? 'Brutal roast energy when roasting/clapping back, within your personality: genuinely disrespectful about what people say/do, never slurs or protected traits.' : 'Mean group-chat energy when roasting/clapping back, within your personality: sharp and disrespectful, never slurs or protected traits.'}`,
     `${trendsSummary(rich.ownerTrends)} Only mention a trend or niche if they brought it up first.`,

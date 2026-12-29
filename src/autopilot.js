@@ -32,6 +32,7 @@ import { vibeScale } from './human.js';
 import { config, log } from './core.js';
 import { parseEnvInt } from './util.js';
 import { normalizeVcAuto, vcAutoDecision } from './vc-auto.js';
+import { logEvent } from './logging.js';
 import { awakeRecords, markActivityFor } from './alive.js';
 import {
   actingLeader, automationAllows, dutyGroup, listGroups,
@@ -1388,6 +1389,7 @@ async function vcSocialTick() {
             .then(() => true).catch(() => false);
           if (!joined) continue;
           joinedAny = true;
+          logEvent('vc-join', { bot: entry.rec.label, detail: ch.name });
           if (entry.rec.listener) attachEars(entry.client, entry.rec);
           markActivityFor([entry.rec], 'vc', 10 * 60_000);
           const first = humans[0];

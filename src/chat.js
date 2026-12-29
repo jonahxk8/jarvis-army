@@ -15,7 +15,11 @@ import {
   debateLines, nextStoryLine, parseGameTrigger, pollLines,
   rateThing, roastBattle, storyOpener, wouldYouRather
 } from './games.js';
-import { speak } from './voice.js';
+import { join as voiceJoin, leave as voiceLeave, speak } from './voice.js';
+import {
+  createPingLimiter, discordConceptReply, executeDiscordAction,
+  parseDiscordAction
+} from './discord-actions.js';
 import {
   createSpeechLock, spokenText, voiceProfileFor
 } from './voice-profile.js';
@@ -66,6 +70,11 @@ import { config, log } from './core.js';
 import { claimSlot, messageView, pruneMap } from './util.js';
 import { sanitizeBotOutput } from './safety.js';
 import { logEvent } from './logging.js';
+import { directedScore } from './directed.js';
+import { forgetPerson, recordInteraction } from './people-memory.js';
+import {
+  getOrCreateThread, noteBotTurn, noteUserTurn, resolveShortReply
+} from './thread-state.js';
 import { effectiveSpeed, scaleDelay } from './speed.js';
 import {
   AMBIENT_COOLDOWN_MAX_MS, AMBIENT_COOLDOWN_MIN_MS, CONTINUITY_MS,
@@ -98,6 +107,7 @@ import {
   noteAlertSendFailure, noteAlertSendSuccess
 } from './alert-sink.js';
 import { shouldBypassSchedule } from './schedule.js';
+import { bumpUserStat, userControlsFor } from './ragebait.js';
 
 // --- send-boundary delimiter + light-touch (greeting) guards --------
 // `|||` is an internal split marker (brain parts, absence/callback
@@ -1366,6 +1376,7 @@ export async function startPack(pool, channel, target, rounds = 10,
   packSessions.set(channel.id,
     { session, targetId: target.id, guildId, recoveryId });
   const explicitVc = Boolean(vc || speakVc);
+  let packLinesSent = 0;
   try {
     // Defend chance: a bot that actually likes the volunteer may
     // say so once before the pack starts. The pack still runs —
@@ -1406,9 +1417,10 @@ export async function startPack(pool, channel, target, rounds = 10,
       if (!entry) break;
       const found = entryFor(castPool, entry.label) ?? castPool[0];
       if (!found) break;
-      await recoverySend(recoveryId, () =>
+      const sentLine = await recoverySend(recoveryId, () =>
         sendAsBot(found.client, found.rec, channel, entry.text, 'game',
           { explicitVc, targetId: target.id, fastLane: true, priority: 'high' }));
+      if (sentLine) packLinesSent++;
       await paceSleep(channel.id, 700 + Math.random() * 1100);
     }
   } finally {
@@ -1416,6 +1428,11 @@ export async function startPack(pool, channel, target, rounds = 10,
       packSessions.delete(channel.id);
     }
     completeRecovery(recoveryId);
+  }
+  // Dashboard leaderboard: roasted += pack lines actually sent.
+  if (packLinesSent > 0 && target.id) {
+    bumpUserStat(state, target.id, 'roasted', packLinesSent);
+    saveState();
   }
   // Hooks: relationships/drift/goals, target sentiment + progression
   // for surviving, rematch open loop. Upset/stop ends get none of
@@ -1482,7 +1499,16 @@ export function stopAllConvos() {
   return n;
 }
 
+const threadStore = new Map();
 function noteBotMessage(msgId, botId, kind = 'reply', extra = {}) {
+  if (extra.channelId && extra.userId && extra.text) {
+    try {
+      const thread = getOrCreateThread(threadStore, {
+        userId: extra.userId, channelId: extra.channelId
+      });
+      noteBotTurn(thread, extra.text, {});
+    } catch { /* thread state never breaks chat */ }
+  }
   if (extra.channelId && extra.text) {
     contextStore.record(extra.channelId, {
       speaker: extra.speaker ?? 'jarvis', text: extra.text, bot: true
@@ -1623,7 +1649,11 @@ async function planFor(client, rec, msg) {
   const wakeText = wake ? wake.text : '';
   const forgetMe = /^forget me\b/i.test(wakeText.trim())
     || msg.content.trim().toLowerCase() === `${config.prefix}forgetme`;
-  const speakerName = msg.member?.displayName ?? msg.author.username;
+  // Dashboard user controls for this author: nickname is what
+  // bots call them; ignore/welcomeBack/repeatMe gate below.
+  const userControls = userControlsFor(state, msg.author.id);
+  const speakerName = userControls.nickname
+    ?? msg.member?.displayName ?? msg.author.username;
   const sentiment = readSentiment(msg.content);
   const content = contentKind({
     content: msg.content,
@@ -1645,7 +1675,8 @@ async function planFor(client, rec, msg) {
     action: 'ignore', reason: 'no-trigger', target: null,
     targetBotId: null, alsoBotIds: [], text: '', reactAllowed: false,
     sentiment, content, vibe, person: null, personFacts: null,
-    speakerName, topic: extractTopic(msg.content), callback: null,
+    speakerName, userControls,
+    topic: extractTopic(msg.content), callback: null,
     greet: null, game: null, allowed, announcements: [],
     lightTouch, botNames,
     recentLines: [], threadAnalysis: null, perception: null,
@@ -1675,6 +1706,7 @@ async function planFor(client, rec, msg) {
     const entry = (namedEntry && !sleeping.has(namedEntry.id) ? namedEntry : null)
       ?? electResponder(awake.length ? awake : pool, { lastSpokeAt })
       ?? pool[0];
+    forgetPerson(state, msg.author.id);
     forgetEverywhere(state, {
       guildId: msg.guildId ?? null, userId: msg.author.id, allGuilds: isDM
     });
@@ -1704,6 +1736,26 @@ async function planFor(client, rec, msg) {
       targetBotId: entry?.id ?? rec?.id ?? null,
       targetLabel: entry?.label ?? entry?.rec?.label ?? null,
       asleepTarget: entry ? sleeping.has(entry.id) : null
+    };
+  }
+
+  // Dashboard ignore control: bots never engage this user — no
+  // reply/react/repeat/session/game, nothing recorded. Owner is
+  // exempt (their commands route in index.js before chat anyway).
+  // Forget-me above still works. One carve-out: an ignored pack
+  // target saying stop still ends the pack, silently.
+  if (userControls.ignore && !isOwner) {
+    const activePack = packSessions.get(msg.channelId);
+    if (activePack && activePack.targetId === msg.author.id && !isDM) {
+      const result = activePack.session.onTargetMessage(msg.content);
+      if (result.ended) {
+        packSessions.delete(msg.channelId);
+        completeRecovery(activePack.recoveryId);
+      }
+    }
+    return {
+      ...basePlan, action: 'ignore', reason: 'user-ignored',
+      reactAllowed: false
     };
   }
 
@@ -1933,6 +1985,32 @@ async function planFor(client, rec, msg) {
     };
   }
 
+  // Directed-at-bot rescue: bursts ("Shut"+"Up"), third-person about
+  // the bot ("can cash die"), abbrevs ("dttm cash"), second-person
+  // after the bot spoke — people talking TO the bot without reply.
+  if (verdict.action === 'ignore' && !isDM && c?.interact !== false
+    && !['command', 'user-cooldown', 'stop'].includes(verdict.reason)
+    && awake.length && budget.allow(msg.channelId, now)) {
+    const recentMsgs = (threadMessages.get(msg.channelId) ?? [])
+      .filter((m) => now - m.at < 60_000)
+      .map((m) => ({ authorId: m.authorId, text: m.text, at: m.at }));
+    const directed = directedScore({
+      text: msg.content, messages: recentMsgs,
+      botNames, authorId: msg.author.id,
+      lastPartner: partnerEntry ? { botId: partnerEntry.id } : null,
+      channelActive: recentMsgs.length >= 3, now
+    });
+    if (directed.directed) {
+      verdict = { action: 'reply', reason: 'directed', target: 'continuity' };
+      if (directed.mergedText && directed.burstCount > 1) {
+        basePlan.directedText = directed.expandedText || directed.mergedText;
+      } else if (directed.abbreviations?.length) {
+        basePlan.directedText = directed.expandedText || null;
+      }
+      basePlan.directed = directed;
+    }
+  }
+
   const plan = {
     ...basePlan, ...verdict,
     person: personFacts?.person ?? null,
@@ -2045,7 +2123,9 @@ async function planFor(client, rec, msg) {
     }
   }
   // Greeting decision (welcome back / new person / first today).
-  if (personFacts && c?.interact !== false) {
+  // welcomeBack control off = no greeting theatrics for them.
+  if (personFacts && c?.interact !== false
+    && userControls.welcomeBack !== false) {
     const decision = greetDecision({
       isNew: personFacts.isNew, returning: personFacts.returning,
       firstToday: personFacts.firstToday,
@@ -2187,7 +2267,7 @@ async function planFor(client, rec, msg) {
     && ['wake', 'wake-label', 'mention', 'reply-to', 'dm', 'session']
       .includes(verdict.reason);
   plan.text = brainText(msg, cleanText(msg, pool,
-    wake ? wake.text : msg.content));
+    plan.directedText ?? (wake ? wake.text : msg.content)));
 
   // Per-bot familiarity/tone/absence, daily goal, person sentiment.
   if (!isDM && sysOn('advanced')) {
@@ -2196,7 +2276,9 @@ async function planFor(client, rec, msg) {
       name: speakerName, topic: plan.topic, at: now
     });
     plan.familiarity = fam;
-    plan.absenceLine = continuity?.topicShift ? null
+    plan.absenceLine = continuity?.topicShift
+      || userControls.welcomeBack === false
+      ? null
       : absenceLine(fam, { name: speakerName });
     const goal = goalFor(state, entry.rec, { timeZone: config.sleepTz });
     plan.goal = goal;
@@ -2536,6 +2618,15 @@ async function driveHumanMessage({ source, client, rec, msg, limited = false }) 
   if (!msg.guildId || gateAllows(msg.guildId, msg.channelId)) {
     noteHumanActivity(msg.channelId, msg.content, msg.guildId ?? null);
   }
+  if (!msg.author.bot && (!msg.guildId || gateAllows(msg.guildId, msg.channelId))) {
+    try {
+      recordInteraction(state, {
+        userId: msg.author.id,
+        name: msg.member?.displayName ?? msg.author.username,
+        text: msg.content, botLabel: rec?.label ?? null
+      });
+    } catch { /* memory never breaks chat */ }
+  }
   const plan = await sharedPlan(client, rec, msg, { source, limited });
   const record = msg.guildId ? recordWakeDecision({
     msgId: msg.id, guildId: msg.guildId, channelId: msg.channelId,
@@ -2574,6 +2665,153 @@ async function driveHumanMessage({ source, client, rec, msg, limited = false }) 
     finalizeWakeDecision(record, { sent: false, error: e });
   }
   return plan;
+}
+
+
+// Discord-native actions ("ping me", "react skull", "hop in vc"):
+// parsed + executed for real instead of riffed on as topics.
+const pingLimiter = createPingLimiter({});
+async function tryDiscordAction(entry, msg, actingChannel, plan) {
+  if (!msg.guildId || !actingChannel) return null;
+  const text = plan.text ?? msg.content ?? '';
+  const action = parseDiscordAction(text, {});
+  const concept = action ? null : discordConceptReply(text);
+  if (!action && !concept) return null;
+  if (concept) {
+    const sent = await actingChannel.send({
+      content: concept,
+      reply: { messageReference: msg.id, failIfNotExists: false },
+      allowedMentions: { parse: [] }
+    }).catch(() => null);
+    if (sent) budget.record(msg.channelId);
+    return Boolean(sent);
+  }
+  const guild = msg.guild;
+  const members = guild?.members?.cache
+    ? [...guild.members.cache.values()].map((m) => ({
+      id: m.id, name: m.displayName, nickname: m.nickname,
+      username: m.user?.username, bot: Boolean(m.user?.bot)
+    })) : [];
+  const roles = guild?.roles?.cache
+    ? [...guild.roles.cache.values()].map((r) => ({
+      id: r.id, name: r.name, mentionable: r.mentionable,
+      memberCount: r.members?.size ?? null
+    })) : [];
+  const channels = guild?.channels?.cache
+    ? [...guild.channels.cache.values()].map((c) => ({
+      id: c.id, name: c.name, type: c.type
+    })) : [];
+  const ownLast = async () => {
+    const fetched = await actingChannel.messages?.fetch({ limit: 20 })
+      .catch(() => null);
+    if (!fetched) return null;
+    return [...fetched.values()]
+      .find((m) => m.author?.id === entry.client.user?.id) ?? null;
+  };
+  const result = await executeDiscordAction(action, {
+    channelId: msg.channelId, guildId: msg.guildId,
+    authorId: msg.author.id,
+    authorName: msg.member?.displayName ?? msg.author.username,
+    referencedMessageId: msg.reference?.messageId ?? null,
+    members, roles, channels, pingLimiter,
+    isBlacklisted: (id) => !gateAllows(msg.guildId, id),
+    audit: (a) => logEvent('discord-action',
+      { bot: entry.rec.label, detail: `${a.action} ok=${a.ok}` }),
+    send: ({ content, mentions, roleMentions }) => actingChannel.send({
+      content,
+      allowedMentions: { users: mentions ?? [], roles: roleMentions ?? [] }
+    }),
+    react: async ({ emoji, messageId }) => {
+      const target = messageId
+        ? await actingChannel.messages.fetch(messageId).catch(() => null)
+        : msg;
+      const view = target?.channel?.client === entry.client ? target
+        : await actingChannel.messages.fetch(target?.id ?? msg.id)
+          .catch(() => null);
+      if (!view) throw new Error('no message to react to');
+      await view.react(emoji);
+    },
+    replyTo: async ({ text: t, messageId }) => {
+      await actingChannel.send({
+        content: t || 'yo',
+        reply: { messageReference: messageId ?? msg.id, failIfNotExists: false },
+        allowedMentions: { parse: [] }
+      });
+    },
+    editOwn: async ({ text: t }) => {
+      const own = await ownLast();
+      if (!own) throw new Error('nothing of mine to edit');
+      await own.edit(t);
+    },
+    deleteOwn: async () => {
+      const own = await ownLast();
+      if (!own) throw new Error('nothing of mine to delete');
+      await own.delete();
+    },
+    pin: async ({ messageId }) => {
+      const target = await actingChannel.messages
+        .fetch(messageId ?? msg.id).catch(() => null);
+      if (!target) throw new Error('nothing to pin');
+      await target.pin();
+    },
+    unpin: async ({ messageId }) => {
+      const target = await actingChannel.messages
+        .fetch(messageId ?? msg.id).catch(() => null);
+      if (!target) throw new Error('nothing to unpin');
+      await target.unpin();
+    },
+    joinVc: async () => {
+      const vcId = msg.member?.voice?.channelId;
+      if (!vcId) throw new Error('youre not in vc');
+      if (!gateAllows(msg.guildId, vcId)) throw new Error('missing access');
+      await voiceJoin(entry.client, vcId);
+    },
+    leaveVc: async () => { voiceLeave(entry.client); },
+    setMute: async (muted) => {
+      const me = guild?.members?.cache?.get(entry.client.user?.id);
+      if (!me?.voice?.channelId) throw new Error('not in vc');
+      await me.voice.setMute(muted);
+    },
+    fetchChannelSummary: async (channel) => {
+      const ch = await channelFor(entry.client, channel.id, null);
+      if (!ch) return null;
+      const recent = await ch.messages?.fetch({ limit: 5 }).catch(() => null);
+      const count = recent?.size ?? 0;
+      return count
+        ? `#${channel.name} has ${count} recent messages, last from `
+          + `${[...recent.values()][0]?.author?.username ?? 'someone'}`
+        : `#${channel.name} is dead rn`;
+    },
+    listOnline: async () => members
+      .filter((m) => !m.bot).slice(0, 15).map((m) => m.name),
+    listInVc: async () => (guild?.members?.cache
+      ? [...guild.members.cache.values()]
+        .filter((m) => m.voice?.channelId && !m.user?.bot)
+        .map((m) => m.displayName) : []),
+    roleInfo: async (role) => role,
+    sendInChannel: async ({ channelId, text: t }) => {
+      const ch = await channelFor(entry.client, channelId, null);
+      if (!ch) throw new Error('missing access');
+      await ch.send({ content: t, allowedMentions: { parse: [] } });
+    },
+    getSlowmode: async () => actingChannel.rateLimitPerUser ?? 0
+  });
+  if (result?.reply) {
+    const sent = await actingChannel.send({
+      content: result.reply,
+      reply: { messageReference: msg.id, failIfNotExists: false },
+      allowedMentions: { parse: [] }
+    }).catch(() => null);
+    if (sent) {
+      budget.record(msg.channelId);
+      noteBotMessage(sent.id, entry.rec.id, 'reply', {
+        channelId: msg.channelId, speaker: entry.rec.label,
+        text: result.reply, guildId: msg.guildId, userId: msg.author.id
+      });
+    }
+    return Boolean(sent);
+  }
+  return result?.ok ? true : null;
 }
 
 // Treatment: act on the plan exactly once, through the target
@@ -2733,6 +2971,26 @@ async function treatPlan({ source, client, rec, msg, plan }) {
     return Boolean(sent);
   }
 
+  // Thread state: short replies resolve against pending options /
+  // open questions ("jihad" after a menu, "the second one", "why").
+  try {
+    const thread = getOrCreateThread(threadStore, {
+      userId: msg.author.id, channelId: msg.channelId
+    });
+    const resolved = resolveShortReply(thread, plan.text ?? msg.content, {});
+    if (resolved?.kind === 'option' && resolved.option) {
+      plan.text = resolved.query ?? `explain ${resolved.option}`;
+      plan.topic = resolved.topic ?? plan.topic;
+    } else if (resolved?.kind === 'continue' && resolved.topic) {
+      plan.text = `continue about ${resolved.topic}`;
+    } else if (resolved?.kind === 'why' && resolved.refersTo) {
+      plan.text = `why: ${resolved.refersTo}`;
+    }
+    noteUserTurn(thread, msg.content, {});
+  } catch { /* thread state never breaks chat */ }
+  const acted = await tryDiscordAction(entry, msg, actingChannel, plan)
+    .catch(() => null);
+  if (acted) return true;
   const reply = await line(entry.client, entry.rec, actingMsg, plan.text,
     { replyTo: true, plan });
   // Other bots named in the same message each add a brief answer of
@@ -3875,6 +4133,9 @@ export async function sendRecoveryCloseLines({
 // budget + cooldowns + claim live here. Only the first handler to
 // claim the message runs the decision, so the rate roll is once.
 async function maybeRepeat(client, rec, msg, plan) {
+  // repeatMe control off (or ignore) = never echo this user.
+  if (plan.userControls?.repeatMe === false
+    || plan.userControls?.ignore) return false;
   if (plan.lightTouch || greetingRecentlyAnswered(msg.channelId)) return false;
   const c = cfg(msg.channelId);
   if (c.repeatEnabled === false || c.interact === false) return false;
@@ -3960,13 +4221,20 @@ export async function handleMemberJoin(member, sourceClient = null) {
   }
   const welcomeCfg = normalizeWelcomeConfig(guildCfg(guildId).welcome);
   if (!welcomeCfg.enabled) return false;
+  // Dashboard controls: ignored / welcomeBack-off users get no
+  // welcome squad greeting on (re)join.
+  const joinControls = userControlsFor(state, member.user.id);
+  if (joinControls.ignore || joinControls.welcomeBack === false) {
+    return false;
+  }
   const rejoin = rejoinDecision({
     lastWelcomedAt: welcomedAt.get(`${guildId}:${member.user.id}`) ?? 0, now
   });
   if (!rejoin.welcome) return false;
   const { flushInMs } = welcomeBatcher.add(guildId, {
     id: member.user.id,
-    name: member.displayName ?? member.user.username,
+    name: joinControls.nickname
+      ?? member.displayName ?? member.user.username,
     mention: `<@${member.user.id}>`,
     welcomeBack: rejoin.welcomeBack,
     guildName: member.guild.name,
