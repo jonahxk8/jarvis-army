@@ -35,6 +35,22 @@ export {
   rerollPersonality, setPersonalityTrait, styleLine
 } from './personality.js';
 
+// Answers to a sincere question about whether this is a bot or a person.
+// Every line admits it; none dodges. Keep playful, never deceptive.
+export function isSincereBotQuestion(text) {
+  const t = expandAbbreviations(String(text)).toLowerCase()
+    .replace(/[?!.,]+/g, ' ').replace(/\s+/g, ' ').trim();
+  return /^(\w+ )?(are|r) (you|u) (a |an )?(bot|ai|real|human|robot|app)( or what)?$/.test(t)
+    || /^(are|r) (you|u) (even )?(real|a real person)$/.test(t)
+    || /^(r|are) (u|you) ai( be honest)?$/.test(t);
+}
+
+export const HONEST_IDENTITY = [
+  'yeah, im a bot', 'bot. yes', 'honest answer: a bot',
+  'software, not a person. still me though', 'not human, no',
+  'a bot. ask whatever u want'
+];
+
 export function profileFor(bot) {
   return personalityFor(bot);
 }
@@ -1174,6 +1190,11 @@ export function replyLine(bot, text, {
   const topicChance = category === 'factQuestion' ? 0
     : ['opinion', 'question'].includes(category) && topic
       ? 0.45 + profile.opinion * 0.35 : 0.15;
+  // Sincere "are you a bot?" gets a straight answer, never a dodge.
+  if (read.category === 'identityQuestion' && isSincereBotQuestion(text)) {
+    return styleLine(pick(rng, HONEST_IDENTITY), profile,
+      { rng, category, catchphrase: false });
+  }
   let line = generateLine(bot, {
     category, rng, topic, name: category === 'identityQuestion' ? (bot?.label ?? 'me') : fromBot ? speaker : null, recent, topicChance, profile
   });

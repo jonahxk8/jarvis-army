@@ -119,7 +119,12 @@ export function detectIntent(text, { names = [] } = {}) {
     || /^(r|are) (u|you) ai( be honest)?$/.test(structural)
     || /^wait (ur|youre|you are) not a real person$/.test(structural)
     || /^(cash|zo|jo|jarvis)? ?who is this (guy|bot|person)$/.test(structural)) {
-    return read('identity', 'identityQuestion', ['identity-question']);
+    // A sincere "are you a bot / a real person?" gets an honest answer
+    // (lines.js HONEST_IDENTITY). Teasing "who is this guy" does not.
+    const sincere = /^(\w+ )?(are|r) (you|u) (a |an )?(bot|ai|real|human|robot|app)( or what)?$/.test(structural)
+      || /^(are|r) (you|u) (even )?(real|a real person)$/.test(structural)
+      || /^(r|are) (u|you) ai( be honest)?$/.test(structural);
+    return read('identity', 'identityQuestion', ['identity-question'], sincere ? { sincere: true } : {});
   }
 
   // --- Accusations: "that's racist", "you're lying", "cash ur fake".
