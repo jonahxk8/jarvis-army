@@ -563,11 +563,43 @@ function memoryCallbackFor(opts, rich) {
   } catch { return null; }
 }
 
+// "is Jan ugly" — appearance questions about a named person get a
+// dry, playful deflection, never an appearance verdict/roast and
+// never the generic topic template ("mixed on jan ugly").
+export function appearanceDeflection(text, rng = Math.random) {
+  const m = String(text ?? '').trim().match(
+    /^(?:is|are|was)\s+([a-z][a-z'-]{1,20}|he|she|they)\s+(?:really\s+|actually\s+)?(?:ugly|chopped|hot|pretty|fine|bad|mid|cooked)\b/i);
+  if (!m) return null;
+  const who = m[1].toLowerCase();
+  const lines = ['he', 'she', 'they'].includes(who)
+    ? ['nah they straight', 'leave them alone lol', 'they look fine idk']
+    : [
+      `nah ${who} straight`,
+      `${who} look fine to me idk`,
+      `leave ${who} alone lol`,
+      `${who} not even ugly stop`
+    ];
+  return lines[Math.floor(rng() * lines.length) % lines.length];
+}
+
 // Local brain = the engine. Perceive + dialogue-update first (unless
 // chat already perceived this message), then generateReply ranked
 // against personality/drift/mood/opinion/topic/context/person/
 // callback/vibe/trends/approved slang. Returns { text, meta }.
 export function localThinkWithMeta(rec, opts = {}) {
+  const deflect = appearanceDeflection(
+    opts.text, typeof opts.rng === 'function' ? opts.rng : Math.random);
+  if (deflect) {
+    return {
+      text: deflect,
+      meta: {
+        source: 'appearance-deflect', category: 'appearanceDeflect',
+        style: null, parts: [deflect], archetype: null,
+        confidence: 1, dialogue: null, perception: null,
+        memoryCallback: null
+      }
+    };
+  }
   const rich = engineOpts(rec, opts);
   const state = opts.state ?? ephemeralEngineState;
   rich.state = state;

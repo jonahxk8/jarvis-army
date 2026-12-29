@@ -1,7 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  ambientChance, decideInteraction, electResponder, isAmbientWorthy,
+  ambientChance, continuityDecision, continuityProbability,
+  continuitySignals, decideInteraction, electResponder, isAmbientWorthy,
   isCommandLike, isQuestion, isStopPhrase, parseWake
 } from '../src/interact.js';
 
@@ -135,4 +136,140 @@ test('decideInteraction: ambient needs reply mode, words, cooldown, roll', () =>
   assert.equal(decideInteraction({ ...base, question: true, roll: 0, ambientWorthy: false }).action, 'ignore');
   assert.equal(decideInteraction({ ...base, replyMode: false, question: true, roll: 0 }).reason, 'no-trigger');
   assert.equal(decideInteraction({}).reason, 'no-trigger');
+});
+
+// --- conversation continuity (live bug 2026-12-29) ----------------
+// "cash hi" -> cash: "yo" -> "is Jan ugly" (no name, no reply-to)
+// got silence. Plain consecutive messages must continue the convo.
+const NOW = 1_800_000_000_000;
+const partnerFacts = (over = {}) => ({
+  partnerBotId: 'cash', lastAt: NOW - 10_000, now: NOW,
+  question: true, ambientWorthy: true, ...over
+});
+
+test('continuity: greeting -> follow-up question replies, same bot, no reply-to needed', () => {
+  const signals = continuitySignals({
+    text: 'is Jan ugly', previousTopic: null, topic: 'jan',
+    replyToBot: false, botNames: ['cash']
+  });
+  assert.equal(signals.question, true);
+  assert.equal(signals.topicShift, true);
+  assert.equal(signals.topicKind, 'shift');
+  const c = continuityDecision(partnerFacts({ signals }));
+  assert.equal(c.state, 'active');
+  assert.equal(c.probability, 1);
+  assert.deepEqual(
+    decideInteraction({ continuity: c, continuityRoll: 0.99 }),
+    { action: 'reply', reason: 'continuity', target: 'continuity' });
+  // Even mid user-cooldown (the greeting just spent it).
+  assert.equal(decideInteraction({
+    continuity: c, continuityRoll: 0.5, userCooldownReady: false
+  }).action, 'reply');
+});
+
+test('continuity: decays with time and turns, expires after ~3min', () => {
+  const fresh = continuityProbability({ ageMs: 10_000, question: false });
+  const older = continuityProbability({ ageMs: 170_000, question: false });
+  assert.ok(fresh > older && older > 0.4);
+  assert.ok(continuityProbability({ ageMs: 10_000, turns: 8 })
+    < continuityProbability({ ageMs: 10_000, turns: 0 }));
+  const expired = continuityDecision(partnerFacts({ lastAt: NOW - 4 * 60_000 }));
+  assert.equal(expired.state, 'expired');
+  // Expired falls through to ambient rules, not a hard ignore.
+  assert.equal(decideInteraction({
+    continuity: expired, replyMode: true, ambientWorthy: true,
+    question: true, roll: 0
+  }).reason, 'ambient');
+});
+
+test('continuity: addressing another bot/human breaks or switches', () => {
+  assert.equal(continuityDecision(partnerFacts({ namedOtherBot: true })).state, 'broken');
+  assert.equal(continuityDecision(partnerFacts({ mentionsOtherHuman: true })).reason,
+    'continuity-other-human');
+  // Direct address to the other bot still wins in the table (switch).
+  assert.deepEqual(decideInteraction({
+    wake: parseWake('friday hi', LABELS),
+    continuity: continuityDecision(partnerFacts({ namedOtherBot: true }))
+  }), { action: 'reply', reason: 'wake-label', target: 'label' });
+  // @other human: bots stay out, no ambient hijack.
+  assert.equal(decideInteraction({
+    continuity: continuityDecision(partnerFacts({ mentionsOtherHuman: true })),
+    replyMode: true, ambientWorthy: true, question: true, roll: 0
+  }).action, 'ignore');
+});
+
+test('continuity: gates win — interact off, asleep, budget, stop', () => {
+  const c = continuityDecision(partnerFacts());
+  assert.equal(decideInteraction({ continuity: c, interact: false }).reason,
+    'interact-off');
+  assert.equal(continuityDecision(partnerFacts({ partnerAsleep: true })).reason,
+    'continuity-asleep');
+  assert.equal(continuityDecision(partnerFacts({ budgetRoom: false })).reason,
+    'continuity-budget');
+  assert.equal(continuityDecision(partnerFacts({ stopPhrase: true })).state, 'broken');
+  for (const blocked of [
+    continuityDecision(partnerFacts({ partnerAsleep: true })),
+    continuityDecision(partnerFacts({ budgetRoom: false }))
+  ]) {
+    assert.equal(decideInteraction({
+      continuity: blocked, replyMode: true, ambientWorthy: true,
+      question: true, roll: 0
+    }).action, 'ignore', 'no substitute bot hijacks');
+  }
+});
+
+test('continuity signals: directed-at-bot classes', () => {
+  const sig = (text, over = {}) => continuitySignals({
+    text, previousTopic: 'ranked', topic: null, botNames: ['cash'], ...over
+  });
+  assert.equal(sig('you think so?').secondPerson, true);
+  assert.equal(sig('wait what').continuationWord, true);
+  assert.equal(sig('nah but also').continuationWord, true);
+  assert.equal(sig('yeah', { botAskedQuestion: true }).answeringBotQuestion, true);
+  assert.equal(sig('ranked is dead', { topic: 'ranked' }).sameTopic, true);
+  assert.equal(sig('ranked is dead', { topic: 'ranked' }).topicKind, 'continuation');
+  assert.equal(sig('what about it').pronounReference, true);
+  assert.equal(sig('what about it').topicKind, 'continuation');
+  assert.ok(sig('you think so?').directedScore >= 3);
+  // Reply-to is a strong signal but never required (see first test).
+  assert.ok(sig('lol', { replyToBot: true }).directedScore >= 3);
+});
+
+test('continuity signals: topic pivot vs continuation', () => {
+  const pivot = continuitySignals({
+    text: 'what food should i get', previousTopic: 'ranked', topic: 'food'
+  });
+  assert.equal(pivot.topicShift, true);
+  assert.equal(pivot.topicKind, 'shift');
+  const cont = continuitySignals({
+    text: 'is it actually dead tho', previousTopic: 'ranked', topic: null
+  });
+  assert.equal(cont.topicShift, false);
+  assert.equal(cont.topicKind, 'continuation');
+});
+
+test('continuity signals: not talking to the bot', () => {
+  const third = continuitySignals({
+    text: 'cash is so dumb lol', botNames: ['cash']
+  });
+  assert.equal(third.thirdPersonBot, true);
+  assert.equal(third.notDirected, true);
+  assert.equal(continuityDecision(partnerFacts({ signals: third })).state, 'broken');
+  const voc = continuitySignals({
+    text: 'sam what do you think', humanNames: ['sam'], botNames: ['cash']
+  });
+  assert.equal(voc.vocativeHuman, true);
+  assert.equal(voc.notDirected, true);
+  // Vocative bot name is direct address, not third person.
+  assert.equal(continuitySignals({
+    text: 'cash hi', botNames: ['cash']
+  }).thirdPersonBot, false);
+});
+
+test('continuity: multi-human room lowers probability', () => {
+  const solo = continuityProbability({ ageMs: 60_000, question: true });
+  const busy = continuityProbability({
+    ageMs: 60_000, question: true, otherHumans: 2, otherHumanMessages: 4
+  });
+  assert.ok(busy < solo * 0.5, `${busy} vs ${solo}`);
 });

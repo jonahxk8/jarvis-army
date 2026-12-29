@@ -13,6 +13,8 @@
 //     several names -> each named bot answers briefly (cap 3)
 //   "jarvis" said anywhere -> one elected bot answers
 //   @mention         -> one elected bot among those mentioned
+//   continuity       -> follow-up to a bot you just exchanged with
+//                       in this channel: that same bot, decaying
 //   reply mode on    -> ambient: one elected bot, sometimes
 //   otherwise        -> ignore (react mode may still react)
 
@@ -20,6 +22,11 @@ export const USER_COOLDOWN_MS = 5_000;
 export const AMBIENT_COOLDOWN_MIN_MS = 25_000;
 export const AMBIENT_COOLDOWN_MAX_MS = 45_000;
 export const CONTINUITY_MS = 5 * 60_000;
+// Directed follow-ups ("cash hi" -> "yo" -> "is Jan ugly") only
+// count as the same conversation for ~3 minutes after the last
+// exchange; the partner record itself is kept a little longer for
+// responder preference.
+export const CONTINUITY_WINDOW_MS = 3 * 60_000;
 export const AMBIENT_QUESTION_CHANCE = 0.8;
 export const AMBIENT_STATEMENT_CHANCE = 0.25;
 
@@ -458,6 +465,185 @@ export function isAmbientWorthy(content) {
 export const ambientChance = (text) =>
   isQuestion(text) ? AMBIENT_QUESTION_CHANCE : AMBIENT_STATEMENT_CHANCE;
 
+// Conversation continuity: a human who just exchanged with a bot in
+// this channel is almost certainly still talking to that bot, even
+// with no name/mention on the follow-up. Probability decays with
+// time since the last exchange and with consecutive continuity
+// turns, and drops hard when other humans are actively talking to
+// each other (don't hijack their conversation). A fresh question
+// with nobody else around always answers — that is the live bug
+// this fixes ("cash hi" -> "yo" -> "is Jan ugly" -> silence).
+export function continuityProbability({
+  ageMs = Infinity, turns = 0, question = false,
+  ambientWorthy = true, lightTouch = false,
+  otherHumans = 0, otherHumanMessages = 0, roomAddressed = false
+} = {}) {
+  if (!Number.isFinite(ageMs) || ageMs < 0 || ageMs > CONTINUITY_WINDOW_MS) return 0;
+  if (question && ageMs <= 90_000 && otherHumans === 0 && !roomAddressed) return 1;
+  let p = question ? 0.98 : 0.9;
+  p *= ageMs <= 30_000 ? 1
+    : ageMs <= 60_000 ? 0.97
+    : ageMs <= 120_000 ? 0.88
+    : 0.72;
+  p *= 0.94 ** Math.min(Math.max(turns, 0), 10);
+  if (otherHumans >= 2 && otherHumanMessages >= 3) p *= 0.35;
+  else if (otherHumans >= 1 && otherHumanMessages >= 2) p *= 0.65;
+  if (roomAddressed) p *= 0.4;
+  if (!ambientWorthy && !question) p *= 0.35;
+  if (lightTouch && !question) p *= 0.6;
+  return Math.min(0.98, p);
+}
+
+// Directed-at-bot signals for a follow-up message. Reply-to is
+// only one strong signal — plain consecutive messages count; it is
+// never required. Also classifies topic continuation vs shift so
+// a pivot ("cash hi" -> "yo" -> "is Jan ugly", ranked -> food)
+// follows the NEW topic instead of dragging the old one along.
+const topicTokens = (topic) => new Set(String(topic ?? '').toLowerCase()
+  .split(/[^a-z0-9']+/).filter((w) => w.length > 2));
+
+export function continuitySignals({
+  text = '', previousTopic = null, topic = null,
+  replyToBot = false, botAskedQuestion = false,
+  botNames = [], humanNames = []
+} = {}) {
+  const raw = String(text ?? '').trim();
+  const lower = raw.toLowerCase();
+  const words = lower.split(/\s+/).filter(Boolean);
+  const question = isQuestion(raw);
+  const secondPerson = /\b(?:you|u|ur|your|yours|youre|you're)\b/.test(lower);
+  const continuationWord = /^(?:and|but|also|wait|nah|yeah|yea|ok|okay|so|then|what about|how about)\b/
+    .test(lower);
+  const shortFollowUp = words.length > 0 && words.length <= 6;
+  const answeringBotQuestion = Boolean(botAskedQuestion)
+    && (words.length <= 8
+      || /^(?:yes|yeah|yea|nah|no|nope|idk|maybe|both|neither)\b/.test(lower));
+  const pronounReference = /\b(?:it|that|this|them|they|he|she|him|her|those|these|one)\b/
+    .test(lower);
+  const prevTokens = topicTokens(previousTopic);
+  const newTokens = topicTokens(topic);
+  const sameTopic = Boolean(topic && previousTopic)
+    && [...newTokens].some((w) => prevTokens.has(w));
+  const topicShift = Boolean(topic) && !sameTopic && !pronounReference
+    && (Boolean(previousTopic) || question);
+  const topicKind = sameTopic || (pronounReference && previousTopic)
+    ? 'continuation'
+    : topicShift ? 'shift' : 'none';
+  // Talking ABOUT the bot to the room ("cash is so dumb lol",
+  // "he never replies") is not talking TO it. A vocative name
+  // ("cash hi", "yo cash") is direct address, handled earlier.
+  const partnerNames = botNames.map((n) => String(n).toLowerCase()).filter(Boolean);
+  const namedInText = partnerNames.some((n) =>
+    new RegExp(`\\b${n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`).test(lower));
+  const vocative = partnerNames.some((n) => {
+    const esc = n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    if (new RegExp(`^(?:hey|hi|hello|yo|ok|okay)[\\s,!:;-]+${esc}\\b`).test(lower)) return true;
+    if (new RegExp(`[,\\s]${esc}[.!?]*$`).test(lower)) return true;
+    // Name-first only counts as address when what follows talks TO
+    // it ("cash hi", "cash what do you think"), not about it
+    // ("cash is so dumb", "cash never replies").
+    const after = lower.match(new RegExp(`^${esc}[\\s,!:;-]+(\\w+)`))?.[1];
+    return Boolean(after) && !/^(?:is|was|never|always|said|says|thinks|looks|seems)$/.test(after);
+  });
+  const thirdPersonBot = namedInText && !vocative && !secondPerson
+    && /\b(?:he|she|they|him|her|is|was|never|always)\b/.test(lower);
+  // Naming another human vocatively ("sam what do you think",
+  // "hey sam") means the message is for them, not the bot.
+  const vocativeHuman = humanNames
+    .map((n) => String(n).toLowerCase().trim()).filter(Boolean)
+    .some((n) => {
+      const esc = n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      return new RegExp(`^(?:hey|hi|hello|yo)?[\\s,!:;-]*${esc}\\b`).test(lower)
+        || new RegExp(`[,\\s]${esc}[.!?]*$`).test(lower);
+    });
+  let directedScore = 0;
+  if (replyToBot) directedScore += 3;
+  if (question) directedScore += 2;
+  if (secondPerson) directedScore += 2;
+  if (answeringBotQuestion) directedScore += 2;
+  if (continuationWord) directedScore += 1.5;
+  if (sameTopic) directedScore += 1.5;
+  if (shortFollowUp) directedScore += 1;
+  if (pronounReference && previousTopic) directedScore += 1;
+  if (thirdPersonBot) directedScore -= 3;
+  if (vocativeHuman) directedScore -= 3;
+  return {
+    question, secondPerson, continuationWord, shortFollowUp,
+    answeringBotQuestion, pronounReference, sameTopic,
+    topicShift, topicKind, topic: topic ?? null,
+    previousTopic: previousTopic ?? null,
+    thirdPersonBot, vocativeHuman,
+    notDirected: thirdPersonBot || vocativeHuman,
+    directedScore
+  };
+}
+
+// Classify a possible continuity follow-up. States:
+//   none    — no recent partner; ambient rules apply as before
+//   expired — partner too old; ambient rules apply
+//   broken  — human addressed someone else / signed off; the
+//             caller drops the partner and bots stay out of it
+//   blocked — gates win (partner asleep/off-schedule, no budget);
+//             no substitute bot piles in
+//   active  — same bot answers with `probability`
+export function continuityDecision(facts = {}) {
+  const {
+    partnerBotId = null, lastAt = 0, now = Date.now(), turns = 0,
+    question = false, ambientWorthy = true, lightTouch = false,
+    mentionsOtherHuman = false, namedOtherBot = false,
+    stopPhrase = false, roomAddressed = false,
+    otherHumans = 0, otherHumanMessages = 0,
+    partnerAsleep = false, budgetRoom = true, signals = null
+  } = facts;
+  if (!partnerBotId || !lastAt) return { state: 'none', probability: 0, reason: 'no-partner' };
+  const ageMs = now - lastAt;
+  if (ageMs > CONTINUITY_WINDOW_MS) {
+    return { state: 'expired', probability: 0, reason: 'continuity-expired', ageMs };
+  }
+  if (stopPhrase) return { state: 'broken', probability: 0, reason: 'continuity-stop', ageMs };
+  if (mentionsOtherHuman) {
+    return { state: 'broken', probability: 0, reason: 'continuity-other-human', ageMs };
+  }
+  if (namedOtherBot) {
+    return { state: 'broken', probability: 0, reason: 'continuity-other-bot', ageMs };
+  }
+  if (signals?.notDirected) {
+    return {
+      state: 'broken', probability: 0,
+      reason: signals.thirdPersonBot
+        ? 'continuity-third-person' : 'continuity-other-human',
+      ageMs, signals
+    };
+  }
+  if (partnerAsleep) {
+    return { state: 'blocked', probability: 0, reason: 'continuity-asleep', ageMs, signals };
+  }
+  if (!budgetRoom) {
+    return { state: 'blocked', probability: 0, reason: 'continuity-budget', ageMs, signals };
+  }
+  let probability = continuityProbability({
+    ageMs, turns, question, ambientWorthy, lightTouch,
+    otherHumans, otherHumanMessages, roomAddressed
+  });
+  // Directed-at-bot signals sharpen the timer: clearly-to-the-bot
+  // follow-ups almost always answer; no signal at all on a longer
+  // statement reads more like room talk.
+  const score = signals?.directedScore ?? 0;
+  if (score >= 3) probability = Math.max(probability, 0.97);
+  else if (score >= 1.5) probability = Math.min(0.98, probability * 1.05);
+  else if (score < 0) probability *= 0.3;
+  else if (score === 0 && !question) probability *= 0.75;
+  return {
+    state: 'active',
+    probability,
+    reason: 'continuity',
+    ageMs,
+    signals,
+    topicKind: signals?.topicKind ?? 'none',
+    topicShift: Boolean(signals?.topicShift)
+  };
+}
+
 // Pick one responder: continuity partner first (if still in the pool),
 // otherwise whoever spoke least recently (never = first). Pool order
 // breaks ties, so election is deterministic given the same inputs.
@@ -477,7 +663,7 @@ export function electResponder(pool, { preferredId = null, lastSpokeAt = new Map
 
 // The decision table. Facts in, verdict out:
 // { action: 'reply'|'end-session'|'ignore', reason, target }
-// target: 'dm'|'session'|'reply-to'|'label'|'elected'|'mentioned'|null
+// target: 'dm'|'session'|'reply-to'|'label'|'elected'|'mentioned'|'continuity'|null
 // chat.js turns 'elected'/'mentioned' into a concrete bot and the
 // specific targets into the bot they name.
 export function decideInteraction(facts = {}) {
@@ -487,7 +673,8 @@ export function decideInteraction(facts = {}) {
     session = false, stopPhrase = false,
     replyToArmyBot = false, wake = null, mentioned = false,
     ambientWorthy = false, question = false, roll = 1,
-    ambientReady = true, userCooldownReady = true
+    ambientReady = true, userCooldownReady = true,
+    continuity = null, continuityRoll = 1
   } = facts;
 
   const ignore = (reason) => ({ action: 'ignore', reason, target: null });
@@ -520,6 +707,21 @@ export function decideInteraction(facts = {}) {
     : null;
   if (direct) {
     return userCooldownReady ? reply(direct[0], direct[1]) : ignore('user-cooldown');
+  }
+
+  // Continuity follow-up: still talking to the bot from the last
+  // exchange. Exempt from the per-user cooldown (the greeting that
+  // started this just spent it) but never from interact/allowlist
+  // (checked by caller/above), budget, or sleep — those arrive as
+  // continuity.state 'blocked'/'broken' and bots stay out entirely
+  // instead of a substitute hijacking the thread.
+  if (continuity?.state === 'active') {
+    return continuityRoll < continuity.probability
+      ? reply('continuity', 'continuity')
+      : ignore('continuity-pass');
+  }
+  if (continuity?.state === 'blocked' || continuity?.state === 'broken') {
+    return ignore(continuity.reason ?? `continuity-${continuity.state}`);
   }
 
   if (replyMode && ambientWorthy && ambientReady

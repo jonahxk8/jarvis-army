@@ -67,7 +67,9 @@ import { claimSlot, messageView, pruneMap } from './util.js';
 import { effectiveSpeed, scaleDelay } from './speed.js';
 import {
   AMBIENT_COOLDOWN_MAX_MS, AMBIENT_COOLDOWN_MIN_MS, CONTINUITY_MS,
-  USER_COOLDOWN_MS, decideInteraction, electResponder, isAmbientWorthy,
+  USER_COOLDOWN_MS, continuityDecision, continuitySignals, decideInteraction,
+  electResponder,
+  isAmbientWorthy,
   isCommandLike, isQuestion, isStopPhrase, parseNameCalls, parseWake
 } from './interact.js';
 import {
@@ -242,7 +244,7 @@ const stopRequested = new Set();
 // and recent bot message ids for reply-to continuity.
 const plans = new Map(); // msgId -> { at, promise }
 const lastSpokeAt = new Map(); // botId -> timestamp
-const partner = new Map(); // `${channelId}:${userId}` -> { botId, at }
+const partner = new Map(); // `${channelId}:${userId}` -> { botId, at, turns }
 const userCooldown = new Map(); // userId -> timestamp of last direct reply
 const ambientNextAt = new Map(); // channelId -> earliest next ambient reply
 const botMessages = new Map(); // msgId -> { botId, at, kind }
@@ -421,6 +423,26 @@ export function explainLastWake() {
       + ` · asleep ${d.asleep} · cooldownReady ${d.cooldownReady}`
       + ` · budgetRoom ${d.budgetRoom}`
   ];
+  if (d.continuity) {
+    const c = d.continuity;
+    const s = c.signals ?? {};
+    const sig = [
+      s.question && 'question', s.secondPerson && 'second-person',
+      s.continuationWord && 'continuation-word',
+      s.answeringBotQuestion && 'answering-bot-question',
+      s.shortFollowUp && 'short', s.sameTopic && 'same-topic',
+      s.pronounReference && 'pronoun-ref',
+      s.thirdPersonBot && 'third-person-bot',
+      s.vocativeHuman && 'vocative-human'
+    ].filter(Boolean).join(', ') || 'none';
+    lines.push(`continuity: ${c.state} (${c.reason})`
+      + ` · p=${(c.probability ?? 0).toFixed(2)}`
+      + ` · age ${Math.round((c.ageMs ?? 0) / 1000)}s`
+      + ` · topic ${s.topicKind ?? c.topicKind ?? 'none'}`
+      + `${s.previousTopic ? ` ${s.previousTopic} ->` : ''}`
+      + `${s.topic ? ` ${s.topic}` : ''}`
+      + ` · signals ${sig} · score ${s.directedScore ?? 0}`);
+  }
   const others = wakeHistory.filter((r) => r.msgId === d.msgId && r !== d
     && WAKE_STANDDOWN_ACTIONS.has(r.action));
   if (others.length) {
@@ -1481,6 +1503,18 @@ function noteBotMessage(msgId, botId, kind = 'reply', extra = {}) {
       intervention: activityInterventions.get(extra.channelId) ?? null
     };
     lastBotReply.set(extra.channelId, record);
+    // Refine the continuity partner with what the bot actually
+    // said: did it ask a question (next short message is likely
+    // the answer), and what topic is live now.
+    if (extra.userId) {
+      const key = `${extra.channelId}:${extra.userId}`;
+      const rec2 = partner.get(key);
+      if (rec2 && rec2.botId === botId) {
+        rec2.askedQuestion = /\?/.test(extra.text);
+        rec2.topic = extractTopic(extra.text) ?? rec2.topic ?? null;
+        rec2.at = Date.now();
+      }
+    }
     if (msgId) replyMetaByMsg.set(msgId, record);
     pruneMap(lastBotReply, { maxAgeMs: CLAIM_TTL, maxSize: CLAIM_MAX });
     pruneMap(replyMetaByMsg, { maxAgeMs: CLAIM_TTL, maxSize: CLAIM_MAX });
@@ -1687,6 +1721,60 @@ async function planFor(client, rec, msg) {
     ?? thread?.botId ?? null;
   const commandLike = isCommandLike(msg.content, config.prefix);
 
+  // Conversation continuity: "cash hi" -> "yo" -> "is Jan ugly"
+  // (no name) is still talking to cash. The partner record is set
+  // on every bot reply below; here we classify the follow-up
+  // before bookkeeping records this message into the thread, so
+  // other-human activity counts only what came before it.
+  const partnerEntry = recent
+    ? pool.find((e) => e.id === recent.botId) ?? null : null;
+  const armyDiscordIds = new Set(pool.map((e) => e.discordId).filter(Boolean));
+  const mentionsOtherHuman = !isDM && (Boolean(msg.mentions?.everyone)
+    || [...(msg.mentions?.users?.keys?.() ?? [])].some((id) =>
+      id !== msg.author.id && !armyDiscordIds.has(id)));
+  const otherHumanMsgs = isDM ? [] : threadOf(msg.channelId).filter((m) =>
+    !m.bot && String(m.authorId) !== String(msg.author.id)
+    && now - m.at < 2 * 60_000);
+  const continuitySig = isDM || !partnerEntry ? null
+    : continuitySignals({
+      text: msg.content,
+      previousTopic: recent?.topic ?? null,
+      topic: extractTopic(msg.content, botNames),
+      // Reply-to is one strong signal, never a requirement: plain
+      // consecutive messages are the normal continuity path.
+      replyToBot: Boolean(replyToId),
+      botAskedQuestion: Boolean(recent?.askedQuestion),
+      botNames: partnerEntry ? [
+        partnerEntry.label, partnerEntry.rec?.label,
+        partnerEntry.rec?.displayName, partnerEntry.rec?.discordUsername
+      ].filter(Boolean) : [],
+      humanNames: [...new Set(otherHumanMsgs.map((m) => m.name).filter(Boolean))]
+    });
+  const continuity = isDM || pinned || commandLike ? null
+    : continuityDecision({
+      signals: continuitySig,
+      partnerBotId: partnerEntry?.id ?? null,
+      lastAt: recent?.at ?? 0,
+      now,
+      turns: recent?.turns ?? 0,
+      question: isQuestion(msg.content),
+      ambientWorthy: isAmbientWorthy(msg.content),
+      lightTouch,
+      mentionsOtherHuman,
+      namedOtherBot: Boolean(namedEntry && recent
+        && namedEntry.id !== recent.botId),
+      stopPhrase: isStopPhrase(msg.content),
+      roomAddressed: /^(?:chat|everyone|y'?all|guys|anyone)\b/i
+        .test(msg.content.trim()),
+      otherHumans: new Set(otherHumanMsgs.map((m) => m.authorId)).size,
+      otherHumanMessages: otherHumanMsgs.length,
+      partnerAsleep: partnerEntry ? sleeping.has(partnerEntry.id) : false,
+      budgetRoom: basePlan.budgetRoom
+    });
+  if (continuity?.state === 'broken' || continuity?.state === 'expired') {
+    partner.delete(partnerKey);
+  }
+
   // Bookkeeping, once per message (shared plan). Commands only get
   // rolling context; everything learned comes from real chat.
   let personFacts = null;
@@ -1829,7 +1917,9 @@ async function planFor(client, rec, msg) {
     question: isQuestion(msg.content),
     roll: Math.random() / Math.max(0.05, ambientScale),
     ambientReady: now >= (ambientNextAt.get(msg.channelId) ?? 0),
-    userCooldownReady: cooldownReady
+    userCooldownReady: cooldownReady,
+    continuity,
+    continuityRoll: Math.random()
   });
 
   if (verdict.reason === 'ambient'
@@ -1847,8 +1937,12 @@ async function planFor(client, rec, msg) {
     personFacts,
     topic: extractTopic(msg.content) ?? threadAnalysis?.topic
       ?? (isDM ? null : contextStore.currentTopic(msg.channelId, now)),
-    callback: personFacts ? callbackFor(personFacts.person) : null,
+    // Topic pivot: follow the new thing cleanly — no old-topic
+    // callback dragged into the answer.
+    callback: continuity?.topicShift ? null
+      : personFacts ? callbackFor(personFacts.person) : null,
     announcements, progress, perception, dialogue,
+    continuity,
     dialogueUpdated: Boolean(dialogue),
     threadAnalysis,
     recentLines: isDM ? [] : threadOf(msg.channelId).slice(-12),
@@ -1978,6 +2072,7 @@ async function planFor(client, rec, msg) {
     if (entry && verdict.action === 'reply') pinned.botId = entry.id;
   }
   else if (verdict.target === 'reply-to') entry = pool.find((e) => e.id === replyToId);
+  else if (verdict.target === 'continuity') entry = partnerEntry;
   else if (verdict.target === 'label') {
     entry = entryForNameCall(pool, wake) ?? namedEntry;
   } else if (verdict.target === 'mentioned') {
@@ -2029,6 +2124,10 @@ async function planFor(client, rec, msg) {
     if (direct && entrySleep?.reason === 'off-schedule'
       && shouldBypassSchedule({ isOwner, directCall: true })) {
       plan.scheduleBypass = true;
+    } else if (verdict.reason === 'continuity') {
+      // Partner fell asleep/off-schedule between classification and
+      // resolution: gates win, no substitute hijacks the thread.
+      return { ...plan, action: 'ignore', reason: 'continuity-asleep' };
     } else if (!direct) {
       const substitute = electResponder(awake, { preferredId, lastSpokeAt });
       if (!substitute) return { ...plan, action: 'ignore', reason: 'asleep' };
@@ -2095,7 +2194,8 @@ async function planFor(client, rec, msg) {
       name: speakerName, topic: plan.topic, at: now
     });
     plan.familiarity = fam;
-    plan.absenceLine = absenceLine(fam, { name: speakerName });
+    plan.absenceLine = continuity?.topicShift ? null
+      : absenceLine(fam, { name: speakerName });
     const goal = goalFor(state, entry.rec, { timeZone: config.sleepTz });
     plan.goal = goal;
     if (personFacts?.isNew) goalHooks(entry.rec, 'make-friend');
@@ -2155,7 +2255,8 @@ async function planFor(client, rec, msg) {
     pinned.expires = now + SESSION_TTL;
     if (pinned.left <= 0) endSession(msg.channelId, msg.author.id);
   }
-  if (['dm', 'reply-to', 'wake', 'wake-label', 'mention'].includes(verdict.reason)) {
+  if (['dm', 'reply-to', 'wake', 'wake-label', 'mention', 'continuity']
+    .includes(verdict.reason)) {
     userCooldown.set(msg.author.id, now);
     hits.push(now);
     userHits.set(msg.author.id, hits);
@@ -2170,7 +2271,16 @@ async function planFor(client, rec, msg) {
   }
   lastSpokeAt.set(entry.id, now);
   partner.delete(partnerKey);
-  partner.set(partnerKey, { botId: entry.id, at: now });
+  partner.set(partnerKey, {
+    botId: entry.id, at: now,
+    // Continuity turns decay probability; any direct address (or a
+    // different bot) resets the chain. Topic/asked-question are
+    // refined by noteBotMessage once the reply text exists.
+    turns: verdict.reason === 'continuity' && recent?.botId === entry.id
+      ? (recent.turns ?? 0) + 1 : 0,
+    topic: plan.topic ?? recent?.topic ?? null,
+    askedQuestion: false
+  });
   pruneMap(partner, { maxAgeMs: CONTINUITY_MS, maxSize: CLAIM_MAX, now });
   return plan;
 }
@@ -2447,7 +2557,8 @@ async function driveHumanMessage({ source, client, rec, msg, limited = false }) 
     asleep: plan?.asleepTarget ?? null,
     cooldownReady: plan?.cooldownReady ?? null,
     budgetRoom: plan?.budgetRoom ?? null,
-    budgetBypassed: Boolean(plan?.budgetBypassed)
+    budgetBypassed: Boolean(plan?.budgetBypassed),
+    continuity: plan?.continuity ?? null
   }) : null;
   if (!plan) {
     finalizeWakeDecision(record, { sent: false, error: 'plan-failed' });

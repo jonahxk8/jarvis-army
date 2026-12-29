@@ -213,3 +213,14 @@ test('maySpeak rate-limits per bot', () => {
   assert.equal(brain.maySpeak(r, 6000), false);
   assert.equal(brain.maySpeak({ id: 'brate2', label: 'y' }, 6000), true);
 });
+
+test('appearance question about a person: playful deflection, no verdict', () => {
+  for (const rng of [() => 0, () => 0.5, () => 0.99]) {
+    const out = brain.localThink(
+      { id: 'cash', label: 'cash' },
+      { speaker: 'pretz', text: 'is Jan ugly', rng });
+    assert.match(out, /jan/i, out);
+    assert.doesNotMatch(out, /mixed on|jan ugly is|yeah.*ugly/i, out);
+  }
+  assert.equal(brain.appearanceDeflection('is ranked dead'), null);
+});

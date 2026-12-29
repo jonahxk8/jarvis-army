@@ -342,3 +342,12 @@ test('chat wiring: send-boundary delimiter + named-bot-only greetings', () => {
   assert.match(autopilotSrc, /greetingRecentlyAnswered\(channelId, now\)/);
   assert.match(autopilotSrc, /greetingRecentlyAnswered\(channel\.id, now\)\) return null/);
 });
+
+test('continuity wiring: partner follow-up, signals, whynot', () => {
+  assert.match(chatSrc, /continuityDecision\(\{/);
+  assert.match(chatSrc, /continuitySignals\(\{/);
+  assert.match(chatSrc, /verdict\.target === 'continuity'\) entry = partnerEntry/);
+  assert.match(chatSrc, /continuity: plan\?\.continuity/);
+  assert.match(chatSrc, /continuity: \$\{c\.state\}/);
+  assert.match(chatSrc, /continuity\?\.topicShift \? null/);
+});

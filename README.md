@@ -738,6 +738,7 @@ whole army never piles on.
 | Name several bots | `friday and edith thoughts?` | Each named bot answers briefly, first-named first, max 3, budget permitting |
 | @mention | `@jarvis2 you seeing this` | That bot (one of them, if you mention several) |
 | Reply to a bot's message | (Discord reply) `say more` | That same bot, keeping the thread |
+| Just keep talking | `cash hi` → `yo` → `is Jan ugly` | That same bot — plain consecutive messages within ~3 minutes count as the same conversation (reply-to not required); questions/second-person/continuation words strengthen it, topic pivots are followed cleanly, @-ing another human or naming another bot breaks/switches it, and busy multi-human chat lowers the odds so bots don't hijack. `!whynot` shows the continuity call |
 | DM a bot | `hello` | The bot you DM'd — replies only; bots never start a DM |
 | Ask for your card | `jarvis profile` | Your level/clout/streak/badges, in channel |
 | Pinned session | owner runs `!chat @you` | That bot answers you here for 12 turns; say `stop` or `bye` to end it early |
