@@ -31,7 +31,7 @@ function bootConfig(env) {
   return JSON.parse(out.trim().split('\n').pop());
 }
 
-test('AI is OFF by default, even if LLM_* happen to be set', () => {
+test('AI off with no key; key auto-enables; AI_MODE=off hard off', () => {
   const plain = bootConfig('');
   assert.equal(plain.aiMode, 'off');
   assert.equal(plain.llm, false);
@@ -42,9 +42,17 @@ test('AI is OFF by default, even if LLM_* happen to be set', () => {
     process.env.LLM_API_KEY = 'free-key';
     process.env.LLM_MODEL = 'llama-3.3-70b-versatile';
   `);
-  assert.equal(withKeys.aiMode, 'off');
-  assert.equal(withKeys.llm, false, 'no AI calls without explicit opt-in');
-  assert.equal(withKeys.stt, false);
+  assert.equal(withKeys.aiMode, 'free', 'key auto-enables (v3.5.1)');
+  assert.equal(withKeys.llm, true);
+  const hardOff = bootConfig(`
+    process.env.AI_MODE = 'off';
+    process.env.LLM_BASE_URL = 'https://api.groq.com/openai/v1';
+    process.env.LLM_API_KEY = 'sk-test';
+    process.env.LLM_MODEL = 'llama-3.3-70b-versatile';
+  `);
+  assert.equal(hardOff.aiMode, 'off');
+  assert.equal(hardOff.llm, false, 'AI_MODE=off = zero calls even with keys');
+  assert.equal(hardOff.stt, false);
 });
 
 test('AI_MODE=free is the explicit opt-in for a free provider', () => {
@@ -69,10 +77,11 @@ test('AI_MODE=free is the explicit opt-in for a free provider', () => {
   assert.match(stack.brain, /free AI stack: groq/);
   assert.match(stack.brain, /gemini/);
 
-  // Keys without opt-in still mean zero AI calls.
+  // Key alone auto-enables chat + ears (v3.5.1).
   const keysOnly = bootConfig(`process.env.GROQ_API_KEY = 'gsk-test';`);
-  assert.equal(keysOnly.llm, false);
-  assert.equal(keysOnly.stt, false);
+  assert.equal(keysOnly.aiMode, 'free');
+  assert.equal(keysOnly.llm, true);
+  assert.equal(keysOnly.stt, true);
 });
 
 test('state migration v2: old state.json loads cleanly', async () => {

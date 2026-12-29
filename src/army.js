@@ -526,7 +526,7 @@ export function attachEars(client, rec) {
         contextId,
         mood: mood && mood !== 'neutral' ? mood : null,
         vibe,
-        ownerTrends: state.trends ?? [],
+        ownerTrends: state.trends ?? [], state,
         contextSummary: contextStore.summary(contextId, 8)
       });
       if (systemEnabled(state, 'slangLearning')) {
@@ -551,7 +551,7 @@ export function attachEars(client, rec) {
         if (!maySpeak(orec, 12000)) continue;
         chimed++;
         speak(other, capSpokenReply(await think(orec, {
-          speaker: speakRec.label, text: reply, contextId, vibe,
+          speaker: speakRec.label, text: reply, contextId, vibe, state,
           ownerTrends: state.trends ?? []
         })), voiceProfileForBot(orec),
         { channelId: heardIn, guildId: gid, priority: -1 });

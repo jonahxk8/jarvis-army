@@ -67,6 +67,7 @@ import {
   ensureMemoryLong, forgetMemoryLongUser
 } from './memory-long.js';
 import { containsSlur } from './safety.js';
+import { aiDoctorInfo, resolveAiConfig } from './freestack.js';
 
 const CHANNEL_TYPES = new Set(
   ['text', 'voice', 'stage', 'category', 'thread']);
@@ -100,6 +101,9 @@ export function createDashboardAdapter({
   // () -> backup entries (backup.js listBackups shape:
   // [{id, createdAt, label, manifest:{files:{name:{bytes}}}}])
   listBackups = () => [],
+  // () -> { status: aiStackStatus rows } live free-AI usage
+  // (index.js injects brain's; default resolves env only).
+  aiStatus = null,
   // Runtime action hooks from index.js, keyed by action name:
   // (params) -> {ok,data?,error?} | value | Promise<...>.
   // Optional onForgetUser(userId) extra wipe (brain contexts).
@@ -389,6 +393,34 @@ export function createDashboardAdapter({
     return lines.slice(0, 60);
   }
 
+  // Free-AI snapshot for the dashboard AI page: mode reflects the
+  // dashboard toggle (systems.freeAi) over env resolution; provider
+  // rows are usage only, never keys.
+  function aiSnapshot() {
+    const resolved = resolveAiConfig(process.env);
+    let rows = [];
+    try { rows = aiStatus?.()?.status ?? []; } catch { rows = []; }
+    const toggleOn = systemEnabled(state, 'freeAi');
+    const configured = resolved.providers.length > 0;
+    const mode = configured && toggleOn ? 'free' : 'off';
+    const info = aiDoctorInfo({
+      env: process.env,
+      status: rows.length ? rows : null
+    });
+    const lines = [...info.lines];
+    if (configured && !toggleOn) {
+      lines.unshift('toggled off here — local engine only, zero ai calls');
+    }
+    const remaining = rows.length
+      ? rows.reduce((n, r) => n + (r.exhausted || !r.budget
+        ? 0 : Math.max(0, r.budget - r.used)), 0)
+      : null;
+    return {
+      mode, auto: resolved.auto, configured,
+      providers: rows, remaining, lines
+    };
+  }
+
   function getSettings() {
     const live = ids(liveIds);
     const asleep = ids(asleepIds);
@@ -487,7 +519,8 @@ export function createDashboardAdapter({
       features: {
         ragebait: normalizeRagebait(state.ragebaitConfig),
         religionHelp: systemEnabled(state, 'religionHelp'),
-        receipts: receiptsCounts()
+        receipts: receiptsCounts(),
+        ai: aiSnapshot()
       },
       stats,
       global: {
@@ -691,6 +724,10 @@ export function createDashboardAdapter({
         setSystemEnabled(state, 'religionHelp',
           Boolean(patch.features.religionHelp));
       }
+      if (patch.features.ai?.mode) {
+        setSystemEnabled(state, 'freeAi',
+          patch.features.ai.mode === 'free');
+      }
     }
     // Receipts: clear-all only (entries are never editable here)
     if (patch.receipts?.clearAll) {
@@ -758,7 +795,7 @@ export function createDashboardAdapter({
   const RUNTIME_ACTIONS = new Set([
     'wakeAll', 'convo', 'stopConvo', 'summon', 'say', 'pack',
     'userDebate', 'userHype', 'userCompliment', 'backupNow',
-    'restoreBackup', 'alertsTest', 'renameBot', 'pfpBot',
+    'restoreBackup', 'alertsTest', 'aiTest', 'renameBot', 'pfpBot',
     'addBot', 'removeBot'
   ]);
 

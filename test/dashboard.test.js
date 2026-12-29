@@ -77,7 +77,7 @@ test('auth required: no token and wrong token both 401', async () => {
   const body = await ok.json();
   assert.equal(body.settings.global.sleepEnabled, true);
   assert.ok(body.csrfToken);
-  assert.equal(body.settings.categories.length, 10);
+  assert.equal(body.settings.categories.length, 11); // + Free AI page (v3.5.1)
 });
 
 test('token fields never appear in any response', async () => {
@@ -251,7 +251,11 @@ test('v3.4 snapshot: names, users, features sanitized; no secret leak', () => {
       controls: { favorite: true, ignore: false, nickname: 'liyah' },
       stats: { roasted: 5, crashoutsCaused: 1, glazing: 2 }, token: SECRET }],
     features: { ragebait: { enabled: true, rate: 1.5 }, religionHelp: true,
-      receipts: { people: 2, entries: 7 } },
+      receipts: { people: 2, entries: 7 },
+      ai: { mode: 'free', auto: true, configured: true, remaining: 250,
+        providers: [{ provider: 'groq', model: 'gpt-oss-120b',
+          used: 3, budget: 100, exhausted: false, key: SECRET }],
+        lines: ['free ai ready'] } },
     stats: { repliesToday: 42, crashoutsToday: 1, vcJoinsToday: 3, errorsToday: 0 },
     meta: { version: '3.4.0', uptimeSec: 60 }
   });
@@ -260,6 +264,8 @@ test('v3.4 snapshot: names, users, features sanitized; no secret leak', () => {
   assert.equal(clean.channels['123456789012345678'].name, 'chat');
   assert.equal(clean.users[0].controls.nickname, 'liyah');
   assert.equal(clean.features.ragebait.rate, 1.5);
+  assert.equal(clean.features.ai.mode, 'free');
+  assert.equal(clean.features.ai.providers[0].used, 3);
   assert.equal(clean.stats.repliesToday, 42);
   assert.ok(!JSON.stringify(clean).includes(SECRET));
 });
@@ -275,6 +281,13 @@ test('v3.4 patches + actions validate', () => {
   assert.equal(validateSettingsPatch({
     bots: [{ id: 'b1', personality: { archetype: 'nope' } }]
   }).ok, false);
+  assert.equal(validateSettingsPatch({
+    features: { ai: { mode: 'free' } }, systems: { freeAi: true }
+  }).ok, true, 'ai mode toggle patch');
+  assert.equal(validateSettingsPatch({
+    features: { ai: { mode: 'paid' } }
+  }).ok, false, 'no paid mode');
+  assert.equal(validateAction({ action: 'aiTest', params: {} }).ok, true);
   assert.equal(validateAction({ action: 'quiet', params: {} }).ok, true);
   assert.equal(validateAction({ action: 'nukeEverything', params: {} }).ok, false);
 });
@@ -283,6 +296,7 @@ test('page html: professional shell, no raw channel id fixture', () => {
   const html = dashboardPageHtml('testnonce');
   assert.match(html, /Overview/);
   assert.match(html, /Users/);
+  assert.match(html, /Free AI/);
   assert.ok(!html.includes('1586748872569659564'));
   assert.ok(!/cdn\.(?!discordapp)/.test(html), 'no external CDN code');
 });

@@ -4,6 +4,7 @@ import { spawn as spawnProc } from 'node:child_process';
 import { config, log } from './core.js';
 import { truncate } from './util.js';
 import { parseNameCalls } from './interact.js';
+import { resolveAiConfig } from './freestack.js';
 
 // Heavy voice deps load defensively: the pure ears logic below
 // (routing, echo/VAD guards, rate limits) must stay importable in
@@ -463,7 +464,7 @@ export function resolveSttConfig(env = process.env, cfg = config) {
       key: cfg.stt.key, reason: 'configured'
     };
   }
-  const aiMode = String(env?.AI_MODE ?? 'off').trim().toLowerCase();
+  const aiMode = resolveAiConfig(env ?? {}).mode;
   if (aiMode !== 'free') {
     return { enabled: false, provider: null, baseUrl: null, model: null,
       key: null, reason: 'ai-mode-off' };
@@ -493,13 +494,13 @@ export function describeEars({ env = process.env, cfg = config,
     ? ` (${set ?? 0} set, ${attached ?? 0} attached)` : '';
   if (!stt.enabled) {
     const why = stt.reason === 'ai-mode-off'
-      ? 'AI_MODE is off' : 'no GROQ_API_KEY';
-    return `ears off — speak-only (${why}; set AI_MODE=free + GROQ_API_KEY `
-      + `for free Groq Whisper STT)${counts}`;
+      ? 'AI_MODE=off' : 'no GROQ_API_KEY';
+    return `ears off — speak-only (${why}; add GROQ_API_KEY for free `
+      + `Groq Whisper STT — auto-enables)${counts}`;
   }
   const label = stt.provider === 'groq'
     ? `groq whisper ${stt.model} (free tier)` : `stt ${stt.model}`;
-  return `ears on — ${label}, AI_MODE=free${counts}`;
+  return `ears on — ${label}, free ai${counts}`;
 }
 
 let sttCooldownUntil = 0;

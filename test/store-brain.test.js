@@ -98,7 +98,7 @@ const rec = { id: 'btest1', label: 'jarvis' };
 
 test('think posts to a clean URL with persona, trait, and a timeout signal', async () => {
   requests = [];
-  const out = await brain.think(rec, { speaker: 'Jiah', text: 'status?', contextId: 'text:1' });
+  const out = await brain.think(rec, { speaker: 'Jiah', text: 'what is the capital of france?', contextId: 'text:1' });
   assert.equal(out, 'Very good, sir.');
   assert.equal(requests[0].url, 'https://llm.example.test/v1/chat/completions');
   assert.ok(requests[0].signal instanceof AbortSignal);
@@ -110,28 +110,28 @@ test('think posts to a clean URL with persona, trait, and a timeout signal', asy
 
 test('history is isolated per context, shared within one', async () => {
   requests = [];
-  await brain.think(rec, { speaker: 'Jiah', text: 'second message', contextId: 'text:1' });
+  await brain.think(rec, { speaker: 'Jiah', text: 'how many days are in a leap year?', contextId: 'text:1' });
   const inContext = requests.at(-1).body.messages.map((m) => m.content).join('\n');
-  assert.match(inContext, /status\?/); // earlier turn in same channel
+  assert.match(inContext, /capital of france/); // earlier turn in same channel
 
-  await brain.think(rec, { speaker: 'Jiah', text: 'elsewhere', contextId: 'voice:9' });
+  await brain.think(rec, { speaker: 'Jiah', text: 'who invented the telephone?', contextId: 'voice:9' });
   const otherContext = requests.at(-1).body.messages.map((m) => m.content).join('\n');
-  assert.doesNotMatch(otherContext, /status\?/); // no bleed into voice
-  assert.doesNotMatch(otherContext, /second message/);
+  assert.doesNotMatch(otherContext, /capital of france/); // no bleed into voice
+  assert.doesNotMatch(otherContext, /leap year/);
 
   // A different bot in the same channel has its own memory too.
   await brain.think({ id: 'btest2', label: 'friday' },
-    { speaker: 'Jiah', text: 'hi', contextId: 'text:1' });
+    { speaker: 'Jiah', text: 'what year did humans land on the moon?', contextId: 'text:1' });
   const otherBot = requests.at(-1).body.messages.map((m) => m.content).join('\n');
-  assert.doesNotMatch(otherBot, /second message/);
+  assert.doesNotMatch(otherBot, /leap year/);
 });
 
 test('reset(botId) wipes only that bot, across contexts', async () => {
   brain.reset(rec.id);
   requests = [];
-  await brain.think(rec, { speaker: 'Jiah', text: 'fresh start', contextId: 'text:1' });
+  await brain.think(rec, { speaker: 'Jiah', text: 'how tall is the eiffel tower?', contextId: 'text:1' });
   const sent = requests.at(-1).body.messages.map((m) => m.content).join('\n');
-  assert.doesNotMatch(sent, /second message/);
+  assert.doesNotMatch(sent, /leap year/);
 });
 
 test('think falls back to slang on llm errors instead of going silent', async () => {

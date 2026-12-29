@@ -132,6 +132,7 @@ export const DASHBOARD_CATEGORIES = Object.freeze([
   ['personalities', 'Personalities', 'archetype + dialect per bot'],
   ['groups', 'Groups', 'squads and who is in them'],
   ['religion', 'Religion', 'sourced, respectful religion answers'],
+  ['ai', 'Free AI', 'free-tier ai mode, providers, daily budget'],
   ['logs', 'Logs', 'recent events from the army'],
   ['settings', 'Settings', 'global switches, systems, ragebait, receipts']
 ]);
@@ -139,7 +140,7 @@ export const DASHBOARD_CATEGORIES = Object.freeze([
 export const SYSTEM_KEYS = Object.freeze([
   'activity', 'events', 'converse', 'advanced', 'realism', 'content',
   'retention', 'voiceLife', 'slangLearning', 'progression', 'engine',
-  'religionHelp'
+  'religionHelp', 'freeAi'
 ]);
 
 export const LOG_LEVELS = Object.freeze(['debug', 'info', 'warn', 'error']);
@@ -282,6 +283,7 @@ export const SETTINGS_SCHEMA = Object.freeze({
     welcomeBack: vBool, repeatMe: vBool, nickname: vNickname
   }),
   ragebait: Object.freeze({ enabled: vBool, rate: vNum(0.1, 3) }),
+  ai: Object.freeze({ mode: vEnum(['off', 'free']) }),
   receipts: Object.freeze({ clearAll: vClearAll }),
   bot: Object.freeze({
     enabled: vBool, listener: vBool, schedule: vSchedule,
@@ -407,6 +409,9 @@ export function validateSettingsPatch(raw) {
           const r = vBool(v);
           if (r.ok) out.religionHelp = r.value;
           else errors.push('features.religionHelp has an invalid value');
+        } else if (key === 'ai') {
+          const clean = section('features.ai', SETTINGS_SCHEMA.ai, v);
+          if (clean) out.ai = clean;
         } else if (key === 'receipts') {
           const clean = section('features.receipts', SETTINGS_SCHEMA.receipts, v);
           if (clean) out.receipts = clean;
@@ -581,7 +586,9 @@ export function sanitizeSettings(raw) {
     features: {
       ragebait: { enabled: true, rate: 1 },
       religionHelp: null,
-      receipts: { people: 0, entries: 0 }
+      receipts: { people: 0, entries: 0 },
+      ai: { mode: 'off', auto: false, configured: false,
+        providers: [], remaining: null, lines: [] }
     },
     stats: {
       repliesToday: null, crashoutsToday: null,
@@ -807,6 +814,26 @@ export function sanitizeSettings(raw) {
         entries: cleanCount(f.receipts.entries) ?? 0
       };
     }
+    if (isObj(f.ai)) {
+      out.features.ai = {
+        mode: f.ai.mode === 'free' ? 'free' : 'off',
+        auto: f.ai.auto === true,
+        configured: f.ai.configured === true,
+        remaining: cleanCount(f.ai.remaining),
+        providers: (Array.isArray(f.ai.providers) ? f.ai.providers : [])
+          .slice(0, 20).filter(isObj).map((r) => ({
+            provider: cleanString(r.provider, 40) ?? 'provider',
+            model: cleanString(r.model, 80) ?? 'model',
+            used: cleanCount(r.used) ?? 0,
+            budget: cleanCount(r.budget) ?? 0,
+            exhausted: r.exhausted === true
+          })),
+        lines: (Array.isArray(f.ai.lines) ? f.ai.lines : [])
+          .map((l) => (typeof l === 'string'
+            ? redactSafe(l).slice(0, 300) : null))
+          .filter(Boolean).slice(0, 6)
+      };
+    }
   }
   if (isObj(src.stats)) {
     for (const key of Object.keys(out.stats)) {
@@ -878,6 +905,7 @@ const ACTION_PARAMS = {
   backupNow: {},
   restoreBackup: { backupId: 'backup' },
   alertsTest: {},
+  aiTest: {},
   alertsToggle: { enabled: 'bool?' },
   renameBot: { botId: 'bot', name: 'name' },
   pfpBot: { botId: 'bot', url: 'url' },
@@ -1045,6 +1073,15 @@ export function createMemoryAdapter(initial = {}) {
         }
         if (patch.features.religionHelp !== undefined) {
           state.features.religionHelp = patch.features.religionHelp;
+        }
+        if (patch.features.ai) {
+          state.features.ai = {
+            ...(state.features.ai ?? {}), ...patch.features.ai
+          };
+          state.systems = isObj(state.systems) ? state.systems : {};
+          if (patch.features.ai.mode) {
+            state.systems.freeAi = patch.features.ai.mode === 'free';
+          }
         }
         if (patch.features.receipts?.clearAll) clearReceipts();
       }
@@ -1485,6 +1522,7 @@ var ICONS = {
   groups: ['M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2', 'M23 21v-2a4 4 0 0 0-3-3.87', 'M16 3.13a4 4 0 0 1 0 7.75'],
   religion: ['M2 4h6a4 4 0 0 1 4 4v12a3 3 0 0 0-3-3H2z', 'M22 4h-6a4 4 0 0 0-4 4v12a3 3 0 0 1 3-3h7z'],
   logs: ['M4 6h16', 'M4 12h16', 'M4 18h10'],
+  ai: ['M12 3l1.9 4.6L18.5 9l-4.6 1.9L12 15.5l-1.9-4.6L5.5 9l4.6-1.4z', 'M5 19l.7 1.8L7.5 21.5l-1.8.7L5 24l-.7-1.8L2.5 21.5l1.8-.7z'],
   settings: ['M4 21v-7', 'M4 10V3', 'M12 21v-9', 'M12 8V3', 'M20 21v-5', 'M20 12V3', 'M1.5 14h5', 'M9.5 8h5', 'M17.5 16h5'],
   refresh: ['M23 4v6h-6', 'M1 20v-6h6', 'M3.5 9a9 9 0 0 1 14.9-3.4L23 10', 'M1 14l4.6 4.4A9 9 0 0 0 20.5 15'],
   logout: ['M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4', 'M16 17l5-5-5-5', 'M21 12H9'],
@@ -2036,6 +2074,7 @@ var PAGE_TITLES = {
   personalities: ['Personalities', 'Archetype and dialect per bot'],
   groups: ['Groups', 'Squads, leaders and presets'],
   religion: ['Religion', 'Sourced, respectful religion answers'],
+  ai: ['Free AI', 'Free-tier AI for complex turns, local engine for casual'],
   logs: ['Logs', 'Recent events from the army'],
   settings: ['Settings', 'Global switches, systems and safety nets']
 };
@@ -2128,7 +2167,7 @@ function render() {
     overview: pageOverview, bots: pageBots, users: pageUsers,
     chat: pageChat, voice: pageVoice,
     personalities: pagePersonalities, groups: pageGroups,
-    religion: pageReligion, logs: pageLogs, settings: pageSettings
+    religion: pageReligion, ai: pageAi, logs: pageLogs, settings: pageSettings
   };
   (builders[PAGE] || pageOverview)(main);
   if (PENDING_ANCHOR) {
@@ -3478,6 +3517,58 @@ function loadLogs() {
     if (PAGE === 'logs') render();
   });
 }
+function pageAi(main) {
+  var ai = (S.features && S.features.ai) || {};
+  var mode = ai.mode === 'free' ? 'free' : 'off';
+  var box = card('ai-toggle');
+  box.appendChild(cardHead('Free AI',
+    'Complex questions, debates and long discussions use free-tier AI. '
+    + 'Greetings, insults and casual chat stay on the local engine.'));
+  var row = el('div', 'select-row');
+  var grow = el('div', 'grow'); grow.style.flex = '1';
+  grow.appendChild(el('div', 'row-label', 'Mode'));
+  grow.appendChild(el('div', 'row-desc', ai.configured
+    ? (ai.auto ? 'Auto-enabled from your free key. Off = local only, zero AI calls.'
+      : 'Free key configured. Off = local only, zero AI calls.')
+    : 'No free key yet: console.groq.com (free, no card) → Railway Variables → GROQ_API_KEY → redeploy. It auto-enables.'));
+  row.appendChild(grow);
+  row.appendChild(segmented([
+    { value: 'off', label: 'Off' }, { value: 'free', label: 'Free' }
+  ], mode, function (v) {
+    save({ features: { ai: { mode: v } }, systems: { freeAi: v === 'free' } });
+  }));
+  box.appendChild(row);
+  (ai.lines || []).forEach(function (line) {
+    box.appendChild(el('p', 'note', line));
+  });
+  main.appendChild(box);
+
+  var prov = card('ai-providers');
+  prov.appendChild(cardHead('Providers + daily budget',
+    ai.remaining == null ? 'Usage resets 00:00 UTC'
+      : 'About ' + ai.remaining + ' free requests left today · resets 00:00 UTC'));
+  var rows = ai.providers || [];
+  if (!rows.length) {
+    prov.appendChild(el('p', 'note',
+      'No provider configured. Add GROQ_API_KEY (and optionally GEMINI_API_KEY for a second stack).'));
+  }
+  rows.forEach(function (r) {
+    var line = el('div', 'toggle-row');
+    var g = el('div', 'grow');
+    g.appendChild(el('div', 'row-label', r.provider + ' · ' + r.model));
+    g.appendChild(el('div', 'row-desc',
+      r.used + ' / ' + (r.budget || '∞') + ' today'
+      + (r.exhausted ? ' · spent, local engine covering' : '')));
+    line.appendChild(g);
+    prov.appendChild(line);
+  });
+  var btnRow = el('div', 'btn-row');
+  btnRow.appendChild(btn('Test free AI', 'primary', function () {
+    act('aiTest', {}, { showData: 'Free AI test', successMsg: 'Free AI works' });
+  }));
+  prov.appendChild(btnRow);
+  main.appendChild(prov);
+}
 function pageLogs(main) {
   var toolbar = el('div', 'toolbar');
   toolbar.appendChild(segmented([
@@ -3540,7 +3631,8 @@ var SYSTEM_INFO = {
   slangLearning: ['Slang learning', 'Bots pick up the server\\u2019s slang'],
   progression: ['Progression', 'XP, levels and onboarding'],
   engine: ['Engine', 'The core reply engine. Off means silence.'],
-  religionHelp: ['Religion help', 'Sourced answers to religion questions']
+  religionHelp: ['Religion help', 'Sourced answers to religion questions'],
+  freeAi: ['Free AI', 'Free-tier AI for complex turns (needs a free key)']
 };
 var SEARCH_INDEX = [
   ['Quiet mode / wake all', 'panic stop and restart', 'overview', null],
@@ -3561,6 +3653,7 @@ var SEARCH_INDEX = [
   ['Create a group', 'squad, leader, members', 'groups', 'groups-create'],
   ['Presets', 'apply a bundle', 'groups', 'groups-presets'],
   ['Religion help', 'verses, sourced answers', 'religion', 'religion-toggle'],
+  ['Free AI', 'groq, gemini, budget, ai mode, test', 'ai', 'ai-toggle'],
   ['Logs', 'events, errors, warnings', 'logs', 'logs-list'],
   ['Global switches', 'presence, sleep, chat speed, force off', 'settings', 'settings-global'],
   ['Automation', 'auto mode, revival, active hours, banter', 'settings', 'settings-automation'],

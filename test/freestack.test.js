@@ -108,17 +108,23 @@ test('network errors rotate too, never throw', async () => {
   assert.equal(await stack.tryChat([]), null);
 });
 
-test('resolveAiConfig: off means providers are not even built', () => {
+test('resolveAiConfig: key auto-enables, AI_MODE=off is hard off', () => {
   const off = resolveAiConfig({ AI_MODE: 'off', GROQ_API_KEY: 'g' });
   assert.equal(off.mode, 'off');
-  assert.deepEqual(off.providers, []);
+  assert.deepEqual(off.providers, [], 'hard off: providers not even built');
   assert.deepEqual(off.keysPresent, ['GROQ_API_KEY']);
-  assert.equal(resolveAiConfig({ GROQ_API_KEY: 'g' }).mode, 'off',
-    'unset AI_MODE is off');
+  const auto = resolveAiConfig({ GROQ_API_KEY: 'g' });
+  assert.equal(auto.mode, 'free', 'unset AI_MODE + key auto-enables');
+  assert.equal(auto.auto, true);
+  assert.equal(auto.providers[0].id, 'groq');
+  assert.equal(resolveAiConfig({ AI_MODE: 'auto', GEMINI_API_KEY: 'g' }).mode,
+    'free');
+  assert.equal(resolveAiConfig({}).mode, 'off', 'no key, no ai');
   assert.equal(resolveAiConfig({ AI_MODE: 'yes', GROQ_API_KEY: 'g' }).mode,
-    'off', 'typos are off, only exact "free" opts in');
+    'off', 'explicit typos fail closed');
   const free = resolveAiConfig({ AI_MODE: 'free', GROQ_API_KEY: 'g' });
   assert.equal(free.mode, 'free');
+  assert.equal(free.auto, false);
   assert.equal(free.providers[0].id, 'groq');
 });
 
@@ -126,7 +132,7 @@ test('aiDoctorInfo: exactly what is missing, never a key value', () => {
   const secret = 'gsk-secret-value-123';
   const offKeys = aiDoctorInfo({ env: { AI_MODE: 'off', GROQ_API_KEY: secret } });
   assert.equal(offKeys.ok, false);
-  assert.deepEqual(offKeys.missing, ['AI_MODE=free']);
+  assert.match(offKeys.missing.join(' '), /AI_MODE=free/);
   assert.match(offKeys.lines.join('\n'), /zero ai calls/);
   assert.ok(!offKeys.lines.join('\n').includes(secret));
 
@@ -217,7 +223,7 @@ test('AI_MODE=off with keys set: zero fetch calls, local brain answers', async (
     assert.match(brain.brainMode(), /local slang \(AI off/);
     const doctor = brain.aiDoctor();
     assert.equal(doctor.ok, false);
-    assert.deepEqual(doctor.missing, ['AI_MODE=free']);
+    assert.match(doctor.missing.join(' '), /AI_MODE=free/);
   } finally {
     globalThis.fetch = realFetch;
   }
@@ -331,6 +337,11 @@ test('AI_MODE=free subprocess: factual via stack, 429 -> local fallback', () => 
     };
     const brain = await import(${JSON.stringify(brainUrl)});
     const rec = { id: 'bfree', label: 'jarvis' };
+    const casual = await brain.thinkWithMeta(rec, {
+      speaker: 'sam', text: 'yo whats good',
+      contextId: 'text:casual', userId: 'u1', guildId: 'g1', state: {}
+    });
+    const casualCalls = calls;
     const factual = await brain.thinkWithMeta(rec, {
       speaker: 'sam', text: 'what is the capital of france?',
       contextId: 'text:free', personality: { archetypeId: undefined },
@@ -348,7 +359,9 @@ test('AI_MODE=free subprocess: factual via stack, 429 -> local fallback', () => 
       aiKind: factual.meta.aiKind, factualCalls,
       sysHasFactual: sys.includes('factual question'),
       temperature: lastBody.temperature,
-      fallback, totalCalls: calls
+      fallback, totalCalls: calls,
+      casualSource: casual.meta.source, casualCalls,
+      doctorAuto: brain.aiDoctor().auto
     }));
   `);
   try {
@@ -358,7 +371,7 @@ test('AI_MODE=free subprocess: factual via stack, 429 -> local fallback', () => 
         ...process.env,
         MOTHER_TOKEN: 'test-mother-token',
         OWNER_ID: '123456789012345678',
-        AI_MODE: 'free',
+        AI_MODE: '',
         GROQ_API_KEY: 'gsk-test-free-key',
         GEMINI_API_KEY: '',
         DATA_DIR: dir
@@ -366,14 +379,67 @@ test('AI_MODE=free subprocess: factual via stack, 429 -> local fallback', () => 
     });
     assert.equal(run.status, 0, run.stderr);
     const out = JSON.parse(run.stdout.trim().split('\n').at(-1));
+    assert.equal(out.casualCalls, 0, 'casual turn stays local, zero ai calls');
+    assert.notEqual(out.casualSource, 'free-ai');
+    assert.equal(out.doctorAuto, true, 'auto-enabled from key alone');
     assert.equal(out.source, 'free-ai');
     assert.equal(out.aiKind, 'factual');
     assert.match(out.factual, /capital of france is paris/i);
-    assert.equal(out.factualCalls, 1);
+    assert.equal(out.factualCalls, 1, 'factual spends exactly one call');
     assert.equal(out.sysHasFactual, true);
     assert.ok(out.fallback.length > 1, '429s fall back to local, never silent');
     assert.ok(out.totalCalls > out.factualCalls, 'rotation tried other models');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('aiRouteDecision: ai where it helps, local for casual', () => {
+  const r = (opts) => brain.aiRouteDecision(opts);
+  assert.equal(r({ text: 'yo whats good' }).useAi, false);
+  assert.equal(r({ text: 'ur trash lol', intent: 'insult' }).useAi, false);
+  assert.equal(r({ text: 'hi cash', intent: 'greeting' }).useAi, false);
+  assert.equal(r({ text: 'what is the capital of france?' }).reason,
+    'factual');
+  assert.equal(r({ text: 'nah ur wrong', debate: {} }).reason, 'debate');
+  assert.equal(r({
+    text: 'explain the difference between a 5080 and a 5090 for 1440p gaming'
+  }).useAi, true);
+  assert.equal(r({ text: 'yeah right, great another monday' }).reason,
+    'sarcasm-nuance');
+  assert.equal(r({
+    text: 'islam oppresses women, defend that'
+  }).reason, 'religion-debate');
+  const long = 'i have been thinking about switching schools next year '
+    + 'because the commute is killing me and my friends all go to the '
+    + 'other one but the programs here are better for what i want';
+  assert.equal(r({ text: long }).reason, 'long-discussion');
+});
+
+test('validateAiReply: no invented memory or scripture', () => {
+  assert.equal(brain.validateAiReply('last time you said ranked was free').ok,
+    false);
+  assert.equal(brain.validateAiReply(
+    'last time you said ranked was free',
+    { memorySnippet: 'said ranked was free' }).ok, true);
+  assert.equal(brain.validateAiReply('as the quran says in 99:99').ok, false,
+    'fabricated citation rejected');
+  assert.equal(brain.validateAiReply('patience, 2:153').ok, true,
+    'verified embedded citation allowed');
+  assert.equal(brain.validateAiReply('plain answer').ok, true);
+});
+
+test('rankAiVsLocal: ai must earn chat, wins factual ties', () => {
+  const factual = brain.rankAiVsLocal({
+    aiText: 'the capital of france is paris',
+    localText: 'not sure dont quote me',
+    kind: 'factual', input: 'what is the capital of france?'
+  });
+  assert.equal(factual.winner, 'free-ai');
+  const echo = brain.rankAiVsLocal({
+    aiText: 'ranked is trash and ur wrong about it',
+    localText: 'ranked at 3am is the only honest place left',
+    kind: 'chat', input: 'ranked is trash and ur wrong about it'
+  });
+  assert.equal(echo.winner, 'local', 'echo loses to personality');
 });

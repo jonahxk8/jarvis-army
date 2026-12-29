@@ -1,4 +1,6 @@
-// Free-tier AI stack — ONLY used when AI_MODE=free.
+// Free-tier AI stack — used when AI_MODE=free, or auto-enabled
+// when AI_MODE is unset and a free key is present (AI_MODE=off
+// is always a hard off).
 //
 // Why a stack: free tiers got cut hard (checked Dec 2026). Groq free
 // is ~100 requests/day PER MODEL, Gemini Flash ~20/day but
@@ -200,24 +202,34 @@ export function createFreeStack({
   };
 }
 
-// The one place AI_MODE is interpreted: 'free' is the only opt-in,
-// anything else (unset, 'off', typos) means OFF and providers are
-// not even built — keys sitting in env change nothing. core.js
-// currently inlines this; coordinator can swap it for this helper
-// so config, doctor and tests can never disagree.
+// The one place AI_MODE is interpreted (v3.5.1 auto-enable):
+//   AI_MODE=free            -> free stack on (explicit)
+//   AI_MODE unset/empty/auto + a free key present
+//                           -> free stack AUTO-enabled (pasting
+//                              GROQ_API_KEY is the opt-in; Jiah asked
+//                              for free-tier AI use)
+//   AI_MODE=off             -> HARD off, zero calls, providers not
+//                              even built, keys change nothing
+//   any other explicit value (typos) -> off, fail closed
+// core.js, voice ears, doctor and dashboard all read this helper
+// so they can never disagree.
 export const AI_KEY_ENVS = Object.freeze([
   'GROQ_API_KEY', 'GEMINI_API_KEY', 'OPENROUTER_API_KEY',
   'LLM_BASE_URL', 'LLM_API_KEY', 'LLM_MODEL'
 ]);
 
 export function resolveAiConfig(env = process.env) {
-  const mode = String(env?.AI_MODE ?? 'off').trim().toLowerCase() === 'free'
-    ? 'free' : 'off';
+  const raw = String(env?.AI_MODE ?? '').trim().toLowerCase();
   const keysPresent = AI_KEY_ENVS.filter((k) => env?.[k]);
+  const providersIfOn = providersFromEnv(env ?? {});
+  const auto = (raw === '' || raw === 'auto') && providersIfOn.length > 0;
+  const mode = raw === 'free' || auto ? 'free' : 'off';
   return {
     mode,
+    auto,
+    explicit: raw !== '',
     keysPresent,
-    providers: mode === 'free' ? providersFromEnv(env) : []
+    providers: mode === 'free' ? providersIfOn : []
   };
 }
 
@@ -236,21 +248,21 @@ export function aiDoctorInfo({ env = null, mode = null, providers = null, status
 
   if (aiMode !== 'free') {
     return {
-      ok: false, mode: 'off',
-      missing: keysPresent.length ? ['AI_MODE=free'] : ['AI_MODE=free', 'a free key (GROQ_API_KEY)'],
+      ok: false, mode: 'off', auto: false,
+      missing: keysPresent.length ? ['AI_MODE=free (or unset it to auto-enable)'] : ['a free key (GROQ_API_KEY)'],
       lines: keysPresent.length
-        ? [`ai off — AI_MODE is not "free", so ${keysPresent.join(', ')} present but unused, zero ai calls, local slang brain only`,
-           'to enable free ai: set AI_MODE=free (Railway → Variables) and redeploy']
+        ? [`ai off — AI_MODE=off is a hard off, so ${keysPresent.join(', ')} present but unused, zero ai calls, local slang brain only`,
+           'to enable free ai: remove AI_MODE (auto-enables from the key) or set AI_MODE=free, then redeploy']
         : ['ai off — local slang brain only, 100% free, no key needed',
-           'optional free ai: get a key at console.groq.com, set GROQ_API_KEY + AI_MODE=free, redeploy']
+           'optional free ai: get a free key at console.groq.com, set GROQ_API_KEY in Railway → Variables, redeploy — it auto-enables, no AI_MODE needed']
     };
   }
   if (!provs.length) {
     return {
-      ok: false, mode: 'free',
+      ok: false, mode: 'free', auto: Boolean(resolved?.auto),
       missing: ['GROQ_API_KEY (or GEMINI_API_KEY / OPENROUTER_API_KEY / LLM_*)'],
       lines: ['AI_MODE=free but no free key configured — local slang brain covering',
-        'fix: free key at console.groq.com → set GROQ_API_KEY in Railway → Variables → redeploy']
+        'fix: free key at console.groq.com (no card) → set GROQ_API_KEY in Railway → Variables → redeploy']
     };
   }
   const rows = Array.isArray(status) ? status : [];
@@ -259,7 +271,7 @@ export function aiDoctorInfo({ env = null, mode = null, providers = null, status
   const names = provs.map((p) => `${p.id} (${p.models.length} model${p.models.length === 1 ? '' : 's'})`).join(' + ');
   if (rows.length && rows.every((r) => r.exhausted)) {
     return {
-      ok: false, mode: 'free',
+      ok: false, mode: 'free', auto: Boolean(resolved?.auto),
       missing: ['daily free budget (resets 00:00 UTC)'],
       lines: [`free ai budget spent for today — ${names}, all models exhausted/rate-limited, local slang brain covering`,
         'budgets reset at 00:00 UTC; add GEMINI_API_KEY for a second free stack if it runs dry early']
@@ -270,10 +282,11 @@ export function aiDoctorInfo({ env = null, mode = null, providers = null, status
       ? 0 : Math.max(0, r.budget - r.used)), 0)
     : null;
   return {
-    ok: true, mode: 'free', missing: [],
-    lines: [`free ai ready — ${names}, ~${totalBudget} req/day`
+    ok: true, mode: 'free', auto: Boolean(resolved?.auto), missing: [],
+    lines: [`free ai ready${resolved?.auto ? ' (auto-enabled from key)' : ''} — ${names}, ~${totalBudget} req/day`
       + (left !== null ? `, ~${left} left today` : '')
-      + ', local slang fallback when spent']
+      + ', local engine for casual turns + fallback when spent'
+      + ' · disable: AI_MODE=off or dashboard AI toggle']
   };
 }
 

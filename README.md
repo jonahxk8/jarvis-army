@@ -19,10 +19,11 @@ test; each archetype styles that space differently), plus an
 accuracy layer that reads intent, sentiment, negation ("i dont
 like X" ≠ "i like X"), question type, topic, slang abbreviations
 (wyd/hbu/ngl/omw…), and niche/trend vocabulary before answering.
-Even if AI keys happen to be set, **zero AI calls happen** unless
-you explicitly opt in with `AI_MODE=free` and configure a
-free-tier provider (see below). Voice ears (STT) follow the same
-rule; TTS is free Google by default.
+Pasting a free key (`GROQ_API_KEY` etc.) **auto-enables** the
+free-tier AI stack (see below); `AI_MODE=off` is a hard off with
+zero AI calls even with keys set. Casual turns stay on the local
+engine either way. Voice ears (STT) follow the same rule; TTS is
+free Google by default.
 
 Voice rule, hard: dry, short, lowercase-ish, a little mean, funny
 because understated and specific. No brand-account energy, no
@@ -212,7 +213,7 @@ and `jarvis forget me` wipes a person's slice of all of it.
 delayed answer if no human beats the bots to it; follow-ups,
 debate threads, and story beats persist across messages;
 onboarding stages and welcome-backs happen in server channels
-only. If `AI_MODE=free` is on, the free stack is tried inside
+only. When free AI is on (key auto-enable or `AI_MODE=free`), the stack is tried inside
 this same frame (context, mood, opinions, vibe in the prompt)
 and any failure falls back to the local engine seamlessly.
 
@@ -315,15 +316,23 @@ The panel **Personality** page does the same with selects.
   rate-limited, and stop the moment someone engages or the
   system is toggled off (`!systems retention off`).
 
-## Optional free AI (`AI_MODE=free`) — a stack, not one provider
+## Free AI — paste a key, it auto-enables (a stack, not one provider)
 
-Only if you want it. Free tiers got cut hard (checked Dec 2026), so
-one provider runs dry fast. `AI_MODE=free` runs a **stack**: paste
-any of these keys and the bots rotate across every configured free
+Free tiers got cut hard (checked Dec 2026), so one provider runs
+dry fast. Paste any free key and the stack **auto-enables**
+(`AI_MODE` unset); the bots rotate across every configured free
 model under per-model daily budgets (persisted in
 `DATA_DIR/ai-budget.json`, reset daily UTC), skip exhausted models,
 try the next on 429, and fall back to the local engine
-seamlessly when everything is spent. `!doctor` shows today's usage.
+seamlessly when everything is spent. `!doctor` and the dashboard
+**Free AI** page show mode, providers, budget left, and a test
+button. Disable anytime: `AI_MODE=off` (hard off, zero calls) or
+the dashboard toggle. AI is spent where it helps — complex/factual
+questions, debates (religion debates keep citation guardrails),
+long discussions, sarcasm/nuance — while greetings, insults and
+casual chat stay local. AI replies are candidate-ranked against
+the local reply and rejected for dead slang, essays, slurs, or
+invented memory/scripture.
 
 **Recommended stack:** Groq (chat rotation + Whisper ears, one key)
 + Gemini Flash-Lite (volume).
@@ -332,7 +341,7 @@ seamlessly when everything is spent. `!doctor` shows today's usage.
 The bots run 100% free on the built-in local engine — no key needed. For sharper factual answers, debate replies, and bots hearing you in VC, add a free Groq key. No card: 1. console.groq.com sign in. 2. API Keys → Create API Key. 3. Railway → Variables: GROQ_API_KEY=<key>, AI_MODE=free. 4. Redeploy; !doctor should say free ai ready. Rotates models under daily budgets, falls back local, resets 00:00 UTC. AI_MODE=off = zero AI calls even with keys.
 
 ```bash
-AI_MODE=free
+# AI_MODE unset = auto-enable from key. AI_MODE=off = hard off.
 GROQ_API_KEY=...      # gpt-oss-120b, qwen3.8-27b, gpt-oss-20b (~100 req/day each) + Whisper STT (~100/day)
 GEMINI_API_KEY=...    # gemini-2.5-flash-lite (~500/day), gemma-3-27b-it (~14,400/day), gemini-2.5-flash (~20/day)
 # OPENROUTER_API_KEY=...  # :free models (~50/day)
@@ -349,8 +358,8 @@ GEMINI_API_KEY=...    # gemini-2.5-flash-lite (~500/day), gemma-3-27b-it (~14,40
 *Check current free limits/models before relying on these — they
 change. Override models with `GROQ_MODELS=a,b`, `GEMINI_MODELS=`,
 `OPENROUTER_MODELS=` and budgets with `GROQ_DAILY_BUDGET=` etc.
-No paid anything, no card, never required. `AI_MODE=off` (default)
-= no AI calls at all, even with keys set. ElevenLabs/OpenAI TTS keys
+No paid anything, no card, never required. No key = local engine
+only. `AI_MODE=off` = no AI calls at all, even with keys set. ElevenLabs/OpenAI TTS keys
 are paid/optional and only used if you deliberately set them;
 default TTS is free.
 
@@ -419,8 +428,7 @@ mode you're in (never the token itself).
   long-term about someone (takes/bits/jokes/phrases, relevance,
   age). Recorded only from allowed channels, never from commands,
   bots, or support/venting turns. `jarvis forget me` wipes it.
-- **Ears**: `!listen <bot>|all|off|<bot> off` (needs `AI_MODE=free`
-  + `GROQ_API_KEY`, above). One bot transcribes each utterance;
+- **Ears**: `!listen <bot>|all|off|<bot> off` (needs `GROQ_API_KEY`, above — auto-enables). One bot transcribes each utterance;
   name-calls route to that bot in VC, who answers in its own
   voice, short. Bots never transcribe each other or themselves.
   `!doctor`'s ears line says exactly what's missing when off.
@@ -684,12 +692,12 @@ npm start
 | --- | --- | --- |
 | `MOTHER_TOKEN` | yes | Token of the bot that takes your commands |
 | `OWNER_ID` | yes | Your Discord user ID — the only user who can run commands |
-| `AI_MODE` | no | `off` (default) = **no AI calls at all**, local engine only. `free` = opt in to a free-tier provider below |
-| `GROQ_API_KEY` / `GEMINI_API_KEY` / `OPENROUTER_API_KEY` | no | Free-tier stack keys; paste and go (only with `AI_MODE=free`). See stack table above |
-| `LLM_BASE_URL` / `LLM_API_KEY` / `LLM_MODEL` | no | Custom OpenAI-compatible free tier; only ever used when `AI_MODE=free`. Broken/down = slang fallback |
+| `AI_MODE` | no | unset/`auto` = **auto-enable free AI when a free key is present**. `free` = force on. `off` = hard off, **no AI calls at all** even with keys |
+| `GROQ_API_KEY` / `GEMINI_API_KEY` / `OPENROUTER_API_KEY` | no | Free-tier stack keys; paste and go (auto-enables unless `AI_MODE=off`). See stack table above |
+| `LLM_BASE_URL` / `LLM_API_KEY` / `LLM_MODEL` | no | Custom OpenAI-compatible free tier; auto-enables like the named keys. Broken/down = local fallback |
 | `GROQ_MODELS` / `GEMINI_MODELS` / `OPENROUTER_MODELS`, `*_DAILY_BUDGET` | no | Override free model lists / per-model daily budgets |
 | `TOKENS_KEY` | strongly recommended | Encrypts stored bot tokens at rest; any long random string |
-| `STT_BASE_URL` / `STT_API_KEY` / `STT_MODEL` | no | Speech-to-text; only runs when `AI_MODE=free`. Otherwise ears off, chat/TTS unaffected |
+| `STT_BASE_URL` / `STT_API_KEY` / `STT_MODEL` | no | Speech-to-text; runs when free AI is on (auto or `AI_MODE=free`). Otherwise ears off, chat/TTS unaffected |
 | `ELEVENLABS_API_KEY` | no | Use ElevenLabs TTS instead of free Google TTS |
 | `OPENAI_API_KEY` | no | Use OpenAI TTS (if no ElevenLabs key) |
 | `BOOTSTRAP_TOKENS` | no | Seed the pool on boot: `label:token,label2:token2` |
@@ -793,7 +801,7 @@ onboarding, lore takes, debate/follow-up state, and your slang
 speaker credit — in this server, or everywhere when said in DM.
 That's the one non-owner command, and it works even with
 interaction off. Nothing is sent anywhere in the default mode;
-with `AI_MODE=free`, only the current conversation context goes
+with free AI on, only the current conversation context goes
 to the free provider you configured.
 
 ### Bots aren't replying?
@@ -880,7 +888,7 @@ bots means pasting raw tokens.
 | `!leave` | Everyone out of voice |
 | `!vcfollow [off]` | Army follows you between voice channels (survives restarts) |
 | `!vcmute` / `!vcunmute` | Server-mute/unmute the army here |
-| `!listen <label\|all\|off\|<label> off>` | Ears on/off per bot or all; applies immediately if already in voice. Needs `AI_MODE=free` + `GROQ_API_KEY`; name-calls in VC route to that bot's own voice |
+| `!listen <label\|all\|off\|<label> off>` | Ears on/off per bot or all; applies immediately if already in voice. Needs `GROQ_API_KEY` (auto-enables); name-calls in VC route to that bot's own voice |
 | `!say <label> <words>` | Make one bot speak |
 | `!mock [words]` | Up to 8 bots repeat the last message (or your words) in voice |
 | `!chat [@user] [label]` / `!endchat` | Pin/unpin a bot to a person here |

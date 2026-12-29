@@ -1181,7 +1181,7 @@ export async function route(msg) {
         `systems off — ${systemsOff.length ? systemsOff.join(', ') : 'none (all on)'}`,
         await engineStatsLine(),
         (() => { const speakOn = Object.values(state.channels ?? {}).filter((c) => c.speakReplies).length; const presets = {}; for (const r of store.all()) { const k = r.voice?.preset ?? 'seeded'; presets[k] = (presets[k] ?? 0) + 1; } return `voices — ${Object.entries(presets).map(([k, v]) => `${k} ${v}`).join(', ') || 'none'} · speak replies on in ${speakOn} ch`; })(),
-        ...aiDoctor().lines,
+        ...aiDoctor(state).lines,
         describeEars({ attached: listenerCount(), set: listeners }),
         (() => { const m = memoryLongStats(state); return `long memory — ${m.people} people, ${m.items} item(s) (takes ${m.takes}, bits ${m.bits}, jokes ${m.jokes}, phrases ${m.phrases}), oldest ${m.oldestDays}d · ${config.prefix}memory @user`; })(),
         (() => { const r = recoveryStats(state); const kinds = Object.entries(r.byKind).map(([k, n]) => `${k} ${n}`).join(', '); return `recovery — ${r.active} active session(s)${kinds ? ` (${kinds})` : ''}, ${r.closedPending} close line(s) pending`; })(),

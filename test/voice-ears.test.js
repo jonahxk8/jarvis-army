@@ -51,12 +51,14 @@ test('STT config: free-only gate, groq defaults, doctor line', () => {
   assert.equal(groq.provider, 'groq');
   assert.equal(groq.baseUrl, 'https://api.groq.com/openai/v1');
   assert.equal(groq.model, 'whisper-large-v3-turbo');
-  // Key present but mode off: still off (free-only rule).
+  // Key present but AI_MODE=off: hard off.
   assert.equal(resolveSttConfig(
     { AI_MODE: 'off', GROQ_API_KEY: 'k' }, null).enabled, false);
+  // Key alone auto-enables ears (v3.5.1).
+  assert.equal(resolveSttConfig({ GROQ_API_KEY: 'k' }, null).enabled, true);
 
   assert.match(describeEars({ env: {}, cfg: null }),
-    /ears off — speak-only.*AI_MODE=free \+ GROQ_API_KEY/);
+    /ears off — speak-only.*GROQ_API_KEY/);
   const on = describeEars({
     env: { AI_MODE: 'free', GROQ_API_KEY: 'secret-key' }, cfg: null,
     attached: 1, set: 2

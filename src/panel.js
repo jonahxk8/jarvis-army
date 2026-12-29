@@ -1268,7 +1268,7 @@ const SYSTEM_LABELS = {
   advanced: 'Advanced', realism: 'Realism', content: 'Content',
   retention: 'Retention', voiceLife: 'Voice life',
   slangLearning: 'Slang learning', progression: 'Progression',
-  engine: 'Engine'
+  engine: 'Engine', religionHelp: 'Religion', freeAi: 'Free AI'
 };
 
 const compactStats = (obj, keys) => {
@@ -1341,8 +1341,8 @@ function systemsView(ctx) {
       [categorySelect('systems')],
       killRow(SYSTEM_KEYS.slice(0, 5)),
       killRow(SYSTEM_KEYS.slice(5, 10)),
+      killRow(SYSTEM_KEYS.slice(10)),
       [
-        ...killRow(SYSTEM_KEYS.slice(10)),
         btn('cfg:systems:allOn', 'All on', 'primary', !off.length),
         btn('cfg:page:activity', 'Activity'),
         btn('cfg:page:main', 'Back')

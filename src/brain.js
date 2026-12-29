@@ -15,7 +15,9 @@ import { processTurn } from './intelligence.js';
 import { trendsSummary } from './trends.js';
 import { pruneMap, traitFor } from './util.js';
 import { containsSlur, hasBrokenGrammar, sanitizeBotOutput } from './safety.js';
-import { religionReply, religionReplySync } from './religion.js';
+import {
+  EMBEDDED_VERSES, detectReligion, religionReply, religionReplySync
+} from './religion.js';
 import {
   bumpUserStat, crashoutLines, heatedLine, recordBait,
   userControlsFor
@@ -25,7 +27,8 @@ import {
 } from './receipts.js';
 import { logEvent } from './logging.js';
 import {
-  buildContextPackage, pickBestCandidate, renderContextPackage
+  buildContextPackage, pickBestCandidate, rankReplyCandidates,
+  renderContextPackage
 } from './context-package.js';
 import { maybeSlangInsert } from './advanced.js';
 import {
@@ -159,10 +162,41 @@ export const aiStackStatus = () =>
 // !doctor diagnosis: exactly what's missing (mode off / no key /
 // budget spent) as plain strings, never a key value. Coordinator
 // wires `.lines` into the doctor output.
-export const aiDoctor = () => aiDoctorInfo({
-  env: process.env,
-  status: config.llm ? freeStack().status() : null
-});
+export const aiDoctor = (state = null) => {
+  const info = aiDoctorInfo({
+    env: process.env,
+    status: config.llm ? freeStack().status() : null
+  });
+  if (state?.systems?.freeAi === false && info.mode === 'free') {
+    return {
+      ...info, ok: false,
+      lines: ['free ai configured but toggled OFF in dashboard/config — local engine only, zero ai calls',
+        ...info.lines]
+    };
+  }
+  return info;
+};
+
+// Dashboard "test" button: one tiny free-stack call, honest result,
+// never a key. Counts against the daily budget like any call.
+export async function testFreeAi(state = null) {
+  if (!config.llm) {
+    return { ok: false, error: 'no free key configured — add GROQ_API_KEY in Railway Variables' };
+  }
+  if (state?.systems?.freeAi === false) {
+    return { ok: false, error: 'free ai toggled off in dashboard' };
+  }
+  const hit = await freeStack().tryChat([
+    { role: 'system', content: 'Reply with exactly: ok' },
+    { role: 'user', content: 'ping' }
+  ], { temperature: 0, maxTokens: 5 }).catch(() => null);
+  if (!hit) return { ok: false, error: 'free stack exhausted or down — local engine covering' };
+  return {
+    ok: true, provider: hit.provider, model: hit.model,
+    reply: String(hit.text).trim().slice(0, 80),
+    status: freeStack().status()
+  };
+}
 
 // --- engine adapter ---------------------------------------------------
 // engine.js is the local brain. Its functions follow the house style
@@ -476,6 +510,106 @@ export function classifyAiTurn(opts = {}) {
   if (opts.perception?.category === 'factQuestion') return 'factual';
   if (FACTUAL_PATTERNS.some((re) => re.test(text))) return 'factual';
   return 'chat';
+}
+
+// --- free-AI routing (v3.5.1) ----------------------------------------
+// Free budget is finite (~100-500 req/day/model), so AI is spent
+// where the local engine is weakest: complex/factual questions,
+// debates (incl. religion challenges the sourced path didn't
+// settle), long discussions, sarcasm/nuance. Casual turns —
+// greetings, insults, compliments, farewells, smalltalk, short
+// chat — stay local: faster, more personality, zero budget.
+// Pure + exported so routing is unit-testable without a key.
+const LOCAL_INTENTS = new Set([
+  'greeting', 'insult', 'compliment', 'farewell', 'smalltalk',
+  'appearance', 'identity', 'rhetorical', 'venting', 'support'
+]);
+const SARCASM_MARKER = /(yeah right|sureee+|great,? another|just what i needed|wow,? thanks|\/s\b|🙄|oh great|fantastic,? another)/i;
+const COMPLEX_QUESTION = /\b(explain|compare|difference between|pros and cons|how come|what happens if|is it worth|should i|recommend|help me (decide|choose|understand)|walk me through|in detail|why do people|what would happen)\b/i;
+const RELIGION_CHALLENGE = /\b(oppress|violent|terror|contradict|prove|why does islam|why do muslims|islam says|quran says|defend|debate|actually|but what about)\b/i;
+
+export function aiRouteDecision(opts = {}) {
+  const text = String(opts.text ?? '').trim();
+  const words = text ? text.split(/\s+/).length : 0;
+  const kind = classifyAiTurn(opts);
+  const intent = opts.intent ?? opts.perception?.intent
+    ?? opts.perception?.category ?? null;
+  const recent = (opts.recentLines ?? opts.recentMessages ?? []).length;
+  if (opts.forceAi) return { useAi: true, kind, reason: 'forced' };
+  if (!text) return { useAi: false, kind: 'chat', reason: 'empty' };
+  // Religion: sourced path runs first in thinkWithMeta; a challenge
+  // that reaches here gets AI debate WITH citation guardrails.
+  try {
+    if (detectReligion(text) && RELIGION_CHALLENGE.test(text)) {
+      return { useAi: true, kind: 'debate', reason: 'religion-debate' };
+    }
+  } catch { /* detector is best-effort */ }
+  if (kind === 'factual') return { useAi: true, kind, reason: 'factual' };
+  if (kind === 'debate') return { useAi: true, kind, reason: 'debate' };
+  if (intent && LOCAL_INTENTS.has(intent)) {
+    return { useAi: false, kind: 'chat', reason: `local-${intent}` };
+  }
+  if (SARCASM_MARKER.test(text)) {
+    return { useAi: true, kind: 'chat', reason: 'sarcasm-nuance' };
+  }
+  const question = /\?\s*$/.test(text)
+    || /^(who|what|when|where|why|how|should|would|could|is|are|do|does|can|explain|compare|tell me|describe)\b/i.test(text);
+  if (question && (COMPLEX_QUESTION.test(text) || words >= 14)) {
+    return { useAi: true, kind: 'chat', reason: 'complex-question' };
+  }
+  if (words >= 28 || (recent >= 6 && words >= 12)) {
+    return { useAi: true, kind: 'chat', reason: 'long-discussion' };
+  }
+  if (question && /\b(because|but|however|although|instead|rather)\b/i.test(text)
+    && words >= 10) {
+    return { useAi: true, kind: 'chat', reason: 'nuanced-question' };
+  }
+  return { useAi: false, kind: 'chat', reason: 'casual-local' };
+}
+
+// Reject AI output that invents memory or scripture. Memory claims
+// need a retrieved snippet behind them; verse citations must be in
+// the embedded verified table (the Quran.com path supplies real
+// verses — the model never gets to fabricate a reference).
+const MEMORY_CLAIM_RE = /\b(last time you|you (said|told me|mentioned) (that|last|before)|remember when you|as you said earlier)\b/i;
+export function validateAiReply(text, { memorySnippet = null } = {}) {
+  const out = String(text ?? '');
+  if (!out.trim()) return { ok: false, reason: 'empty' };
+  if (containsSlur(out)) return { ok: false, reason: 'slur' };
+  if (MEMORY_CLAIM_RE.test(out) && !memorySnippet) {
+    return { ok: false, reason: 'hallucinated-memory' };
+  }
+  for (const m of out.matchAll(/\b(\d{1,3}):(\d{1,3})\b/g)) {
+    const ref = `${m[1]}:${m[2]}`;
+    if (!EMBEDDED_VERSES[ref]) {
+      return { ok: false, reason: `unverified-citation ${ref}` };
+    }
+  }
+  return { ok: true, reason: null };
+}
+
+// Rank the cleaned AI candidate against the local candidate.
+// Factual/debate: AI wins ties (local deflects there). Chat: AI
+// must actually beat local — personality stays local-flavoured.
+export function rankAiVsLocal({ aiText, localText, kind = 'chat',
+  input = '', topic = null, memories = [] } = {}) {
+  const pkg = {
+    thread: { topic }, memories,
+    length: { maxWords: kind === 'factual' ? 50 : kind === 'debate' ? 25 : 40 }
+  };
+  const ranked = rankReplyCandidates(
+    [{ text: aiText, source: 'free-ai' }, { text: localText, source: 'local' }],
+    pkg, { input });
+  const ai = ranked.find((r) => r.index === 0);
+  const local = ranked.find((r) => r.index === 1);
+  if (!ai) return { winner: 'local', aiScore: null, localScore: local?.score ?? null };
+  if (!local) return { winner: 'free-ai', aiScore: ai.score, localScore: null };
+  const margin = kind === 'chat' ? 0.5 : -0.5;
+  return {
+    winner: ai.score >= local.score + margin ? 'free-ai' : 'local',
+    aiScore: ai.score, localScore: local.score,
+    aiReasons: ai.reasons, localReasons: local.reasons
+  };
 }
 
 // Their last point, for debate prompts: explicit opt wins, then the
@@ -963,6 +1097,11 @@ export function buildSystemPrompt(rec, opts = {}) {
     longSnippet ? `Long memory on the person talking: ${stripDelimiter(longSnippet)}. Only bring it up if the topic actually returns, dry and short ("last time u said..."), never list it.` : null,
     dialogueSummary ? `Dialogue so far: ${stripDelimiter(dialogueSummary)}` : null,
     rich.contextSummary ? `Recent chat:\n${stripDelimiter(rich.contextSummary)}` : null,
+    (() => { try {
+      return detectReligion(opts.text ?? '')
+        ? 'Religion topic: respectful and firm, no profanity, no insults. Cite Quran only as Surah:Ayah you are certain of (e.g. 2:153, 94:5, 49:13, 5:32, 8:61) — NEVER invent a verse, hadith, or reference; if unsure, explain without a citation. No fatwas: personal rulings go to scholars.'
+        : null;
+    } catch { return null; } })(),
     kind === 'factual'
       ? 'This is a factual question. Answer it correctly first, in 1-2 short sentences, lowercase-ish, exact names and numbers. If you are not sure, say so plainly ("not sure, dont quote me") instead of guessing. No slang needed, no preamble, no "great question".'
       : kind === 'debate'
@@ -996,7 +1135,8 @@ export function buildSystemPrompt(rec, opts = {}) {
 
 // think() keeps its string contract for voice/convo callers;
 // thinkWithMeta also returns engine metadata for outcome learning.
-// No external AI unless AI_MODE=free configured a provider stack.
+// External AI only via the free stack (auto-enabled from a free
+// key, or AI_MODE=free; AI_MODE=off = zero calls), routed per turn.
 export async function thinkWithMeta(rec, opts = {}) {
   const { speaker, text, contextId = 'default' } = opts;
   const userId = opts.userId ?? idOf(opts.user) ?? opts.authorId ?? null;
@@ -1020,36 +1160,36 @@ export async function thinkWithMeta(rec, opts = {}) {
       });
     }
   }
-  if (!config.llm) {
+  // Free AI gates, in order: configured stack (auto-enabled from a
+  // key or AI_MODE=free; AI_MODE=off never builds one), dashboard
+  // toggle (systems.freeAi), then per-turn routing — casual turns
+  // stay local even when AI is on.
+  const route = aiRouteDecision(opts);
+  if (!config.llm || opts.state?.systems?.freeAi === false || !route.useAi) {
     const { text: out, meta } = localThinkWithMeta(rec, opts);
-    return finish(out, meta);
+    return finish(out, { ...meta, aiRoute: route.reason });
   }
 
-  // Factual = correct + short, debate = rebut their last point,
-  // chat = 1-6 words. Kind drives prompt, temperature and token cap.
-  const kind = classifyAiTurn(opts);
+  const kind = route.kind;
   const sys = buildSystemPrompt(rec, { ...opts, aiKind: kind });
   const past = history(rec, contextId).map(({ role, content }) => ({ role, content }));
   const params = {
     factual: { temperature: 0.3, maxTokens: 160 },
-    debate: { temperature: 0.8, maxTokens: 70 },
-    chat: { temperature: 0.9, maxTokens: 90 }
+    debate: { temperature: 0.8, maxTokens: 90 },
+    chat: { temperature: 0.85, maxTokens: 140 }
   }[kind];
 
-  // Rotate across the free stack; null = all exhausted/down, and
-  // the local engine covers seamlessly (factual questions then get
-  // the engine's honest deflect, never an invented answer).
+  // Local candidate first: ranking needs something to beat, and it
+  // is the seamless fallback on 429/timeout/rejected output.
+  const local = localThinkWithMeta(rec, opts);
   const hit = await freeStack().tryChat([
     { role: 'system', content: sys },
     ...past,
     { role: 'user', content: `${speaker}: ${text}` }
   ], params).catch(() => null);
   const rich = engineOpts(rec, opts);
-  // Style enforcement only when the caller supplied a personality
-  // (chat does): direct legacy callers keep near-verbatim AI text.
-  // Mentions/urls/code are never mangled by the cleaner.
   const protectedOut = hit?.text && /<[@#]|https?:|`/.test(hit.text);
-  const cleaned = hit?.text && !protectedOut
+  let cleaned = hit?.text && !protectedOut
     ? cleanAiReply(hit.text, {
       kind,
       profile: opts.personality ? rich.profile : null,
@@ -1057,27 +1197,42 @@ export async function thinkWithMeta(rec, opts = {}) {
     })
     : (hit?.text?.trim() || null);
   if (cleaned) {
-    // Split the optional ||| delimiter into parts immediately; the
-    // returned text is the clean join, parts ride in meta.
-    let parts = splitDelimiterParts(cleaned);
-    // Longer-memory callback rides in front, sparingly gated —
-    // never instead of a factual answer.
-    const memoryLine = kind === 'factual'
-      ? null : memoryCallbackFor(opts, rich);
-    if (memoryLine) parts = [memoryLine, ...parts];
-    if (parts.length) {
-      return finish(parts.join(' '), {
-        source: 'free-ai', category: null, style: null, parts,
-        archetype: rich.profile?.archetype ?? null,
-        aiKind: kind, memoryCallback: memoryLine
-      });
+    const verdict = validateAiReply(cleaned, {
+      memorySnippet: opts.memoryLongSnippet ?? null
+    });
+    if (!verdict.ok) {
+      logFallback(`free ai reply rejected (${verdict.reason})`);
+      cleaned = null;
     }
   }
-  logFallback(hit
-    ? 'free ai reply rejected by voice filter'
-    : 'free stack exhausted or down');
-  const local = localThinkWithMeta(rec, opts);
-  return finish(local.text, local.meta);
+  if (cleaned) {
+    const ranked = rankAiVsLocal({
+      aiText: cleaned, localText: local.text, kind,
+      input: text, topic: rich.topic,
+      memories: opts.memoryLongSnippet ? [opts.memoryLongSnippet] : []
+    });
+    if (ranked.winner === 'free-ai') {
+      let parts = splitDelimiterParts(cleaned);
+      const memoryLine = kind === 'factual'
+        ? null : memoryCallbackFor(opts, rich);
+      if (memoryLine) parts = [memoryLine, ...parts];
+      if (parts.length) {
+        return finish(parts.join(' '), {
+          source: 'free-ai', category: null, style: null, parts,
+          archetype: rich.profile?.archetype ?? null,
+          aiKind: kind, aiRoute: route.reason,
+          aiProvider: hit.provider ?? null, aiModel: hit.model ?? null,
+          memoryCallback: memoryLine
+        });
+      }
+    }
+    logFallback(`local candidate outranked free ai (${route.reason})`);
+  } else {
+    logFallback(hit
+      ? 'free ai reply rejected by voice filter'
+      : 'free stack exhausted or down');
+  }
+  return finish(local.text, { ...local.meta, aiRoute: route.reason });
 }
 
 export async function think(rec, opts = {}) {

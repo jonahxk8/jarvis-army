@@ -219,7 +219,7 @@ test('commands wiring: new owner commands + doctor + listen upgrade', () => {
   assert.match(commands, /setScheduleForceOff\(mode === 'off'\)/);
   assert.match(commands, /parseListenArg\(arg, store\.all\(\)\)/);
   assert.match(commands, /setListenerState\(/);
-  assert.match(commands, /aiDoctor\(\)\.lines/);
+  assert.match(commands, /aiDoctor\(state\)\.lines/);
   assert.match(commands, /memoryLongStats\(state\)/);
   assert.match(commands, /recoveryStats\(state\)/);
   assert.match(commands, /alertsStatus\(state\)\.text/);

@@ -30,7 +30,7 @@ import {
   cfg, clearAllModes, flushState, guildCfg, saveState,
   setInteractAll, state
 } from './state.js';
-import { forgetBrainUser } from './brain.js';
+import { aiStackStatus, forgetBrainUser, testFreeAi } from './brain.js';
 import { debateLines } from './games.js';
 import {
   applyNickname, planRename, summarizeNickResults
@@ -231,6 +231,10 @@ const dashboardActions = {
   wakeAll: () => {
     wakeBots(store.all());
     return { ok: true, data: { woken: store.all().length } };
+  },
+  aiTest: async () => {
+    const r = await testFreeAi(state);
+    return r.ok ? { ok: true, data: r } : dashFail(r.error);
   },
   convo: async ({ channelId, topic = null, rounds = 6 } = {}) => {
     const { channel, error } = await dashTextChannel(channelId);
@@ -568,6 +572,7 @@ const dashboardAdapter = createDashboardAdapter({
         }))
     })),
   listBackups: () => listBackups({ dataDir: config.dataDir }),
+  aiStatus: () => ({ status: aiStackStatus() }),
   actions: dashboardActions,
   botAvatar: (rec) => live.get(rec.id)?.user
     ?.displayAvatarURL({ size: 128 }) ?? rec.customAvatarUrl ?? null,

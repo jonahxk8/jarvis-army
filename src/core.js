@@ -1,7 +1,7 @@
 import http from 'node:http';
 import { normalizeBaseUrl, parseEnvInt } from './util.js';
 import { DEFAULT_SLEEP_TZ, normalizeTimeZone } from './presence.js';
-import { describeStack, providersFromEnv } from './freestack.js';
+import { describeStack, resolveAiConfig } from './freestack.js';
 
 // dotenv is a real dependency in production; loading it optionally
 // keeps the pure modules importable in tests without node_modules.
@@ -13,20 +13,18 @@ const need = (k) => {
   return v;
 };
 
-// AI is OFF by default — full stop. The local slang brain
-// (src/lines.js) is THE brain; it needs no key and costs nothing.
-// AI only ever runs when the owner explicitly opts in with
-// AI_MODE=free AND configures a (free-tier) provider via LLM_*.
-// Even if LLM_* vars happen to be set, AI_MODE=off means zero AI
-// calls. Same for STT ears. TTS is free Google unless the owner
-// deliberately set a paid ElevenLabs/OpenAI key.
-export const aiMode = String(process.env.AI_MODE ?? 'off').trim().toLowerCase() === 'free'
-  ? 'free' : 'off';
-// AI_MODE=free = a STACK of free providers (Groq/Gemini/OpenRouter/
-// custom LLM_*), rotated under per-model daily budgets — see
-// src/freestack.js. Just paste GROQ_API_KEY and/or GEMINI_API_KEY
-// (etc.) and it works; generic LLM_* still works too.
-const aiProviders = aiMode === 'free' ? providersFromEnv(process.env) : [];
+// Free-tier AI (v3.5.1): pasting a free key (GROQ_API_KEY /
+// GEMINI_API_KEY / OPENROUTER_API_KEY / LLM_*) auto-enables the
+// free stack when AI_MODE is unset; AI_MODE=free forces it on,
+// AI_MODE=off is a HARD off (zero calls, keys ignored). No key =
+// local slang brain only, 100% free. Same rule for STT ears.
+// TTS is free Google unless a paid ElevenLabs/OpenAI key was set.
+const aiResolved = resolveAiConfig(process.env);
+export const aiMode = aiResolved.mode;
+export const aiAuto = aiResolved.auto;
+// A STACK of free providers rotated under per-model daily budgets
+// — see src/freestack.js.
+const aiProviders = aiResolved.providers;
 const llm = aiProviders.length
   ? {
     provider: aiProviders[0].id, baseUrl: aiProviders[0].baseUrl,
@@ -36,10 +34,11 @@ const llm = aiProviders.length
 if (aiMode === 'free' && !llm) {
   console.warn('[config] AI_MODE=free but no free provider configured (set GROQ_API_KEY, GEMINI_API_KEY, OPENROUTER_API_KEY, or LLM_*) — using local slang brain');
 }
-const anyAiEnv = ['GROQ_API_KEY', 'GEMINI_API_KEY', 'OPENROUTER_API_KEY',
-  'LLM_BASE_URL', 'LLM_API_KEY', 'LLM_MODEL'].some((k) => process.env[k]);
-if (aiMode === 'off' && anyAiEnv) {
-  console.info('[config] AI keys set but AI_MODE=off — no AI calls, local slang brain only');
+if (aiAuto && llm) {
+  console.info(`[config] free ai auto-enabled from key (${aiProviders.map((p) => p.id).join(' + ')}) — set AI_MODE=off to disable`);
+}
+if (aiMode === 'off' && aiResolved.keysPresent.length) {
+  console.info('[config] AI keys set but AI_MODE=off — hard off, no AI calls, local slang brain only');
 }
 // Ears: Groq Whisper free tier (~100 req/day) rides the same key.
 const sttEnv = {
@@ -54,6 +53,7 @@ export const config = {
   motherToken: need('MOTHER_TOKEN'),
   ownerId: need('OWNER_ID'),
   aiMode,
+  aiAuto,
   aiProviders,
   llm,
   stt,
@@ -82,6 +82,7 @@ export const config = {
 // Which brain answers chat — for !doctor, never the key.
 export const brainMode = () =>
   config.llm ? describeStack(config.aiProviders)
+    + (config.aiAuto ? ' [auto-enabled from key]' : '')
     : 'local slang (AI off — 100% free, no keys)';
 
 // Which TTS provider speak() will use — for !doctor, never the key.
