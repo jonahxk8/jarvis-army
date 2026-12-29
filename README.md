@@ -424,12 +424,14 @@ role mentions neutralized), rate-limited, and audit-logged on the
 Logs page. Blacklisted channels warn first — owner override only.
 The taken-over state is dashboard-only; nothing public changes.
 
-**Live Chat page**: watch server chat as it happens — server
-selector, channel list with activity dots (hot = talked in the
-last 2 minutes), combined all-channels stream or one channel,
-auto-refresh every 2.5s with pause/resume, search over loaded
-messages, and **Reply as bot** on any message jumps into
-Takeover with that message queued as the reply target. Mother
+**Live Chat page**: a Discord-like full-height chat (fullscreen
+toggle, Esc exits) — channel sidebar with unread/activity,
+grouped messages with hover reply/react/takeover actions, inline
+images, members panel, and a compose bar that sends as the
+selected bot directly (typing auto-takes-over that bot in the
+channel). Combined all-channels stream or one channel,
+incremental updates every 2.5s (scroll preserved, unread
+divider), pause/resume, and search over loaded messages. Mother
 records humans and bots into a bounded in-memory buffer (last
 200 per channel, never persisted; history seeds on open).
 Blacklisted channels are marked and excluded — their content

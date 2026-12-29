@@ -19,7 +19,8 @@ test('dashboard client script parses (no template-escape breakage)', () => {
   assert.doesNotThrow(() => new Function(code));
   // Init-path references the render dispatch relies on.
   for (const name of ['pageTakeover', 'tkStopPoll', 'pageLive',
-    'lvStopPoll', 'lvLoad', 'load', 'render',
+    'lvStopPoll', 'lvLoad', 'lvSetFull', 'lvSend', 'lvEnsureTakeover',
+    'lvBuildMsg', 'lvRenderFeed', 'load', 'render',
     'showLogin', 'showApp']) {
     assert.match(code, new RegExp(`function ${name}\\b`), `${name} defined`);
   }
@@ -100,4 +101,31 @@ test('dashboard client init: empty settings render app + takeover', async () => 
   sandbox.PAGE = 'live';
   assert.doesNotThrow(() => sandbox.render(),
     'live chat renders with no live data');
+});
+
+test('live chat: discord shell + grouping/image helpers', async () => {
+  const html = dashboardPageHtml('testnonce');
+  for (const cls of ['dc-shell', 'dc-side', 'dc-pane', 'dc-members',
+    'dc-compose', 'dc-divider', 'lv-full', 'drawer-open']) {
+    assert.match(html, new RegExp(cls), cls + ' styles present');
+  }
+  const { sandbox } = await runClient(sanitizeSettings({}));
+  const t = Date.parse('2026-12-29T20:00:00Z');
+  const msg = (id, at, over = {}) => ({
+    id, authorId: '111', authorName: 'pretz', channelId: '222',
+    at: new Date(at).toISOString(), ...over
+  });
+  const msgs = [msg('1', t), msg('2', t + 60_000),
+    msg('3', t + 10 * 60_000), msg('4', t + 11 * 60_000,
+      { authorId: '333' }), msg('5', t + 12 * 60_000,
+      { replyToId: '1' })];
+  assert.deepEqual(msgs.map((_, i) => sandbox.lvGroupStart(msgs, i)),
+    [true, false, true, true, true]);
+  assert.equal(sandbox.lvIsImage(
+    { url: 'https://cdn.discordapp.com/x.png', name: 'x.png' }), true);
+  assert.equal(sandbox.lvIsImage(
+    { url: 'https://cdn.discordapp.com/x', name: 'x',
+      contentType: 'image/gif' }), true);
+  assert.equal(sandbox.lvIsImage(
+    { url: 'https://cdn.discordapp.com/x.zip', name: 'x.zip' }), false);
 });

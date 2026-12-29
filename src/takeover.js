@@ -231,6 +231,8 @@ export function shapeFeedMessage(msg, { botDiscordId = null } = {}) {
   for (const a of attList.slice(0, 5)) {
     attachments.push({
       name: String(a.name ?? 'attachment').slice(0, 80),
+      contentType: typeof a.contentType === 'string'
+        ? a.contentType.slice(0, 60) : null,
       url: typeof a.url === 'string' && a.url.startsWith('https://')
         ? a.url : null
     });

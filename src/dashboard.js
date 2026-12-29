@@ -1112,6 +1112,7 @@ function sanitizeFeedMessages(list, cap) {
       attachments: (Array.isArray(m.attachments) ? m.attachments : [])
         .slice(0, 5).filter(isObj).map((a) => ({
           name: cleanString(a.name, 80) ?? 'attachment',
+          contentType: cleanString(a.contentType, 60),
           url: typeof a.url === 'string' && a.url.startsWith('https://')
             && a.url.length <= 1000 ? a.url : null
         })),
@@ -1606,25 +1607,136 @@ border:1px solid var(--line);border-radius:12px;padding:8px 12px;margin-bottom:1
 font-size:13px;color:var(--muted)}
 .tk-reply-banner .grow{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 #tk-compose{width:100%;min-height:56px}
-.lv-layout{display:grid;grid-template-columns:250px minmax(0,1fr);gap:14px;align-items:start}
-.lv-chans{display:flex;flex-direction:column;gap:4px;max-height:62dvh;overflow:auto;padding:2px}
-.lv-chan{display:flex;align-items:center;gap:8px;text-align:left;width:100%;
-background:transparent;border:1px solid transparent;border-radius:11px;padding:8px 10px;color:var(--text)}
-.lv-chan:hover{background:var(--panel3)}
-.lv-chan.active{background:var(--panel3);border-color:var(--line2)}
-.lv-chan .grow{flex:1;min-width:0}
-.lv-chan .nm{font-weight:600;font-size:13.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.lv-chan .sub{color:var(--faint);font-size:11.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.lv-dot{width:8px;height:8px;border-radius:50%;background:var(--faint);flex:none}
-.lv-dot.hot{background:#3ddc84;box-shadow:0 0 0 3px rgba(61,220,132,.18)}
-.lv-dot.warm{background:#ffb020}
-.lv-feed{max-height:62dvh}
-.lv-chan-tag{color:var(--faint);font-size:11.5px;font-weight:600}
-.lv-controls{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:12px}
-.lv-controls .search{flex:1;min-width:160px}
-@media(max-width:900px){.lv-layout{grid-template-columns:minmax(0,1fr)}
-.lv-chans{flex-direction:row;overflow-x:auto;max-height:none}
-.lv-chan{width:auto;flex:none}}
+/* live chat: discord-like shell */
+body.lv-page #content{height:100dvh}
+body.lv-page #main{flex:1;min-height:0;max-width:none;margin:0;padding:0;display:flex}
+body.lv-full #sidebar,body.lv-full #topbar,body.lv-full #bottomnav{display:none!important}
+body.lv-full #app{grid-template-columns:minmax(0,1fr)}
+body.lv-full #content{height:100dvh}
+body.lv-full #main{flex:1;min-height:0;max-width:none;margin:0;padding:0;display:flex}
+.dc-shell{flex:1;min-height:0;display:grid;grid-template-columns:240px minmax(0,1fr) 220px;
+background:#1e1f22;border-top:1px solid var(--line);overflow:hidden;width:100%}
+.dc-shell.no-members{grid-template-columns:240px minmax(0,1fr)}
+.dc-side{background:#2b2d31;display:flex;flex-direction:column;min-height:0;border-right:1px solid rgba(0,0,0,.35)}
+.dc-server{padding:14px 14px 12px;border-bottom:1px solid rgba(0,0,0,.4);box-shadow:0 1px 0 rgba(255,255,255,.04)}
+.dc-server .nm{font-weight:750;font-size:15px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dc-server select{width:100%;margin-top:9px;background:#1e1f22;border-color:transparent;min-height:36px;font-size:13.5px}
+.dc-chans{flex:1;overflow-y:auto;padding:10px 8px 16px;scrollbar-width:thin}
+.dc-cat{font-size:11px;font-weight:750;letter-spacing:.06em;text-transform:uppercase;
+color:#949ba4;padding:14px 8px 5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dc-chan{display:flex;align-items:center;gap:6px;width:100%;text-align:left;
+padding:6px 8px;border-radius:6px;color:#949ba4;font-size:15px;font-weight:500;position:relative}
+.dc-chan:hover{background:rgba(78,80,88,.3);color:#dbdee1}
+.dc-chan.active{background:rgba(78,80,88,.6);color:#fff}
+.dc-chan.unread{color:#fff;font-weight:700}
+.dc-chan.unread::before{content:"";position:absolute;left:-8px;width:4px;height:8px;border-radius:4px;background:#fff}
+.dc-chan .hash{color:#80848e;font-size:19px;font-weight:400;flex:none;line-height:1}
+.dc-chan .nm{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dc-chan .sub{font-size:11px;color:#80848e;flex:none}
+.dc-chan .lv-dot{flex:none}
+.lv-dot{width:8px;height:8px;border-radius:50%;background:#4e5058}
+.lv-dot.hot{background:#23a55a;box-shadow:0 0 0 3px rgba(35,165,90,.2)}
+.lv-dot.warm{background:#f0b232}
+.dc-userbar{background:#232428;padding:9px 10px;display:flex;align-items:center;gap:9px;font-size:13px}
+.dc-userbar .grow{flex:1;min-width:0}
+.dc-userbar .nm{font-weight:650;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dc-userbar .sub{color:#949ba4;font-size:11.5px}
+.dc-pane{display:flex;flex-direction:column;min-width:0;min-height:0;background:#313338;position:relative}
+.dc-head{display:flex;align-items:center;gap:10px;padding:10px 14px;
+border-bottom:1px solid rgba(0,0,0,.35);box-shadow:0 1px 0 rgba(255,255,255,.04);flex-wrap:wrap}
+.dc-head .hash{color:#80848e;font-size:24px;line-height:1}
+.dc-head .title{font-weight:750;font-size:16px;white-space:nowrap}
+.dc-head .topic{color:#b5bac1;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex:1;min-width:60px}
+.dc-head .search{flex:0 1 210px;min-width:130px}
+.dc-head .search input{background:#1e1f22;border-color:transparent;min-height:34px;border-radius:6px;font-size:13.5px}
+.dc-hbtn{width:34px;height:34px;display:grid;place-items:center;border-radius:7px;color:#b5bac1;flex:none}
+.dc-hbtn:hover{color:#fff;background:rgba(78,80,88,.45)}
+.dc-hbtn.on{color:#fff;background:rgba(78,80,88,.65)}
+.dc-hbtn svg{width:19px;height:19px}
+.dc-feed{flex:1;overflow-y:auto;padding:14px 0 8px;min-height:0;scrollbar-width:thin;overscroll-behavior:contain}
+.dc-msg{display:flex;gap:14px;padding:2px 16px;position:relative}
+.dc-msg.group-start{margin-top:16px}
+.dc-msg:hover{background:rgba(4,4,5,.07)}
+.dc-msg .avatar-wrap{margin-top:2px}
+.dc-gutter{width:40px;flex:none;text-align:right;color:#949ba4;font-size:10.5px;
+opacity:0;padding-top:4px;font-variant-numeric:tabular-nums}
+.dc-msg:hover .dc-gutter{opacity:1}
+.dc-body{flex:1;min-width:0}
+.dc-msghead{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap}
+.dc-author{font-weight:650;font-size:15.5px;color:#f2f3f5}
+.dc-author:hover{text-decoration:underline;cursor:default}
+.dc-app{background:#5865f2;color:#fff;font-size:10px;font-weight:700;border-radius:4px;padding:1px 5px;text-transform:uppercase}
+.dc-chan-tag{color:#949ba4;font-size:11.5px;font-weight:600}
+.dc-time{color:#949ba4;font-size:11.5px}
+.dc-text{white-space:pre-wrap;word-break:break-word;font-size:15.5px;line-height:1.42;color:#dbdee1}
+.dc-reply-ref{display:flex;gap:6px;align-items:center;color:#b5bac1;font-size:13px;
+margin-bottom:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dc-reply-ref b{color:#f2f3f5;font-weight:650}
+.dc-img{max-width:min(420px,88%);max-height:340px;border-radius:9px;margin-top:7px;
+display:block;cursor:pointer;border:1px solid rgba(0,0,0,.35)}
+.dc-att{display:inline-flex;gap:8px;align-items:center;background:#2b2d31;border:1px solid rgba(0,0,0,.4);
+border-radius:9px;padding:9px 13px;margin-top:7px;font-size:13.5px;color:#dbdee1}
+.dc-att a{color:#00a8fc;text-decoration:none}
+.dc-att a:hover{text-decoration:underline}
+.dc-reactions{display:flex;gap:6px;flex-wrap:wrap;margin-top:6px}
+.dc-reaction{background:rgba(88,101,242,.16);border:1px solid rgba(88,101,242,.5);
+border-radius:8px;padding:2px 8px;font-size:13px;color:#dbdee1}
+.dc-hover{position:absolute;right:14px;top:-15px;display:none;gap:2px;background:#313338;
+border:1px solid rgba(0,0,0,.45);border-radius:8px;padding:2px;z-index:5;box-shadow:0 4px 14px rgba(0,0,0,.35)}
+.dc-msg:hover .dc-hover,.dc-msg:focus-within .dc-hover{display:flex}
+.dc-hover button{padding:4px 8px;border-radius:6px;font-size:14px;color:#b5bac1}
+.dc-hover button:hover{background:rgba(78,80,88,.6);color:#fff}
+@media(hover:none){.dc-hover{display:flex;top:-12px;opacity:.92}.dc-gutter{opacity:.7}}
+.dc-divider{display:flex;align-items:center;gap:10px;margin:14px 16px 2px;color:#f23f43;
+font-size:11px;font-weight:800;text-transform:uppercase;letter-spacing:.05em}
+.dc-divider::before,.dc-divider::after{content:"";flex:1;height:1px;background:#f23f43}
+.dc-jump{position:absolute;right:18px;bottom:96px;z-index:6;background:#5865f2;color:#fff;
+border-radius:999px;padding:8px 15px;font-size:13px;font-weight:700;box-shadow:0 6px 18px rgba(0,0,0,.4)}
+.dc-compose{padding:6px 16px calc(14px + env(safe-area-inset-bottom));background:#313338}
+.dc-reply-banner{display:flex;align-items:center;gap:10px;background:#2b2d31;
+border-radius:9px 9px 0 0;padding:8px 13px;font-size:13px;color:#b5bac1}
+.dc-reply-banner .grow{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dc-inputrow{display:flex;align-items:flex-end;gap:9px;background:#383a40;border-radius:10px;padding:7px 8px 7px 13px}
+.dc-reply-banner + .dc-inputrow{border-radius:0 0 10px 10px}
+.dc-inputrow textarea{flex:1;background:transparent;border:0;min-height:26px;max-height:150px;
+padding:5px 0;resize:none;font-size:15.5px}
+.dc-inputrow textarea:focus{box-shadow:none}
+.dc-inputrow select{background:#2b2d31;border-color:transparent;min-height:36px;max-width:150px;font-size:13.5px}
+.dc-send{width:38px;height:38px;flex:none;display:grid;place-items:center;border-radius:8px;color:#b5bac1}
+.dc-send:hover{color:#fff;background:rgba(88,101,242,.5)}
+.dc-send svg{width:19px;height:19px}
+.dc-compose-meta{display:flex;gap:12px;align-items:center;color:#949ba4;font-size:11.5px;padding:6px 3px 0}
+.dc-compose-meta .spacer{flex:1}
+.dc-members{background:#2b2d31;overflow-y:auto;padding:14px 9px;min-height:0;scrollbar-width:thin}
+.dc-members .dc-cat{padding-top:8px}
+.dc-member{display:flex;align-items:center;gap:10px;padding:5px 8px;border-radius:7px;color:#b5bac1;font-size:14.5px;font-weight:550}
+.dc-member:hover{background:rgba(78,80,88,.3);color:#f2f3f5}
+.dc-member .grow{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dc-member .sub{font-size:11.5px;color:#949ba4;font-weight:500}
+.dc-member.offline{opacity:.42}
+.dc-skel{padding:8px 16px}
+.dc-skel .sk{height:42px;margin-bottom:12px;background:linear-gradient(100deg,#2b2d31 40%,#383a40 50%,#2b2d31 60%);background-size:200% 100%}
+.dc-empty{padding:44px 24px;text-align:center;color:#949ba4}
+.dc-empty h3{color:#f2f3f5;font-size:17px;margin-bottom:5px}
+.dc-drawer-btn{display:none}
+.dc-scrim{display:none}
+@media(max-width:1100px){.dc-shell{grid-template-columns:220px minmax(0,1fr) 190px}
+.dc-shell.no-members{grid-template-columns:220px minmax(0,1fr)}}
+@media(max-width:820px){
+.dc-shell,.dc-shell.no-members{grid-template-columns:minmax(0,1fr)}
+.dc-side{position:fixed;top:0;bottom:0;left:0;width:min(82vw,300px);z-index:55;
+transform:translateX(-105%);transition:transform .22s ease;box-shadow:8px 0 30px rgba(0,0,0,.5)}
+.dc-shell.drawer-open .dc-side{transform:none}
+.dc-scrim{display:block;position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:54;opacity:0;pointer-events:none;transition:opacity .22s}
+.dc-shell.drawer-open .dc-scrim{opacity:1;pointer-events:auto}
+.dc-members{display:none}
+.dc-drawer-btn{display:grid}
+.dc-head .topic{display:none}
+.dc-head .search{flex:1}
+body.lv-page #main{padding-bottom:calc(64px + env(safe-area-inset-bottom))}
+body.lv-full #main{padding-bottom:0}
+.dc-msg{padding-left:12px;padding-right:12px;gap:10px}
+}
 @media(min-width:901px){.modal-backdrop{place-items:center;padding:24px}
 .modal{border-radius:22px}}
 @media(max-width:900px){
@@ -1747,6 +1859,8 @@ var ICONS = {
   send: ['M22 2L11 13', 'M22 2l-7 20-4-9-9-4z'],
   database: ['M12 8c4.97 0 9-1.34 9-3s-4.03-3-9-3-9 1.34-9 3 4.03 3 9 3z', 'M3 5v14c0 1.66 4.03 3 9 3s9-1.34 9-3V5', 'M3 12c0 1.66 4.03 3 9 3s9-1.34 9-3'],
   bell: ['M18 8a6 6 0 1 0-12 0c0 7-3 9-3 9h18s-3-2-3-9', 'M13.7 21a2 2 0 0 1-3.4 0'],
+  pause: ['M9 5v14', 'M15 5v14'],
+  expand: ['M8 3H5a2 2 0 0 0-2 2v3', 'M16 3h3a2 2 0 0 1 2 2v3', 'M16 21h3a2 2 0 0 0 2-2v-3', 'M8 21H5a2 2 0 0 1-2-2v-3'],
   trash: ['M3 6h18', 'M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2', 'M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6']
 };
 var ICON_CIRCLES = {
@@ -2290,6 +2404,7 @@ var PAGE_TITLES = {
 function goPage(page, anchor) {
   if (page !== 'takeover' && typeof tkStopPoll === 'function') tkStopPoll();
   if (page !== 'live' && typeof lvStopPoll === 'function') lvStopPoll();
+  if (page !== 'live' && typeof lvExitFull === 'function') lvExitFull();
   PAGE = page;
   PENDING_ANCHOR = anchor || null;
   render();
@@ -2373,6 +2488,9 @@ function render() {
   renderNav();
   renderHeader();
   var main = document.getElementById('main');
+  if (document.body && document.body.classList) {
+    document.body.classList.toggle('lv-page', PAGE === 'live');
+  }
   main.textContent = '';
   var builders = {
     overview: pageOverview, bots: pageBots, users: pageUsers,
@@ -4158,23 +4276,96 @@ function pageTakeover(main) {
 }
 
 // --- live chat ----------------------------------------------------------
-// Watch server chat as it happens: server + channel list with
-// activity dots, combined or per-channel stream, polled every
-// 2.5s, pause/resume, search over loaded messages, click a
-// message to jump into Takeover and reply as the chosen bot.
-// Blacklisted channels are marked and excluded server-side.
+// Discord-like fullscreen chat: channel sidebar, grouped message
+// stream (incremental append, scroll preserved), compose as the
+// selected bot directly (auto-takeover), members panel, mobile
+// drawer. Blacklisted channels marked + excluded server-side.
 var LV_CHAN = 'all', LV_DATA = null, LV_POLL = null;
 var LV_PAUSED = false, LV_SEARCH = '', LV_BOT = null;
 var LV_LOADING = false, LV_UNREAD = 0, LV_LAST_ID = null;
+var LV_ROWS = {}, LV_SIGS = {}, LV_ORDER = [], LV_SEEN = {};
+var LV_FULL = false, LV_MEMBERS = true, LV_DRAWER = false;
+var LV_DRAFT = '', LV_REPLY = null, LV_UNREAD_FROM = null;
+var LV_TYPING_AT = 0, LV_STARTING = false, LV_KEY = '';
 
 function lvStopPoll() {
   if (LV_POLL) { clearInterval(LV_POLL); LV_POLL = null; }
 }
+function lvExitFull() {
+  LV_FULL = false;
+  if (document.body && document.body.classList) {
+    document.body.classList.remove('lv-full');
+  }
+}
+function lvSetFull(on) {
+  LV_FULL = Boolean(on);
+  if (document.body && document.body.classList) {
+    document.body.classList.toggle('lv-full', LV_FULL);
+  }
+  try {
+    if (LV_FULL && document.documentElement.requestFullscreen) {
+      var p = document.documentElement.requestFullscreen();
+      if (p && p.catch) p.catch(function () {});
+    } else if (!LV_FULL && document.fullscreenElement
+      && document.exitFullscreen) {
+      document.exitFullscreen();
+    }
+  } catch (e) { /* CSS fullscreen still applies */ }
+  var btnEl = document.getElementById('lv-full-btn');
+  if (btnEl) {
+    btnEl.classList.toggle('on', LV_FULL);
+    btnEl.title = LV_FULL ? 'Exit fullscreen (Esc)' : 'Fullscreen';
+  }
+}
+document.addEventListener('keydown', function (e) {
+  if (e.key === 'Escape' && LV_FULL) lvSetFull(false);
+  if (e.key === 'Escape' && LV_DRAWER) {
+    LV_DRAWER = false;
+    var shell = document.getElementById('lv-shell');
+    if (shell) shell.classList.remove('drawer-open');
+  }
+});
 function lvParams() {
   var params = {};
   if (SERVER !== 'all') params.guildId = SERVER;
   if (LV_CHAN !== 'all') params.channelId = LV_CHAN;
   return params;
+}
+function lvSessionActive(botId, channelId) {
+  return (S.takeover || []).some(function (t) {
+    return t.botId === botId && t.channelId === channelId;
+  });
+}
+function lvEnsureTakeover(channelId) {
+  if (!LV_BOT || !channelId) {
+    toast('Pick a bot and a channel first', true);
+    return Promise.resolve(false);
+  }
+  if (lvSessionActive(LV_BOT, channelId)) return Promise.resolve(true);
+  if (LV_STARTING) return Promise.resolve(false);
+  var chan = channelList().filter(function (c) {
+    return c.id === channelId;
+  })[0];
+  if (chan && chan.blacklisted && !confirm('#' + chan.name
+    + ' is blacklisted. Send there anyway as owner override?')) {
+    return Promise.resolve(false);
+  }
+  LV_STARTING = true;
+  var botId = LV_BOT;
+  return tkAct('takeoverStart', { botId: botId, channelId: channelId })
+    .then(function (data) {
+      LV_STARTING = false;
+      if (!data) return false;
+      S.takeover = (S.takeover || []).filter(function (t) {
+        return !(t.botId === botId && t.channelId === channelId);
+      });
+      S.takeover.push({ botId: botId, channelId: channelId,
+        expiresAt: data.expiresAt || null });
+      toast('Driving ' + data.bot + ' in #' + data.channel
+        + ' - auto replies paused there');
+      lvRenderUserbar();
+      return true;
+    });
 }
 function lvLoad() {
   if (LV_LOADING || LV_PAUSED) return Promise.resolve();
@@ -4186,21 +4377,30 @@ function lvLoad() {
     var msgs = data.messages || [];
     var lastId = msgs.length ? msgs[msgs.length - 1].id : null;
     var feed = document.getElementById('lv-feed');
-    var nearBottom = !feed || !feed.dataset.loaded
+    var nearBottom = !feed || LV_KEY !== key
       || feed.scrollHeight - feed.scrollTop - feed.clientHeight < 160;
-    if (lastId && LV_LAST_ID && lastId !== LV_LAST_ID && !nearBottom) {
+    if (lastId && LV_LAST_ID && lastId !== LV_LAST_ID && !nearBottom
+      && LV_KEY === key) {
       var seen = {};
       ((LV_DATA && LV_DATA.messages) || []).forEach(function (m) {
         seen[m.id] = 1;
       });
-      LV_UNREAD += msgs.filter(function (m) { return !seen[m.id]; }).length;
+      var fresh = msgs.filter(function (m) { return !seen[m.id]; });
+      if (fresh.length) {
+        LV_UNREAD += fresh.length;
+        if (!LV_UNREAD_FROM) LV_UNREAD_FROM = fresh[0].id;
+      }
     } else if (nearBottom) {
       LV_UNREAD = 0;
+      LV_UNREAD_FROM = null;
     }
     LV_LAST_ID = lastId;
+    LV_KEY = key;
     LV_DATA = data;
+    if (LV_CHAN !== 'all') LV_SEEN[LV_CHAN] = Date.now();
     lvRenderChans();
     lvRenderFeed(nearBottom);
+    lvRenderMembers();
     lvRenderStatus();
   });
 }
@@ -4218,46 +4418,55 @@ function lvDotClass(act) {
   if (age < 900000) return ' warm';
   return '';
 }
+function lvPickChannel(value) {
+  if (LV_CHAN === value) { LV_DRAWER = false; render(); return; }
+  LV_CHAN = value;
+  LV_DATA = null; LV_LAST_ID = null; LV_UNREAD = 0;
+  LV_UNREAD_FROM = null; LV_REPLY = null; LV_DRAWER = false;
+  if (value !== 'all') LV_SEEN[value] = Date.now();
+  render();
+}
 function lvRenderChans() {
   var box = document.getElementById('lv-chans');
   if (!box) return;
+  var scroll = box.scrollTop;
   box.textContent = '';
   var act = lvActivity();
-  var chans = visibleChannels('text').slice().sort(function (a, b) {
-    var la = act[a.id] && act[a.id].lastAt ? act[a.id].lastAt : '';
-    var lb = act[b.id] && act[b.id].lastAt ? act[b.id].lastAt : '';
-    return lb.localeCompare(la) || a.name.localeCompare(b.name);
-  });
-  var mkBtn = function (value, name, sub, dotCls, blacklisted) {
-    var b = el('button', 'lv-chan' + (LV_CHAN === value ? ' active' : ''));
-    b.appendChild(el('span', 'lv-dot' + dotCls));
-    var grow = el('div', 'grow');
-    grow.appendChild(el('div', 'nm', name));
-    if (sub) grow.appendChild(el('div', 'sub', sub));
-    b.appendChild(grow);
+  var chans = visibleChannels('text');
+  var mkBtn = function (value, name, sub, dotCls, blacklisted, unread) {
+    var b = el('button', 'dc-chan'
+      + (LV_CHAN === value ? ' active' : '')
+      + (unread && LV_CHAN !== value ? ' unread' : ''));
+    b.appendChild(el('span', 'hash', '#'));
+    b.appendChild(el('span', 'nm', name));
+    if (sub) b.appendChild(el('span', 'sub', sub));
+    if (dotCls) b.appendChild(el('span', 'lv-dot' + dotCls));
     if (blacklisted) b.appendChild(badge('blacklisted', 'red'));
-    b.onclick = function () {
-      if (LV_CHAN === value) return;
-      LV_CHAN = value;
-      LV_DATA = null; LV_LAST_ID = null; LV_UNREAD = 0;
-      render();
-    };
+    b.onclick = function () { lvPickChannel(value); };
     return b;
   };
-  box.appendChild(mkBtn('all', 'All channels',
-    SERVER === 'all' ? 'every server combined' : 'combined stream',
-    '', false));
+  box.appendChild(mkBtn('all', 'all-channels',
+    SERVER === 'all' ? 'every server' : 'combined', '', false, false));
+  var lastCat = null;
   chans.forEach(function (ch) {
+    var cat = (SERVER === 'all' && ch.guildName ? ch.guildName + ' - ' : '')
+      + (ch.parentName || 'Text channels');
+    if (cat !== lastCat) {
+      lastCat = cat;
+      box.appendChild(el('div', 'dc-cat', cat));
+    }
     var a = act[ch.id];
-    var sub = ch.guildName || '';
-    if (a && a.recent) sub += (sub ? ' - ' : '') + a.recent + ' in 5m';
-    else if (a && a.lastAt) sub += (sub ? ' - ' : '') + fmtAgo(a.lastAt);
-    box.appendChild(mkBtn(ch.id, '#' + ch.name, sub,
-      lvDotClass(a), ch.blacklisted));
+    var sub = '';
+    if (a && a.recent) sub = a.recent + '/5m';
+    var unread = Boolean(a && a.lastAt
+      && new Date(a.lastAt).getTime() > (LV_SEEN[ch.id] || 0));
+    box.appendChild(mkBtn(ch.id, ch.name, sub,
+      lvDotClass(a), ch.blacklisted, unread));
   });
   if (!chans.length) {
     box.appendChild(el('p', 'note', 'No text channels found.'));
   }
+  box.scrollTop = scroll;
 }
 function lvFiltered() {
   var q = LV_SEARCH.trim().toLowerCase();
@@ -4269,103 +4478,401 @@ function lvFiltered() {
       });
   });
 }
+function lvIsImage(a) {
+  if (!a || !a.url) return false;
+  if (a.contentType && a.contentType.indexOf('image/') === 0) return true;
+  return /\\.(png|jpe?g|gif|webp)(\\?|$)/i.test(a.url)
+    || /\\.(png|jpe?g|gif|webp)$/i.test(a.name || '');
+}
+function lvGroupStart(messages, i) {
+  if (i === 0) return true;
+  var m = messages[i], prev = messages[i - 1];
+  if (m.replyToId) return true;
+  var sameAuthor = (m.authorId && prev.authorId
+    ? m.authorId === prev.authorId
+    : m.authorName === prev.authorName);
+  if (!sameAuthor || m.channelId !== prev.channelId) return true;
+  var gap = new Date(m.at).getTime() - new Date(prev.at).getTime();
+  return !(gap >= 0 && gap < 5 * 60000);
+}
+function lvMsgSig(m, groupStart) {
+  return [groupStart ? 1 : 0, m.content, m.edited ? 1 : 0,
+    m.replyToId || '', m.authorName,
+    (m.reactions || []).map(function (r) {
+      return r.emoji + ':' + r.count;
+    }).join(','),
+    (m.attachments || []).map(function (a) { return a.url || a.name; })
+      .join(',')
+  ].join('|');
+}
+function lvReact(m, emoji) {
+  lvEnsureTakeover(m.channelId).then(function (ok) {
+    if (!ok) return;
+    tkAct('takeoverReact', {
+      botId: LV_BOT, channelId: m.channelId,
+      messageId: m.id, emoji: emoji
+    }).then(function (data) { if (data) lvLoad(); });
+  });
+}
+function lvReplyTo(m) {
+  LV_REPLY = m;
+  if (LV_CHAN !== m.channelId) {
+    LV_CHAN = m.channelId;
+    LV_DATA = null; LV_LAST_ID = null; LV_UNREAD = 0;
+    LV_UNREAD_FROM = null;
+    render();
+  } else {
+    lvRenderCompose();
+  }
+  var box = document.getElementById('lv-compose');
+  if (box) box.focus();
+}
 function lvJumpTakeover(m) {
   if (!LV_BOT) { toast('Pick a reply bot first', true); return; }
   TK_BOT = LV_BOT;
   TK_CHAN = m.channelId;
   TK_REPLY = m;
   TK_FEED = null;
+  lvExitFull();
   goPage('takeover');
-  toast('Replying as ' + (botById(LV_BOT)
-    ? botName(botById(LV_BOT)) : 'bot') + ' - take over, then send');
 }
-function lvRenderFeed(stick) {
-  var feed = document.getElementById('lv-feed');
-  if (!feed) return;
-  var first = !feed.dataset.loaded;
-  feed.textContent = '';
-  var messages = lvFiltered();
-  var all = (LV_DATA && LV_DATA.messages) || [];
-  if (LV_DATA && LV_DATA.blacklisted) {
-    feed.appendChild(emptyState('shield', 'Blacklisted channel',
-      'Live chat excludes blacklisted channels. Unblacklist it '
-      + 'on the Chat page to watch it here.'));
-  } else if (!messages.length) {
-    feed.appendChild(emptyState('live',
-      LV_SEARCH ? 'No matches' : 'Nothing yet',
-      LV_SEARCH
-        ? 'No loaded messages match that search.'
-        : 'Messages will stream in here as people talk.'));
+function lvBuildMsg(m, groupStart, byId) {
+  var row = el('div', 'dc-msg' + (groupStart ? ' group-start' : ''));
+  row.dataset.mid = m.id;
+  if (groupStart) {
+    row.appendChild(avatarEl(m.authorName, m.avatarUrl, 40));
+  } else {
+    row.appendChild(el('div', 'dc-gutter', tkMsgTime(m.at)));
   }
-  messages.forEach(function (m) {
-    var row = el('div', 'tk-msg');
-    row.appendChild(avatarEl(m.authorName, m.avatarUrl, 34));
-    var body = el('div', 'tk-body');
-    var head = el('div', 'tk-head');
-    head.appendChild(el('span', 'tk-author', m.authorName));
-    if (m.bot) head.appendChild(badge('bot', ''));
-    head.appendChild(el('span', 'lv-chan-tag',
-      '#' + (m.channelName || 'channel')
-      + (SERVER === 'all' && m.guildName ? ' - ' + m.guildName : '')));
-    head.appendChild(el('span', 'tk-time', tkMsgTime(m.at)
-      + (m.edited ? ' - edited' : '')));
-    body.appendChild(head);
-    if (m.replyToId) {
-      var target = all.filter(function (x) {
-        return x.id === m.replyToId;
-      })[0];
-      body.appendChild(el('div', 'tk-reply-ref',
-        'replying to ' + (target
-          ? target.authorName + ': ' + target.content.slice(0, 80)
-          : 'an earlier message')));
+  var body = el('div', 'dc-body');
+  if (m.replyToId) {
+    var target = byId[m.replyToId];
+    var ref = el('div', 'dc-reply-ref');
+    ref.appendChild(el('span', '', '\\u21a9'));
+    if (target) {
+      ref.appendChild(el('b', '', '@' + target.authorName));
+      ref.appendChild(el('span', '',
+        target.content ? target.content.slice(0, 90) : 'attachment'));
+    } else {
+      ref.appendChild(el('span', '', 'replying to an earlier message'));
     }
-    if (m.content) body.appendChild(el('div', 'tk-text', m.content));
-    (m.attachments || []).forEach(function (a) {
-      var att = el('div', 'tk-att', 'attachment: ' + a.name);
+    body.appendChild(ref);
+  }
+  if (groupStart) {
+    var head = el('div', 'dc-msghead');
+    head.appendChild(el('span', 'dc-author', m.authorName));
+    if (m.bot) head.appendChild(el('span', 'dc-app', 'app'));
+    if (LV_CHAN === 'all') {
+      head.appendChild(el('span', 'dc-chan-tag',
+        '#' + (m.channelName || 'channel')
+        + (SERVER === 'all' && m.guildName ? ' - ' + m.guildName : '')));
+    }
+    head.appendChild(el('span', 'dc-time',
+      fmtDateTime(m.at) + (m.edited ? ' (edited)' : '')));
+    body.appendChild(head);
+  }
+  if (m.content) body.appendChild(el('div', 'dc-text', m.content));
+  (m.attachments || []).forEach(function (a) {
+    if (lvIsImage(a)) {
+      var img = document.createElement('img');
+      img.className = 'dc-img';
+      img.src = a.url;
+      img.alt = a.name || 'image';
+      img.loading = 'lazy';
+      img.onclick = function () {
+        window.open(a.url, '_blank', 'noopener');
+      };
+      body.appendChild(img);
+    } else {
+      var att = el('div', 'dc-att', a.name);
       if (a.url) {
-        var link = el('a', '', ' open');
+        var link = el('a', '', 'download');
         link.href = a.url;
         link.target = '_blank';
         link.rel = 'noopener noreferrer';
         att.appendChild(link);
       }
       body.appendChild(att);
-    });
-    if (m.reactions && m.reactions.length) {
-      body.appendChild(el('div', 'tk-reactions',
-        m.reactions.map(function (r) {
-          return r.emoji + ' ' + r.count;
-        }).join('  ')));
     }
-    var actions = el('div', 'tk-actions');
-    actions.appendChild(btn('Reply as bot', 'small ghost', function () {
-      lvJumpTakeover(m);
-    }, 'send'));
-    body.appendChild(actions);
-    row.appendChild(body);
-    feed.appendChild(row);
   });
-  feed.dataset.loaded = '1';
-  if (first || stick) feed.scrollTop = feed.scrollHeight;
+  if (m.reactions && m.reactions.length) {
+    var reacts = el('div', 'dc-reactions');
+    m.reactions.forEach(function (r) {
+      reacts.appendChild(el('span', 'dc-reaction',
+        r.emoji + ' ' + r.count));
+    });
+    body.appendChild(reacts);
+  }
+  row.appendChild(body);
+  var hover = el('div', 'dc-hover');
+  var replyBtn = el('button', '', '\\u21a9');
+  replyBtn.title = 'Reply as bot';
+  replyBtn.setAttribute('aria-label', 'Reply as bot');
+  replyBtn.onclick = function () { lvReplyTo(m); };
+  hover.appendChild(replyBtn);
+  ['\\ud83d\\udd25', '\\ud83d\\udc80', '\\u2764\\ufe0f'].forEach(
+    function (emoji) {
+      var rb = el('button', '', emoji);
+      rb.title = 'React as bot';
+      rb.setAttribute('aria-label', 'React ' + emoji);
+      rb.onclick = function () { lvReact(m, emoji); };
+      hover.appendChild(rb);
+    });
+  var tkBtn = el('button', '', '\\u2699');
+  tkBtn.title = 'Open in Takeover';
+  tkBtn.setAttribute('aria-label', 'Open in Takeover');
+  tkBtn.onclick = function () { lvJumpTakeover(m); };
+  hover.appendChild(tkBtn);
+  row.appendChild(hover);
+  return row;
+}
+function lvRenderFeed(stick) {
+  var feed = document.getElementById('lv-feed');
+  if (!feed) return;
+  var atBottom = feed.scrollHeight - feed.scrollTop
+    - feed.clientHeight < 160;
+  var scrollTop = feed.scrollTop;
+  var messages = lvFiltered();
+  var all = (LV_DATA && LV_DATA.messages) || [];
+  var byId = {};
+  all.forEach(function (m) { byId[m.id] = m; });
+
+  var empty = document.getElementById('lv-empty');
+  var showEmpty = !messages.length;
+  if (showEmpty && !empty) {
+    empty = el('div', 'dc-empty');
+    empty.id = 'lv-empty';
+    feed.appendChild(empty);
+  }
+  if (empty) {
+    empty.hidden = !showEmpty;
+    if (showEmpty) {
+      empty.textContent = '';
+      if (!LV_DATA) {
+        var skel = el('div', 'dc-skel');
+        for (var i = 0; i < 5; i++) {
+          var sk = el('div', 'sk');
+          sk.style.width = (55 + i * 9) + '%';
+          skel.appendChild(sk);
+        }
+        empty.appendChild(skel);
+      } else if (LV_DATA.blacklisted) {
+        empty.appendChild(el('h3', '', 'Blacklisted channel'));
+        empty.appendChild(el('p', '',
+          'Live chat excludes blacklisted channels. '
+          + 'Unblacklist it on the Chat page to watch it here.'));
+      } else {
+        empty.appendChild(el('h3', '',
+          LV_SEARCH ? 'No matches' : 'Nothing here yet'));
+        empty.appendChild(el('p', '',
+          LV_SEARCH ? 'No loaded messages match that search.'
+            : 'Messages will stream in as people talk.'));
+      }
+    }
+  }
+
+  // Incremental diff: keep unchanged row nodes, replace changed
+  // ones, append new ones. Full reorder only when history shifts.
+  var wanted = {};
+  messages.forEach(function (m) { wanted[m.id] = 1; });
+  Object.keys(LV_ROWS).forEach(function (id) {
+    if (!wanted[id]) {
+      LV_ROWS[id].remove();
+      delete LV_ROWS[id];
+      delete LV_SIGS[id];
+    }
+  });
+  var ids = messages.map(function (m) { return m.id; });
+  var appendOnly = LV_ORDER.length <= ids.length
+    && LV_ORDER.every(function (id, i) { return ids[i] === id; });
+  var divider = document.getElementById('lv-divider');
+  if (LV_UNREAD_FROM && wanted[LV_UNREAD_FROM] && !LV_SEARCH) {
+    if (!divider) {
+      divider = el('div', 'dc-divider', 'new');
+      divider.id = 'lv-divider';
+    }
+  } else if (divider) {
+    divider.remove();
+    divider = null;
+  }
+  messages.forEach(function (m, i) {
+    var groupStart = lvGroupStart(messages, i);
+    var sig = lvMsgSig(m, groupStart);
+    var row = LV_ROWS[m.id];
+    if (row && LV_SIGS[m.id] !== sig) {
+      var fresh = lvBuildMsg(m, groupStart, byId);
+      row.replaceWith(fresh);
+      LV_ROWS[m.id] = fresh;
+      LV_SIGS[m.id] = sig;
+      row = fresh;
+    } else if (!row) {
+      row = lvBuildMsg(m, groupStart, byId);
+      LV_ROWS[m.id] = row;
+      LV_SIGS[m.id] = sig;
+      if (appendOnly) feed.appendChild(row);
+    }
+    if (!appendOnly) feed.appendChild(row);
+    if (divider && LV_UNREAD_FROM === m.id) {
+      feed.insertBefore(divider, row);
+    }
+  });
+  if (empty && showEmpty) feed.appendChild(empty);
+  LV_ORDER = ids;
+  if (stick || atBottom) {
+    feed.scrollTop = feed.scrollHeight;
+    if (LV_UNREAD && atBottom) {
+      LV_UNREAD = 0;
+      LV_UNREAD_FROM = null;
+    }
+  } else {
+    feed.scrollTop = scrollTop;
+  }
+  lvRenderJump();
+}
+function lvRenderJump() {
+  var jump = document.getElementById('lv-jump');
+  if (!jump) return;
+  jump.hidden = !LV_UNREAD;
+  jump.textContent = LV_UNREAD + ' new message'
+    + (LV_UNREAD === 1 ? '' : 's') + ' \\u2193';
+}
+function lvRenderMembers() {
+  var box = document.getElementById('lv-members');
+  if (!box) return;
+  var scroll = box.scrollTop;
+  box.textContent = '';
+  var online = bots().filter(function (b) { return b.online; });
+  var offline = bots().filter(function (b) { return !b.online; });
+  box.appendChild(el('div', 'dc-cat',
+    'Army - ' + online.length + ' online'));
+  online.concat(offline).forEach(function (bot) {
+    var row = el('div', 'dc-member'
+      + (bot.online ? '' : ' offline'));
+    row.appendChild(botAvatar(bot, 32));
+    var grow = el('div', 'grow');
+    grow.appendChild(el('div', '', botName(bot)));
+    grow.appendChild(el('div', 'sub', botStatus(bot).label
+      + (bot.id === LV_BOT ? ' - composing as' : '')));
+    row.appendChild(grow);
+    row.title = 'Compose as ' + botName(bot);
+    row.onclick = function () {
+      LV_BOT = bot.id;
+      render();
+    };
+    box.appendChild(row);
+  });
+  var people = {};
+  ((LV_DATA && LV_DATA.messages) || []).forEach(function (m) {
+    if (!m.bot && m.authorId) {
+      people[m.authorId] = { name: m.authorName, avatar: m.avatarUrl };
+    }
+  });
+  var names = Object.keys(people);
+  if (names.length) {
+    box.appendChild(el('div', 'dc-cat',
+      'Recently talking - ' + names.length));
+    names.slice(0, 40).forEach(function (id) {
+      var row = el('div', 'dc-member');
+      row.appendChild(avatarEl(people[id].name, people[id].avatar, 32));
+      row.appendChild(el('div', 'grow', people[id].name));
+      box.appendChild(row);
+    });
+  }
+  box.scrollTop = scroll;
+}
+function lvRenderUserbar() {
+  var box = document.getElementById('lv-userbar');
+  if (!box) return;
+  box.textContent = '';
+  var bot = botById(LV_BOT);
+  if (bot) box.appendChild(botAvatar(bot, 34));
+  var grow = el('div', 'grow');
+  grow.appendChild(el('div', 'nm', bot ? botName(bot) : 'No bot'));
+  grow.appendChild(el('div', 'sub',
+    LV_CHAN !== 'all' && lvSessionActive(LV_BOT, LV_CHAN)
+      ? 'taken over - auto replies paused'
+      : 'compose as this bot'));
+  box.appendChild(grow);
 }
 function lvRenderStatus() {
   var box = document.getElementById('lv-status');
-  if (!box) return;
-  box.textContent = '';
-  var count = ((LV_DATA && LV_DATA.messages) || []).length;
-  box.appendChild(el('span',
-    'dot ' + (LV_PAUSED ? 'warn' : 'on')));
-  box.appendChild(el('span', '',
-    (LV_PAUSED ? 'paused' : 'live') + ' - ' + count + ' loaded'
-    + (LV_UNREAD ? ' - ' + LV_UNREAD + ' new below' : '')));
-  if (LV_UNREAD) {
-    box.appendChild(btn('Jump to latest', 'small ghost', function () {
-      var feed = document.getElementById('lv-feed');
-      if (feed) feed.scrollTop = feed.scrollHeight;
-      LV_UNREAD = 0;
-      lvRenderStatus();
-    }));
+  if (box) {
+    var count = ((LV_DATA && LV_DATA.messages) || []).length;
+    box.textContent = (LV_PAUSED ? 'paused' : 'live')
+      + ' - ' + count + ' loaded';
   }
+  var pauseBtn = document.getElementById('lv-pause-btn');
+  if (pauseBtn) {
+    pauseBtn.classList.toggle('on', LV_PAUSED);
+    pauseBtn.title = LV_PAUSED ? 'Resume stream' : 'Pause stream';
+  }
+  lvRenderJump();
+}
+function lvRenderCompose() {
+  var banner = document.getElementById('lv-reply-banner');
+  if (banner) {
+    banner.hidden = !LV_REPLY;
+    banner.textContent = '';
+    if (LV_REPLY) {
+      banner.appendChild(el('span', 'grow',
+        'Replying to ' + LV_REPLY.authorName + ': '
+        + (LV_REPLY.content || 'attachment').slice(0, 100)));
+      var cancel = el('button', 'dc-hbtn', '\\u2715');
+      cancel.setAttribute('aria-label', 'Cancel reply');
+      cancel.onclick = function () {
+        LV_REPLY = null;
+        lvRenderCompose();
+      };
+      banner.appendChild(cancel);
+    }
+  }
+  var input = document.getElementById('lv-compose');
+  if (input) {
+    var chan = channelList().filter(function (c) {
+      return c.id === LV_CHAN;
+    })[0];
+    input.placeholder = LV_CHAN === 'all'
+      ? 'Pick a channel to message as '
+        + (botById(LV_BOT) ? botName(botById(LV_BOT)) : 'bot')
+      : 'Message #' + (chan ? chan.name : 'channel') + ' as '
+        + (botById(LV_BOT) ? botName(botById(LV_BOT)) : 'bot');
+    input.disabled = LV_CHAN === 'all';
+  }
+}
+function lvSend() {
+  var text = LV_DRAFT.trim();
+  if (!text) return;
+  if (LV_CHAN === 'all') {
+    toast('Pick a channel first', true);
+    return;
+  }
+  var channelId = LV_CHAN;
+  lvEnsureTakeover(channelId).then(function (ok) {
+    if (!ok) return;
+    var params = { botId: LV_BOT, channelId: channelId, text: text };
+    if (LV_REPLY) params.replyToId = LV_REPLY.id;
+    tkAct('takeoverSend', params).then(function (data) {
+      if (!data) return;
+      LV_DRAFT = '';
+      LV_REPLY = null;
+      var input = document.getElementById('lv-compose');
+      if (input) { input.value = ''; input.style.height = ''; }
+      var counter = document.getElementById('lv-counter');
+      if (counter) counter.textContent = '0 / 2000';
+      lvRenderCompose();
+      if (data.neutralized) {
+        toast('Sent (role/@everyone ping neutralized)');
+      }
+      var was = LV_PAUSED;
+      LV_PAUSED = false;
+      lvLoad().then(function () {
+        LV_PAUSED = was;
+        var feed = document.getElementById('lv-feed');
+        if (feed) feed.scrollTop = feed.scrollHeight;
+        lvRenderStatus();
+      });
+    });
+  });
 }
 function pageLive(main) {
   if (!LV_BOT || !botById(LV_BOT)) {
@@ -4380,59 +4887,200 @@ function pageLive(main) {
     LV_CHAN = 'all';
     LV_DATA = null; LV_LAST_ID = null;
   }
-  var box = card('live-main');
-  box.appendChild(cardHead('Live Chat',
-    'Watch chat as it happens. Pick a server and channel, or '
-    + 'watch everything combined. Click Reply as bot on any '
-    + 'message to jump into Takeover. Blacklisted channels '
-    + 'are excluded.'));
-  var controls = el('div', 'lv-controls');
+  LV_ROWS = {}; LV_SIGS = {}; LV_ORDER = [];
+  var shell = el('div', 'dc-shell'
+    + (LV_MEMBERS ? '' : ' no-members')
+    + (LV_DRAWER ? ' drawer-open' : ''));
+  shell.id = 'lv-shell';
+  shell.dataset.anchor = 'live-main';
+
+  var scrim = el('div', 'dc-scrim');
+  scrim.onclick = function () {
+    LV_DRAWER = false;
+    shell.classList.remove('drawer-open');
+  };
+  shell.appendChild(scrim);
+
+  var side = el('aside', 'dc-side');
+  var serverHead = el('div', 'dc-server');
+  var current = SERVER === 'all' ? null : serverById(SERVER);
+  serverHead.appendChild(el('div', 'nm',
+    current ? current.name : 'All servers'));
   var serverOpts = [{ value: 'all', label: 'All servers' }]
     .concat(serversList().map(function (srv) {
       return { value: srv.id, label: srv.name };
     }));
-  var serverSel = selectEl(serverOpts, SERVER, function (v) {
+  serverHead.appendChild(selectEl(serverOpts, SERVER, function (v) {
     SERVER = v;
-    LV_CHAN = 'all'; LV_DATA = null; LV_LAST_ID = null; LV_UNREAD = 0;
+    LV_CHAN = 'all'; LV_DATA = null; LV_LAST_ID = null;
+    LV_UNREAD = 0; LV_UNREAD_FROM = null; LV_REPLY = null;
     render();
-  }, 'Server');
-  controls.appendChild(field('Server', serverSel));
-  var botSel = botSelect(LV_BOT, null);
-  botSel.onchange = function () { LV_BOT = botSel.value; };
-  controls.appendChild(field('Reply as', botSel));
-  controls.appendChild(searchBox('Search loaded messages', LV_SEARCH,
-    function (v) {
-      LV_SEARCH = v;
-      lvRenderFeed(false);
-    }));
-  controls.appendChild(btn(LV_PAUSED ? 'Resume' : 'Pause',
-    LV_PAUSED ? 'primary small' : 'ghost small', function () {
-      LV_PAUSED = !LV_PAUSED;
-      render();
-      if (!LV_PAUSED) lvLoad();
-    }));
-  controls.appendChild(btn('Refresh', 'ghost small', function () {
-    var was = LV_PAUSED;
-    LV_PAUSED = false;
-    lvLoad().then(function () { LV_PAUSED = was; lvRenderStatus(); });
-  }, 'refresh'));
-  var status = el('div', 'status-pill');
-  status.id = 'lv-status';
-  controls.appendChild(status);
-  box.appendChild(controls);
-
-  var layout = el('div', 'lv-layout');
-  var chans = el('div', 'lv-chans');
+  }, 'Server'));
+  side.appendChild(serverHead);
+  var chans = el('div', 'dc-chans');
   chans.id = 'lv-chans';
-  layout.appendChild(chans);
-  var feed = el('div', 'tk-feed lv-feed');
+  side.appendChild(chans);
+  var userbar = el('div', 'dc-userbar');
+  userbar.id = 'lv-userbar';
+  side.appendChild(userbar);
+  shell.appendChild(side);
+
+  var pane = el('section', 'dc-pane');
+  var head = el('div', 'dc-head');
+  var drawerBtn = el('button', 'dc-hbtn dc-drawer-btn');
+  drawerBtn.appendChild(icon('logs'));
+  drawerBtn.title = 'Channels';
+  drawerBtn.setAttribute('aria-label', 'Channels');
+  drawerBtn.onclick = function () {
+    LV_DRAWER = !LV_DRAWER;
+    shell.classList.toggle('drawer-open', LV_DRAWER);
+  };
+  head.appendChild(drawerBtn);
+  head.appendChild(el('span', 'hash', '#'));
+  var chan = channelList().filter(function (c) {
+    return c.id === LV_CHAN;
+  })[0];
+  head.appendChild(el('span', 'title',
+    LV_CHAN === 'all' ? 'all-channels' : (chan ? chan.name : 'channel')));
+  head.appendChild(el('span', 'topic',
+    LV_CHAN === 'all'
+      ? 'every channel combined - pick one to compose'
+      : (chan && chan.guildName ? chan.guildName : '')
+        + (chan && chan.blacklisted ? ' - blacklisted, excluded' : '')));
+  head.appendChild(searchBox('Search', LV_SEARCH, function (v) {
+    LV_SEARCH = v;
+    lvRenderFeed(false);
+  }));
+  var pauseBtn = el('button', 'dc-hbtn');
+  pauseBtn.id = 'lv-pause-btn';
+  pauseBtn.appendChild(icon('pause'));
+  pauseBtn.onclick = function () {
+    LV_PAUSED = !LV_PAUSED;
+    lvRenderStatus();
+    if (!LV_PAUSED) lvLoad();
+  };
+  head.appendChild(pauseBtn);
+  var membersBtn = el('button', 'dc-hbtn' + (LV_MEMBERS ? ' on' : ''));
+  membersBtn.appendChild(icon('users'));
+  membersBtn.title = 'Toggle members panel';
+  membersBtn.setAttribute('aria-label', 'Toggle members panel');
+  membersBtn.onclick = function () {
+    LV_MEMBERS = !LV_MEMBERS;
+    render();
+  };
+  head.appendChild(membersBtn);
+  var fullBtn = el('button', 'dc-hbtn' + (LV_FULL ? ' on' : ''));
+  fullBtn.id = 'lv-full-btn';
+  fullBtn.appendChild(icon('expand'));
+  fullBtn.title = LV_FULL ? 'Exit fullscreen (Esc)' : 'Fullscreen';
+  fullBtn.setAttribute('aria-label', 'Toggle fullscreen');
+  fullBtn.onclick = function () { lvSetFull(!LV_FULL); };
+  head.appendChild(fullBtn);
+  pane.appendChild(head);
+
+  var feed = el('div', 'dc-feed');
   feed.id = 'lv-feed';
-  layout.appendChild(feed);
-  box.appendChild(layout);
-  main.appendChild(box);
+  feed.onscroll = function () {
+    if (feed.scrollHeight - feed.scrollTop - feed.clientHeight < 80
+      && LV_UNREAD) {
+      LV_UNREAD = 0;
+      LV_UNREAD_FROM = null;
+      var divider = document.getElementById('lv-divider');
+      if (divider) divider.remove();
+      lvRenderStatus();
+    }
+  };
+  pane.appendChild(feed);
+  var jump = el('button', 'dc-jump');
+  jump.id = 'lv-jump';
+  jump.hidden = true;
+  jump.onclick = function () {
+    feed.scrollTop = feed.scrollHeight;
+    LV_UNREAD = 0;
+    LV_UNREAD_FROM = null;
+    var divider = document.getElementById('lv-divider');
+    if (divider) divider.remove();
+    lvRenderStatus();
+  };
+  pane.appendChild(jump);
+
+  var composeWrap = el('div', 'dc-compose');
+  var banner = el('div', 'dc-reply-banner');
+  banner.id = 'lv-reply-banner';
+  banner.hidden = true;
+  composeWrap.appendChild(banner);
+  var inputRow = el('div', 'dc-inputrow');
+  var botSel = botSelect(LV_BOT, null);
+  botSel.setAttribute('aria-label', 'Compose as bot');
+  botSel.onchange = function () {
+    LV_BOT = botSel.value;
+    lvRenderUserbar();
+    lvRenderMembers();
+    lvRenderCompose();
+  };
+  inputRow.appendChild(botSel);
+  var input = document.createElement('textarea');
+  input.id = 'lv-compose';
+  input.rows = 1;
+  input.maxLength = 2000;
+  input.value = LV_DRAFT;
+  input.oninput = function () {
+    LV_DRAFT = input.value;
+    input.style.height = 'auto';
+    input.style.height = Math.min(150, input.scrollHeight) + 'px';
+    var counter = document.getElementById('lv-counter');
+    if (counter) counter.textContent = LV_DRAFT.length + ' / 2000';
+    if (LV_CHAN !== 'all' && LV_DRAFT.trim()
+      && Date.now() - LV_TYPING_AT > 4000) {
+      LV_TYPING_AT = Date.now();
+      lvEnsureTakeover(LV_CHAN).then(function (ok) {
+        if (ok) {
+          tkAct('takeoverTyping',
+            { botId: LV_BOT, channelId: LV_CHAN });
+        }
+      });
+    }
+  };
+  input.onkeydown = function (e) {
+    if (e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault();
+      lvSend();
+    }
+  };
+  inputRow.appendChild(input);
+  var sendBtn = el('button', 'dc-send');
+  sendBtn.appendChild(icon('send'));
+  sendBtn.title = 'Send as bot';
+  sendBtn.setAttribute('aria-label', 'Send as bot');
+  sendBtn.onclick = lvSend;
+  inputRow.appendChild(sendBtn);
+  composeWrap.appendChild(inputRow);
+  var meta = el('div', 'dc-compose-meta');
+  var status = el('span', '', LV_PAUSED ? 'paused' : 'live');
+  status.id = 'lv-status';
+  meta.appendChild(status);
+  meta.appendChild(el('span', '',
+    'Enter sends - typing takes over the bot here'));
+  meta.appendChild(el('span', 'spacer'));
+  var counter = el('span', '', LV_DRAFT.length + ' / 2000');
+  counter.id = 'lv-counter';
+  meta.appendChild(counter);
+  composeWrap.appendChild(meta);
+  pane.appendChild(composeWrap);
+  shell.appendChild(pane);
+
+  if (LV_MEMBERS) {
+    var members = el('aside', 'dc-members');
+    members.id = 'lv-members';
+    shell.appendChild(members);
+  }
+  main.appendChild(shell);
 
   lvRenderChans();
   lvRenderFeed(true);
+  lvRenderMembers();
+  lvRenderUserbar();
+  lvRenderCompose();
   lvRenderStatus();
   lvLoad();
   lvStopPoll();
