@@ -1,9 +1,25 @@
-import { store } from './store.js';
+import { store, unseal } from './store.js';
 import { attachEars, detachEars, joinAll, live } from './army.js';
 import {
-  connections, join, leave, listenerCount, speak, voiceProfileForBot
+  connections, describeEars, join, leave,
+  listenerCount, parseListenArg, setListenerState, speak,
+  voiceProfileForBot
 } from './voice.js';
-import { aiStackStatus, callEngine, memoryStats, reset } from './brain.js';
+import {
+  aiDoctor, aiStackStatus, callEngine, memoryStats, reset
+} from './brain.js';
+import { formatMemoryForOwner, memoryLongStats } from './memory-long.js';
+import {
+  alertsStatus, parseAlertsCommand, setAlertsEnabled
+} from './alerts.js';
+import { getAlertSink, raiseAlert, resolveAlert } from './alert-sink.js';
+import {
+  cancelRestore, createBackup, formatBackupList, getBackup,
+  issueRestoreToken, listBackups, markBackupDone, parseBackupCommand,
+  restoreBackup, verifyRestoreToken
+} from './backup.js';
+import { recoveryStats } from './recovery.js';
+import { describeSchedule, formatSchedule } from './schedule.js';
 import {
   convoCount, endAllSessions, endSession, gamesCount, interactionStats,
   moodTracker, noteHumanActivity, previewWelcome, reactAll,
@@ -31,7 +47,7 @@ import {
 } from './panel.js';
 import { voiceFor } from './lines.js';
 import { normalizeVibe } from './human.js';
-import { cfg, clearAllModes, guildCfg, modeCounts, saveState, setInteractAll, state, welcomeCounts } from './state.js';
+import { cfg, clearAllModes, flushState, guildCfg, modeCounts, saveState, setInteractAll, state, welcomeCounts } from './state.js';
 import { refresh } from './autopilot.js';
 import { brainMode, config, log, ttsProvider } from './core.js';
 import { clamp, parseCommand, traitFor, truncate } from './util.js';
@@ -45,7 +61,8 @@ import {
 import { effectiveSpeed, parseSpeedArgs, speedLabel } from './speed.js';
 import {
   aliveStats, awakeRecords, markActivity, markActivityFor,
-  pinPresence, presenceSummary, setPresenceEnabled, setSleepEnabled,
+  pinPresence, presenceSummary, scheduleSummary, setBotSchedule,
+  setPresenceEnabled, setScheduleForceOff, setSleepEnabled,
   shufflePresence, sleepBotNow, sleepSummary, wakeBot, wakeBots
 } from './alive.js';
 import {
@@ -86,6 +103,18 @@ import { createPackSession } from './pack.js';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 export const followers = new Set();
+
+// After !backup confirm restores state/tokens on disk, in-memory
+// state is stale — the process must restart to load the restored
+// files. Exit non-zero so Railway's ON_FAILURE policy restarts it.
+// Injectable for tests (never exit the test runner).
+let restoreRestart = () => {
+  setTimeout(() => process.exit(1), 750);
+};
+export function setRestoreRestart(fn) {
+  restoreRestart = typeof fn === 'function' ? fn : restoreRestart;
+  return restoreRestart;
+}
 const lastSaid = new Map();
 const MAX_SAY_CHARS = 300;
 
@@ -120,7 +149,7 @@ const fmtUptime = (sec) => {
 function helpText() {
   const p = config.prefix;
   return [
-    `**voice** — ${p}jvc [n] · ${p}jtc <#voice> [min] [max] · ${p}jtc group <name|none> · ${p}jtc off · ${p}summon <label> · ${p}leave · ${p}vcfollow [off] · ${p}vcmute/${p}vcunmute · ${p}listen <label|all|off> · ${p}say <label> <words> · ${p}mock [words]`,
+    `**voice** — ${p}jvc [n] · ${p}jtc <#voice> [min] [max] · ${p}jtc group <name|none> · ${p}jtc off · ${p}summon <label> · ${p}leave · ${p}vcfollow [off] · ${p}vcmute/${p}vcunmute · ${p}listen <label|all|off|<label> off> · ${p}say <label> <words> · ${p}mock [words]`,
     `**channels** — ${p}channels [list] · allow/deny <#ch...> · mode all|allowlist · clear (allowlist gates where bots talk/join; owner commands work anywhere)`,
     `**chat** — ${p}chat [@user] [label] · ${p}endchat · ${p}convo [turns] [topic] · ${p}stopconvo · ${p}react [emoji]`,
     `**modes** (this channel) — ${p}interact [off|all on|all off] · ${p}ai [off] · ${p}reactmode [off] · ${p}autochat [on|off|auto] · ${p}vibe chill|normal|chaotic · ${p}speed slow|normal|fast|instant|<0.25-4> (here; ${p}speed global <...>, ${p}speed reset) · ${p}rate <0.02-1>`,
@@ -132,6 +161,8 @@ function helpText() {
     `**server** — ${p}activity [on|off|status] · ${p}events [list|on|off|start <type>|end] · ${p}systems [list|<key> on|off] · ${p}engine [status]`,
     `**trends** — ${p}trend add <text> · ${p}trend list · ${p}trend remove <n>`,
     `**config** — ${p}config (panel) · ${p}preset <name> [global|group <g>] · ${p}preset save/load/list/delete · ${p}group create/add/remove/list/leader/set/summon/convo/pack/say`,
+    `**memory/alerts** — ${p}memory @user (long-term takes/bits the army remembers) · ${p}alerts on|off|test|status (owner health DMs: bot down, dead token, lost intent, send failures, corrupt state, failed backup)`,
+    `**backups/schedules** — ${p}backup now|list|restore <id>|confirm <token>|cancel (auto every 6h + on boot, keeps 10; restore restarts the process) · ${p}schedule <bot> 18-2|9-12,18-2|always|off|clear · ${p}schedule list · ${p}schedule guard off|on (guard off = everybody really off duty, no night-watch draft)`,
     `**pool** — ${p}status · ${p}doctor · ${p}whynot [debug] (why the last message did/didn't wake a bot) · ${p}names · ${p}rename <old|@bot> <new name...> · ${p}pitch <label> <0.7-1.4> · ${p}reset · ${p}quiet (panic: everything stops, bots stay online)`,
     "anyone can talk to the bots: say `jarvis` anywhere for one elected bot, or say a bot's own name anywhere and THAT bot answers (name several, max 3). Bots wake by their real Discord username, global display name, and server nickname too, not just their label — `!names` shows every name that triggers each bot. @mention, reply-to, and DMs work too.",
     'pool management (add/remove tokens) is `/token` — owner only, replies are private.'
@@ -1144,11 +1175,173 @@ export async function route(msg) {
         `systems off — ${systemsOff.length ? systemsOff.join(', ') : 'none (all on)'}`,
         await engineStatsLine(),
         (() => { const speakOn = Object.values(state.channels ?? {}).filter((c) => c.speakReplies).length; const presets = {}; for (const r of store.all()) { const k = r.voice?.preset ?? 'seeded'; presets[k] = (presets[k] ?? 0) + 1; } return `voices — ${Object.entries(presets).map(([k, v]) => `${k} ${v}`).join(', ') || 'none'} · speak replies on in ${speakOn} ch`; })(),
+        ...aiDoctor().lines,
+        describeEars({ attached: listenerCount(), set: listeners }),
+        (() => { const m = memoryLongStats(state); return `long memory — ${m.people} people, ${m.items} item(s) (takes ${m.takes}, bits ${m.bits}, jokes ${m.jokes}, phrases ${m.phrases}), oldest ${m.oldestDays}d · ${config.prefix}memory @user`; })(),
+        (() => { const r = recoveryStats(state); const kinds = Object.entries(r.byKind).map(([k, n]) => `${k} ${n}`).join(', '); return `recovery — ${r.active} active session(s)${kinds ? ` (${kinds})` : ''}, ${r.closedPending} close line(s) pending`; })(),
+        alertsStatus(state).text,
+        (() => { const backups = listBackups({ dataDir: config.dataDir }); const latest = backups[0]; return `backups — ${backups.length} stored${latest ? `, latest ${latest.id} (${new Date(latest.createdAt).toISOString().replace('T', ' ').slice(0, 16)} UTC)` : ', none yet'} · auto every 6h + on boot · ${config.prefix}backup list`; })(),
+        (() => { const a = aliveStats(); return `schedules — off duty now: ${a.offScheduleNames.length ? a.offScheduleNames.join(', ') : 'none'}${a.guardScheduleOverrideNames.length ? ` · guard overriding schedule: ${a.guardScheduleOverrideNames.join(', ')}` : ''} · guard ${a.scheduleForceOff ? 'OFF (owner forced everybody off duty)' : 'on'} · ${config.prefix}schedule list`; })(),
         `uptime ${fmtUptime(process.uptime())} · prefix ${config.prefix} · max bots ${config.maxBots}`
       ];
       // Discord caps messages at 2000 chars; doctor outgrew one.
       await replyChunked(msg, lines);
       return undefined;
+    }
+
+    case 'memory': {
+      // Owner view of long-term memory for one person.
+      const mention = msg.mentions?.users?.first?.();
+      const idMatch = String(rest[0] ?? '').match(/^(?:<@!?(\d+)>|(\d{5,}))$/);
+      const userId = mention?.id ?? idMatch?.[1] ?? idMatch?.[2] ?? null;
+      if (!userId) {
+        const m = memoryLongStats(state);
+        return msg.reply(
+          `usage: ${config.prefix}memory @user — long memory holds `
+          + `${m.items} item(s) on ${m.people} people. `
+          + 'anyone can wipe theirs with `jarvis forget me`.');
+      }
+      const name = msg.mentions?.members?.first?.()?.displayName
+        ?? mention?.username ?? null;
+      return msg.reply(formatMemoryForOwner(state, {
+        guildId: msg.guildId ?? null, userId, name
+      }));
+    }
+
+    case 'alerts': {
+      const parsed = parseAlertsCommand(rest);
+      const sink = getAlertSink();
+      if (!parsed.action) return msg.reply(`usage: ${config.prefix}${parsed.usage.slice(1)}`);
+      if (parsed.action === 'status') {
+        return msg.reply(alertsStatus(state).text);
+      }
+      if (parsed.action === 'test') {
+        if (!sink?.test) {
+          return msg.reply('alerts dispatcher not wired yet (still booting?) — try again in a sec.');
+        }
+        const sent = await sink.test();
+        return msg.reply(sent.ok
+          ? 'test alert sent to your DMs.'
+          : `test alert failed (${sent.reason ?? 'send failed'}) — are your DMs open to mother?`);
+      }
+      const on = parsed.action === 'on';
+      if (sink?.setEnabled) sink.setEnabled(on);
+      else { setAlertsEnabled(state, on); flushState(); }
+      return msg.reply(on
+        ? 'alerts on — mother DMs you (only you) when a bot dies, a token/intent breaks, sends keep failing, state corrupts, or a backup fails. max 1 DM per issue per hour, rest digest.'
+        : 'alerts off — issues still recorded for !alerts status / !doctor, no DMs.');
+    }
+
+    case 'backup': {
+      const parsed = parseBackupCommand(rest);
+      if (!parsed.action) return msg.reply(`usage: ${config.prefix}${parsed.usage.slice(1)}`);
+      const keep = state.backups?.keep ?? 10;
+      if (parsed.action === 'list') {
+        return msg.reply(formatBackupList(
+          listBackups({ dataDir: config.dataDir }), { keep }));
+      }
+      if (parsed.action === 'now') {
+        flushState(); // snapshot current state, not the debounce
+        const result = createBackup({
+          dataDir: config.dataDir, keep, logger: log
+        });
+        if (!result.ok) {
+          raiseAlert({
+            kind: 'backup-failed', subject: 'manual',
+            detail: result.reason
+          });
+          return msg.reply(`backup failed (${result.reason}). check disk / data dir.`);
+        }
+        markBackupDone(state, { id: result.id });
+        flushState();
+        resolveAlert('backup-failed', 'manual');
+        resolveAlert('backup-failed', 'auto');
+        return msg.reply(
+          `backup ${result.id} written (${Object.keys(result.manifest.files).join(', ')})`
+          + `${result.warnings?.includes('tokens-plaintext') ? ' — warning: tokens.json is plaintext (TOKENS_KEY unset), backup copy is too' : ''}.`);
+      }
+      if (parsed.action === 'restore') {
+        if (!getBackup({ dataDir: config.dataDir, id: parsed.id })) {
+          return msg.reply(`no backup ${parsed.id} — ${config.prefix}backup list`);
+        }
+        const issued = issueRestoreToken(state, { id: parsed.id });
+        if (!issued.ok) return msg.reply(`restore refused (${issued.reason}).`);
+        flushState();
+        return msg.reply(issued.prompt.replace('!backup',
+          `${config.prefix}backup`));
+      }
+      if (parsed.action === 'cancel') {
+        const had = cancelRestore(state);
+        flushState();
+        return msg.reply(had
+          ? 'pending restore cancelled.' : 'no pending restore.');
+      }
+      // confirm <token>: verify (single-use), flush current state
+      // so the pre-restore safety backup captures it, restore raw
+      // bytes, reply, then restart — in-memory state is stale and
+      // must NOT be flushed over the restored files.
+      const verified = verifyRestoreToken(state, parsed.token);
+      if (!verified.ok) {
+        flushState();
+        return msg.reply(`restore not confirmed (${verified.reason}). start again: ${config.prefix}backup restore <id>`);
+      }
+      flushState();
+      const result = restoreBackup({
+        dataDir: config.dataDir, id: verified.id, confirmed: true,
+        keep, unseal, logger: log
+      });
+      if (!result.ok) {
+        return msg.reply(
+          `restore failed (${result.reason}${result.errors ? `: ${result.errors.join(', ')}` : ''}). nothing restarted.`);
+      }
+      await msg.reply(
+        `restored ${result.id} (${result.restored.join(', ')})`
+        + `${result.safetyBackupId ? ` · pre-restore safety backup ${result.safetyBackupId}` : ''}. `
+        + 'restarting now to load it — give it a minute, then !doctor.');
+      restoreRestart();
+      return undefined;
+    }
+
+    case 'schedule': {
+      const p = config.prefix;
+      const first = String(rest[0] ?? '').toLowerCase();
+      if (!rest.length || first === 'list') {
+        const a = aliveStats();
+        return msg.reply([
+          `schedules (${config.sleepTz}) — off-duty bots read as asleep; `
+            + `you calling one by name still gets a reply. `
+            + `guard ${a.scheduleForceOff ? 'OFF (everybody really off duty)' : 'on (night watch drafts if all off duty)'}`,
+          ...scheduleSummary(),
+          `set: ${p}schedule <bot> 18-2 | 9-12,18-2 | always | off | clear · guard: ${p}schedule guard off|on`
+        ].join('\n').slice(0, 1900));
+      }
+      if (first === 'guard') {
+        const mode = String(rest[1] ?? '').toLowerCase();
+        if (mode !== 'off' && mode !== 'on') {
+          return msg.reply(`usage: ${p}schedule guard off|on — guard off = no night-watch draft, everybody off duty stays off`);
+        }
+        setScheduleForceOff(mode === 'off');
+        return msg.reply(mode === 'off'
+          ? 'schedule guard off — if every bot is off duty, they all stay off. no night-watch draft.'
+          : 'schedule guard on — night watch drafts a bot if every bot would be off duty.');
+      }
+      const { rec, used } = resolveBotLoose(rest);
+      if (!rec) {
+        return msg.reply(`usage: ${p}schedule <bot> 18-2|9-12,18-2|always|off|clear · ${p}schedule list · ${p}schedule guard off|on`);
+      }
+      const spec = rest.slice(used).join(' ').trim();
+      if (!spec) {
+        return msg.reply(
+          `${botName(rec)} — ${describeSchedule(rec, Date.now(), { tz: config.sleepTz })}`
+          + `${rec.schedule ? ` [${formatSchedule(rec.schedule)}]` : ''}. `
+          + `set: ${p}schedule ${rec.label} 18-2`);
+      }
+      const result = setBotSchedule(rec, spec, { tz: config.sleepTz });
+      if (!result.ok) return msg.reply(result.error);
+      const updated = store.byId(rec.id) ?? rec;
+      return msg.reply(result.cleared
+        ? `${botName(rec)} schedule cleared — always on duty (sleep windows still apply).`
+        : `${botName(rec)} schedule ${formatSchedule(result.schedule)} (${config.sleepTz}) — ${describeSchedule(updated, Date.now(), { tz: config.sleepTz })}.`);
     }
 
     case 'quiet': {
@@ -1827,27 +2020,37 @@ export async function route(msg) {
     }
 
     case 'listen': {
-      if (!arg) return msg.reply(`usage: ${config.prefix}listen <label|all|off>`);
-      if (arg === 'off') {
-        for (const r of store.all()) store.update(r.id, { listener: false });
-        bots.forEach(detachEars);
-        return msg.reply('ears off.');
+      // parseListenArg: all | off | <label> | <label> on|off.
+      const parsed = parseListenArg(arg, store.all());
+      if (parsed.kind === 'usage') {
+        return msg.reply(
+          `usage: ${config.prefix}listen <label|all|off|<label> off>`);
       }
-      const targets = arg === 'all' ? store.all() : [store.get(arg)].filter(Boolean);
-      if (!targets.length) return msg.reply('unknown bot.');
+      if (parsed.kind === 'unknown') return msg.reply('unknown bot.');
+      for (const { id, patch } of setListenerState(
+        store.all(), parsed.targets, parsed.on)) {
+        store.update(id, patch);
+      }
       let attached = 0;
-      for (const r of targets) {
-        store.update(r.id, { listener: true });
-        const c = live.get(r.id);
+      for (const r of parsed.targets) {
+        const rec = store.byId(r.id) ?? r;
+        const c = live.get(rec.id);
+        if (!c) continue;
+        if (!parsed.on) { detachEars(c); continue; }
         // Already in voice + awake? Ears on now, no rejoin needed.
-        const awake = awakeRecords([r]).length > 0;
-        const conn = c ? connections.get(c.user.id) : null;
+        const awake = awakeRecords([rec]).length > 0;
+        const conn = connections.get(c.user.id);
         const earsAllowed = !conn
           || voiceAllowedHere(conn.joinConfig.guildId ?? msg.guildId,
             conn.joinConfig.channelId);
-        if (c && awake && conn && earsAllowed && attachEars(c, r)) attached++;
+        if (awake && conn && earsAllowed && attachEars(c, rec)) attached++;
       }
-      const names = targets.map((x) => x.label).join(', ');
+      const names = parsed.targets.map((x) => x.label).join(', ');
+      if (!parsed.on) {
+        return msg.reply(parsed.kind === 'off'
+          ? 'ears off.'
+          : `ears off for ${names}.`);
+      }
       return msg.reply(attached
         ? `listening: ${names} (${attached} live now).`
         : `listening: ${names} — applies when they join voice.`);
@@ -3055,6 +3258,7 @@ export async function runPanelEffects(effects, ctx) {
       if (effect === 'refresh') refresh();
       else if (effect === 'presence') setPresenceEnabled(state.presenceEnabled !== false);
       else if (effect === 'sleep') setSleepEnabled(state.sleepEnabled !== false);
+      else if (effect === 'scheduleGuard') setScheduleForceOff(state.scheduleForceOff === true);
       else if (effect === 'shufflePresence') await shufflePresence();
       else if (effect === 'wakeAll') wakeBots(store.all());
       else if (effect === 'welcomeTest' && ctx.channel) {

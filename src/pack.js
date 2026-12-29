@@ -336,9 +336,23 @@ export function createPackSession({
     return { ended: false, kind: 'ignored' };
   }
 
+  // Drain only queued clapback lines (target talked back), without
+  // advancing the script. chat.js pre-drains a twin session into a
+  // crash-recovery plan and paces that; the live session registered
+  // for target messages contributes clapbacks through here so they
+  // can be spliced into the plan as the next step.
+  function takeQueued() {
+    const out = [];
+    while (queue.length) {
+      const q = queue.shift();
+      out.push(emit(q.label, q.text, q.role));
+    }
+    return out;
+  }
+
   return {
     target, roles, total,
-    next, onTargetMessage,
+    next, onTargetMessage, takeQueued,
     stop: () => { ended = ended ?? 'stop'; },
     get ended() { return ended; },
     get score() { return { ...score }; },

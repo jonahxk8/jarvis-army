@@ -4,7 +4,12 @@ import { fileURLToPath } from 'node:url';
 import { config, log } from './core.js';
 import { voiceFor } from './lines.js';
 import { personalityFor, personalityPrompt, styleLine } from './personality.js';
-import { createFreeStack, describeStack, fileBudgetStore } from './freestack.js';
+import {
+  aiDoctorInfo, createFreeStack, describeStack, fileBudgetStore
+} from './freestack.js';
+import {
+  forgetMemoryLongUser, memoryCallbackDecision, memoryLongSnippet
+} from './memory-long.js';
 import { trendsSummary } from './trends.js';
 import { pruneMap, traitFor } from './util.js';
 import { maybeSlangInsert } from './advanced.js';
@@ -79,17 +84,16 @@ export function forgetBrainUser({ userId, guildId = null, state = null, allGuild
       dropped++;
     }
   }
-  if (state) {
-    callEngine(forgetEngineUser, {
-      state,
-      opts: { state, userId: id, guildId, allGuilds, now: Date.now() }
-    });
-  } else {
-    callEngine(forgetEngineUser, {
-      state: ephemeralEngineState,
-      opts: { state: ephemeralEngineState, userId: id, guildId, allGuilds, now: Date.now() }
-    });
-  }
+  const wipeState = state ?? ephemeralEngineState;
+  callEngine(forgetEngineUser, {
+    state: wipeState,
+    opts: { state: wipeState, userId: id, guildId, allGuilds, now: Date.now() }
+  });
+  // Longer memory (takes/bits/jokes) wipes with everything else —
+  // forget-me means everywhere, no separate wiring needed.
+  try {
+    forgetMemoryLongUser(wipeState, { guildId, userId: id, allGuilds });
+  } catch { /* never block a forget-me on one store */ }
   return dropped;
 }
 export const resetUserContexts = (userId, opts = {}) =>
@@ -135,6 +139,14 @@ function freeStack() {
 }
 export const aiStackStatus = () =>
   (config.llm ? freeStack().status() : []);
+
+// !doctor diagnosis: exactly what's missing (mode off / no key /
+// budget spent) as plain strings, never a key value. Coordinator
+// wires `.lines` into the doctor output.
+export const aiDoctor = () => aiDoctorInfo({
+  env: process.env,
+  status: config.llm ? freeStack().status() : null
+});
 
 // --- engine adapter ---------------------------------------------------
 // engine.js is the local brain. Its functions follow the house style
@@ -296,6 +308,9 @@ function engineOpts(rec, opts = {}) {
     person: opts.person ?? null,
     personSnippet: opts.personSnippet ?? null,
     callback: opts.callback ?? null,
+    memoryCallbackLine: opts.memoryCallbackLine ?? null,
+    aiKind: opts.aiKind ?? null,
+    opponentPoint: opts.opponentPoint ?? null,
     familiarity: opts.familiarity ?? null,
     tone: opts.tone ?? null,
     vibe: opts.vibe ?? 'normal',
@@ -387,6 +402,167 @@ function styledParts(picked, rich) {
   return parts.length ? parts : ['real'];
 }
 
+// --- free-AI turn shaping ---------------------------------------------
+// Only ever consulted when AI_MODE=free configured a stack; with AI
+// off these never run and zero fetch calls happen (tested). Three
+// kinds, because one prompt shape fits none of them: factual wants
+// a correct short answer, debate wants a rebuttal of their last
+// point, chat wants 1-6 words.
+const OPINION_QUESTION = /\b(what do (u|you) think|ur (take|opinion|thoughts)|your (take|opinion|thoughts)|thoughts on|should i|would you rather|best|worst|favou?rite|rate (it|this|that)|do you like|you like|who wins|which is better|better)\b/i;
+const SMALLTALK_QUESTION = /\b(how are (u|you)|whats up|what's up|what is up|where are (u|you)|why are (u|you)|who are (u|you)|what (is|are) (that|this|it))\b/i;
+const FACTUAL_PATTERNS = [
+  /\b(who|when) (invented|wrote|won|founded|discovered|created|painted|built|died|born)\b/i,
+  /\bcapital of\b/i,
+  /\bhow (many|much|old|tall|far|long|big|fast|hot|cold)\b/i,
+  /\bwhat (year|date|time|day) (is|was|did|does)\b/i,
+  /\b(what|who|where|when) (is|are|was|were)\b/i,
+  /\bwhy (is|are|was|were|does|do|did)\b/i,
+  /\bhow (does|do|did|is|are|was|were)\b/i,
+  /\b(define|definition of|translate|spell|convert)\b/i,
+  /\bwhat does .{1,40} mean\b/i,
+  /^\s*\d+\s*[-+*/x]\s*\d+/
+];
+const DISAGREE_MARKER = /\b(ur wrong|youre wrong|you're wrong|nah|cap|disagree|actually no|thats not|that's not|prove it|fight me|no way|wrong)\b/i;
+
+export function classifyAiTurn(opts = {}) {
+  if (['factual', 'debate', 'chat'].includes(opts.aiKind)) return opts.aiKind;
+  const text = String(opts.text ?? '').trim();
+  if (opts.debate || opts.stance === 'debate') return 'debate';
+  if ((opts.opinion || opts.opponentPoint) && DISAGREE_MARKER.test(text)) {
+    return 'debate';
+  }
+  if (!text || OPINION_QUESTION.test(text) || SMALLTALK_QUESTION.test(text)) {
+    return 'chat';
+  }
+  if (opts.perception?.category === 'factQuestion') return 'factual';
+  if (FACTUAL_PATTERNS.some((re) => re.test(text))) return 'factual';
+  return 'chat';
+}
+
+// Their last point, for debate prompts: explicit opt wins, then the
+// debate object, then the last non-bot recent line.
+export function opponentPointOf(opts = {}) {
+  const direct = opts.opponentPoint ?? opts.debate?.lastPoint
+    ?? opts.debate?.opponentPoint ?? null;
+  if (direct) return stripDelimiter(String(direct)).slice(0, 200);
+  const lines = opts.recentLines ?? opts.recentMessages ?? [];
+  for (const line of [...lines].reverse()) {
+    if (typeof line === 'string' && line.trim()
+      && line.trim() !== String(opts.text ?? '').trim()) {
+      return stripDelimiter(line).slice(0, 200);
+    }
+    if (line && typeof line === 'object' && !line.bot && line.text
+      && String(line.text).trim() !== String(opts.text ?? '').trim()) {
+      return stripDelimiter(
+        `${line.speaker ?? line.name ?? 'them'}: ${line.text}`).slice(0, 200);
+    }
+  }
+  return null;
+}
+
+// Post-process a free-AI reply into something a person would text.
+// Strips markdown/emoji/AI-tells, caps length by kind, styles case
+// per personality. Returns null when the reply is corny/dead-slang/
+// essay-shaped — caller falls back to the local engine rather than
+// sending a brand-account line. Legacy callers (no profile) keep
+// near-verbatim text, same contract as before.
+const AI_REJECT = /\b(rizz|slay|bussin|sheesh|cheugy|demure|periodt|pookie|bruh|no cap|its giving|it's giving|vibe check|holds up|is solid|delve|furthermore|moreover|in conclusion|tapestry|as an ai|language model|great question)\b/i;
+const AI_LEAD_INS = /^(great question|good question|certainly|of course|sure thing|sure|absolutely|happy to help|glad you asked|here'?s the thing|well,? actually)[!.,:]?\s+/i;
+
+export function cleanAiReply(raw, { kind = 'chat', profile = null, full = false } = {}) {
+  if (typeof raw !== 'string' || !raw.trim()) return null;
+  // The ||| multi-part delimiter survives cleaning per-part.
+  const rawParts = splitDelimiterParts(raw);
+  if (!rawParts.length) return null;
+  const caps = kind === 'factual'
+    ? { chars: full ? 600 : 300, words: full ? 90 : 50 }
+    : { chars: full ? 280 : 160, words: full ? 40 : 24 };
+  const cleanedParts = [];
+  for (const part of rawParts) {
+    let out = part
+      .replace(/```[\s\S]*?```/g, ' ')
+      .replace(/\*\*|__|[*_`#]/g, '')
+      .replace(/^\s*[-*]\s*/gm, '')
+      .replace(/^(answer|response)\s*:\s*/i, '')
+      .replace(/\p{Extended_Pictographic}/gu, '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .replace(/^["“](.*)["”]$/, '$1')
+      .trim();
+    // Drop whole sentences that out the model, strip lead-in tells.
+    out = out.split(/(?<=[.!?])\s+/)
+      .filter((s) => !/\bas an ai\b|\blanguage model\b/i.test(s))
+      .join(' ');
+    while (AI_LEAD_INS.test(out)) out = out.replace(AI_LEAD_INS, '').trim();
+    out = out.replace(/\bit'?s important to note that\s*/i, '').trim();
+    if (!out) continue;
+    if (AI_REJECT.test(out)) return null;
+    // Essay = model ignored the brief; local engine says it better.
+    if (kind !== 'factual' && out.length > caps.chars * 3) return null;
+    if (kind === 'factual') {
+      const sentences = out.split(/(?<=[.!?])\s+/).filter(Boolean);
+      if (sentences.length > 2 && !full) out = sentences.slice(0, 2).join(' ');
+    }
+    if (out.length > caps.chars || out.split(/\s+/).length > caps.words) {
+      // Cut at the last sentence/clause boundary inside the cap,
+      // else hard-truncate on a word boundary. Never mid-word.
+      const window = out.slice(0, caps.chars);
+      const boundary = Math.max(
+        window.lastIndexOf('. '), window.lastIndexOf('? '),
+        window.lastIndexOf(', '), window.lastIndexOf(' — '));
+      out = boundary >= 20
+        ? window.slice(0, boundary + (window[boundary] === ',' ? 0 : 1)).trim()
+        : window.split(/\s+/).slice(0, caps.words).join(' ')
+          .replace(/[,;:]+$/, '').trim();
+      if (out.split(/\s+/).length > caps.words) {
+        out = out.split(/\s+/).slice(0, caps.words).join(' ')
+          .replace(/[,;:]+$/, '').trim();
+      }
+    }
+    if (!out) continue;
+    if (profile && kind !== 'factual' && !full) {
+      out = tidyShortReply(styleLine(out, profile, {
+        category: 'statement', catchphrase: false, emoji: false
+      }), profile, {});
+    } else if (profile && kind === 'factual') {
+      // Lowercase-ish per personality without mangling names/numbers:
+      // only the first letter, only when it isn't an acronym/name
+      // shape, and no trailing period on a short single sentence.
+      const typing = profile.typing ?? '';
+      if (/lowercase|terse/.test(typing) && /^[A-Z][a-z]/.test(out)) {
+        out = out.charAt(0).toLowerCase() + out.slice(1);
+      }
+      if (out.split(/\s+/).length <= 8 && !/[.!?].*[.!?]/.test(out)) {
+        out = out.replace(/(?<!\.)\.$/, '');
+      }
+    }
+    if (out) cleanedParts.push(out);
+  }
+  return cleanedParts.length ? cleanedParts.join(' ||| ') : null;
+}
+
+// Longer-memory callback for this turn, or null. All gates
+// (topic return, age, cooldowns, probability, never greeting/
+// short/question/venting) live in memory-long.js; this just adapts
+// brain opts. Commits cooldowns when a line is returned — callers
+// always send the reply they asked for. Opt out per call with
+// opts.memoryCallback === false; needs opts.state + a user id.
+function memoryCallbackFor(opts, rich) {
+  if (!opts.state || opts.memoryCallback === false || rich.supportOnly) {
+    return null;
+  }
+  const userId = opts.userId ?? idOf(opts.user) ?? opts.authorId ?? null;
+  if (!userId || !opts.text) return null;
+  try {
+    return memoryCallbackDecision(opts.state, {
+      guildId: rich.guildId, userId, text: opts.text,
+      topic: rich.topic, now: opts.now ?? Date.now(),
+      sentiment: opts.sentiment,
+      rng: typeof opts.rng === 'function' ? opts.rng : Math.random
+    }).line;
+  } catch { return null; }
+}
+
 // Local brain = the engine. Perceive + dialogue-update first (unless
 // chat already perceived this message), then generateReply ranked
 // against personality/drift/mood/opinion/topic/context/person/
@@ -395,11 +571,17 @@ export function localThinkWithMeta(rec, opts = {}) {
   const rich = engineOpts(rec, opts);
   const state = opts.state ?? ephemeralEngineState;
   rich.state = state;
+  // Longer-memory callback (sparingly, all gates in memory-long.js).
+  // The engine prepends it on the generateReply path; the slang
+  // floor / kill-switch paths prepend it here.
+  const memoryLine = memoryCallbackFor(opts, rich);
+  rich.memoryCallbackLine = memoryLine;
   // Engine kill switch (panel Systems / !systems engine off): fall
   // back to the plain slang voice, no perception/dialogue writes.
   if (state?.systems?.engine === false) {
     const picked = slangFloor(rec, opts, rich);
-    const parts = styledParts(picked, rich);
+    const styled = styledParts(picked, rich);
+    const parts = memoryLine ? [memoryLine, ...styled] : styled;
     return {
       text: parts.join(' '),
       meta: {
@@ -407,7 +589,7 @@ export function localThinkWithMeta(rec, opts = {}) {
         style: picked.style ?? null, parts,
         archetype: picked.archetype ?? rich.profile?.archetype ?? null,
         confidence: null, dialogue: rich.dialogue ?? null,
-        perception: null
+        perception: null, memoryCallback: memoryLine
       }
     };
   }
@@ -469,7 +651,12 @@ export function localThinkWithMeta(rec, opts = {}) {
       pickedOut = { ...picked, text: inserted, parts: [inserted] };
     }
   }
-  const parts = styledParts(pickedOut, rich);
+  const styled = styledParts(pickedOut, rich);
+  // Engine already prepended the callback when it generated; only
+  // the slang-floor fallback needs it added here.
+  const engineCallback = picked.raw?.memoryCallback ?? null;
+  const parts = !generated && memoryLine
+    ? [memoryLine, ...styled] : styled;
   return {
     text: parts.join(' '),
     meta: {
@@ -479,7 +666,8 @@ export function localThinkWithMeta(rec, opts = {}) {
       archetype: picked.archetype ?? rich.profile?.archetype ?? null,
       confidence: picked.confidence ?? null,
       dialogue: picked.raw?.dialogue ?? dialogue,
-      perception: picked.raw?.perception ?? rich.perception ?? null
+      perception: picked.raw?.perception ?? rich.perception ?? null,
+      memoryCallback: engineCallback ?? memoryLine
     }
   };
 }
@@ -497,8 +685,21 @@ export function localThink(rec, opts = {}) {
 export function buildSystemPrompt(rec, opts = {}) {
   const rich = engineOpts(rec, opts);
   const profile = rich.profile;
+  const kind = classifyAiTurn(opts);
   const dialogueSummary = typeof rich.dialogue === 'string' ? rich.dialogue
     : (rich.dialogue?.summary ?? null);
+  // Longer memory: their old takes/bits, for the model to use only
+  // when it fits — never recited back as a list.
+  let longSnippet = opts.memoryLongSnippet ?? null;
+  if (!longSnippet && opts.state && rich.userId) {
+    try {
+      longSnippet = memoryLongSnippet(opts.state, {
+        guildId: rich.guildId, userId: rich.userId,
+        now: opts.now ?? Date.now()
+      });
+    } catch { longSnippet = null; }
+  }
+  const opponentPoint = kind === 'debate' ? opponentPointOf(opts) : null;
   const lines = [
     persona,
     '',
@@ -521,9 +722,14 @@ export function buildSystemPrompt(rec, opts = {}) {
       : null,
     rich.loreSummary ? `Channel lore: ${stripDelimiter(rich.loreSummary)}` : null,
     rich.channelMemorySummary ? `Channel memory: ${stripDelimiter(rich.channelMemorySummary)}` : null,
+    longSnippet ? `Long memory on the person talking: ${stripDelimiter(longSnippet)}. Only bring it up if the topic actually returns, dry and short ("last time u said..."), never list it.` : null,
     dialogueSummary ? `Dialogue so far: ${stripDelimiter(dialogueSummary)}` : null,
     rich.contextSummary ? `Recent chat:\n${stripDelimiter(rich.contextSummary)}` : null,
-    'Reply like a person texting in a group chat: usually 1-6 words, lowercase, no period at the end, fragments fine. Match their length and energy: a greeting gets a greeting back ("yo", "whats good"), a name on its own gets "yeah?", a one-word message gets a short reaction. Never write more than they did by much.',
+    kind === 'factual'
+      ? 'This is a factual question. Answer it correctly first, in 1-2 short sentences, lowercase-ish, exact names and numbers. If you are not sure, say so plainly ("not sure, dont quote me") instead of guessing. No slang needed, no preamble, no "great question".'
+      : kind === 'debate'
+        ? `This is a debate${rich.topic ? ` about ${rich.topic}` : ''}. ${opponentPoint ? `Their last point: "${opponentPoint}". Answer THAT point directly, not the topic in general. ` : ''}Hold your take, max ~15 words, dry, a little mean. Do not concede unless they actually got you, and never both-sides it.`
+        : 'Reply like a person texting in a group chat: usually 1-6 words, lowercase, no period at the end, fragments fine. Match their length and energy: a greeting gets a greeting back ("yo", "whats good"), a name on its own gets "yeah?", a one-word message gets a short reaction. Never write more than they did by much.',
     'Slang is sparse: most replies have none, never more than one slang word, never stack it. Trying hard is embarrassing. Never use dead slang: rizz, mid, slay, bet, no cap, based, bruh, sheesh, bussin, cheugy, demure, periodt, its giving. Current slang (cooked, twin, unc, chopped, tuff, glazing, clanker) only rarely, only if it fits.',
     'Answer questions first, short. Do not answer a question with a question. Do not bring up topics, trends or niches they did not mention. No formulaic takes ("holds up", "is solid", "situation right now", "discourse", "arc"). Dry, a little mean when roasting, never corny or hype, emoji almost never.',
     'One message normally. Rarely, two short messages separated by ||| — the delimiter is optional, and never appears inside a single message.',
@@ -550,43 +756,57 @@ export async function thinkWithMeta(rec, opts = {}) {
     return finish(out, meta);
   }
 
-  const sys = buildSystemPrompt(rec, opts);
+  // Factual = correct + short, debate = rebut their last point,
+  // chat = 1-6 words. Kind drives prompt, temperature and token cap.
+  const kind = classifyAiTurn(opts);
+  const sys = buildSystemPrompt(rec, { ...opts, aiKind: kind });
   const past = history(rec, contextId).map(({ role, content }) => ({ role, content }));
+  const params = {
+    factual: { temperature: 0.3, maxTokens: 160 },
+    debate: { temperature: 0.8, maxTokens: 70 },
+    chat: { temperature: 0.9, maxTokens: 90 }
+  }[kind];
 
   // Rotate across the free stack; null = all exhausted/down, and
-  // the local engine covers seamlessly.
+  // the local engine covers seamlessly (factual questions then get
+  // the engine's honest deflect, never an invented answer).
   const hit = await freeStack().tryChat([
     { role: 'system', content: sys },
     ...past,
     { role: 'user', content: `${speaker}: ${text}` }
-  ]).catch(() => null);
-  const rawOut = hit?.text
-    .replace(/\*\*|__|\`/g, '').replace(/^\s*[-*]\s*/gm, '').trim();
-  if (rawOut) {
+  ], params).catch(() => null);
+  const rich = engineOpts(rec, opts);
+  // Style enforcement only when the caller supplied a personality
+  // (chat does): direct legacy callers keep near-verbatim AI text.
+  // Mentions/urls/code are never mangled by the cleaner.
+  const protectedOut = hit?.text && /<[@#]|https?:|`/.test(hit.text);
+  const cleaned = hit?.text && !protectedOut
+    ? cleanAiReply(hit.text, {
+      kind,
+      profile: opts.personality ? rich.profile : null,
+      full: rich.full
+    })
+    : (hit?.text?.trim() || null);
+  if (cleaned) {
     // Split the optional ||| delimiter into parts immediately; the
     // returned text is the clean join, parts ride in meta.
-    const rich = engineOpts(rec, opts);
-    let parts = splitDelimiterParts(rawOut);
-    // Style enforcement only when the caller supplied a personality
-    // (chat does): direct legacy callers keep verbatim AI text.
-    // Never cut DM/full replies, mentions, urls, or code.
-    const safe = opts.personality && !rich.full && rawOut.length < 280
-      && !/<[@#]|https?:|`/.test(rawOut);
-    if (safe) {
-      parts = parts.map((part) => tidyShortReply(
-        styleLine(part, rich.profile, {
-          category: rich.supportOnly ? 'venting' : 'statement',
-          catchphrase: false, emoji: false
-        }), rich.profile, {}));
-    }
+    let parts = splitDelimiterParts(cleaned);
+    // Longer-memory callback rides in front, sparingly gated —
+    // never instead of a factual answer.
+    const memoryLine = kind === 'factual'
+      ? null : memoryCallbackFor(opts, rich);
+    if (memoryLine) parts = [memoryLine, ...parts];
     if (parts.length) {
       return finish(parts.join(' '), {
         source: 'free-ai', category: null, style: null, parts,
-        archetype: rich.profile?.archetype ?? null
+        archetype: rich.profile?.archetype ?? null,
+        aiKind: kind, memoryCallback: memoryLine
       });
     }
   }
-  logFallback('free stack exhausted or down');
+  logFallback(hit
+    ? 'free ai reply rejected by voice filter'
+    : 'free stack exhausted or down');
   const local = localThinkWithMeta(rec, opts);
   return finish(local.text, local.meta);
 }

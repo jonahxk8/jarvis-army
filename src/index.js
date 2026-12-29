@@ -3,21 +3,34 @@ import {
   SlashCommandBuilder
 } from 'discord.js';
 import { config, log, setStats, startHealth } from './core.js';
-import { store } from './store.js';
+import { drainStoreRecoveryEvents, store } from './store.js';
 import {
-  attachEars, kill, killAll, live, refreshBotIdentity, spawn, spawnAll
+  attachEars, detachEars, kill, killAll, live, refreshBotIdentity,
+  spawn, spawnAll
 } from './army.js';
-import { connections, join, speak, voiceProfileForBot } from './voice.js';
 import {
-  followers, handlePanelInteraction, onVoiceState, panelCtx,
-  panelPayload, registerPanel, restoreFollowers, route, trackMessage
+  connections, join, registerArmyBotIds, speak, voiceProfileForBot
+} from './voice.js';
+import {
+  enforceVoiceAllowlist, followers, handlePanelInteraction,
+  onVoiceState, panelCtx, panelPayload, registerPanel,
+  restoreFollowers, route, trackMessage
 } from './commands.js';
 import {
   contextStore, handleMemberJoin, humanActive, noteVoiceEvent,
-  onMotherMessage, reactAll, runConvo, startSession
+  onMotherMessage, reactAll, resumeRecoverySessions, runConvo,
+  sendRecoveryCloseLines, startSession
 } from './chat.js';
 import * as chatNs from './chat.js';
-import { cfg, guildCfg, saveState, state } from './state.js';
+import { cfg, flushState, guildCfg, saveState, state } from './state.js';
+import { createAlertDispatcher } from './alerts.js';
+import { setAlertSink } from './alert-sink.js';
+import {
+  BACKUP_INTERVAL_MS, backupDue, createBackup, markBackupDone
+} from './backup.js';
+import { recoverOnBoot } from './recovery.js';
+import { startDashboard } from './dashboard.js';
+import { createDashboardAdapter } from './dashboard-adapter.js';
 import {
   noteMemberJoined, refresh, start as startAutopilot, stop as stopAutopilot
 } from './autopilot.js';
@@ -28,7 +41,11 @@ import {
 import { vcFarewell, vcGreeting } from './content.js';
 import { listGroups } from './config.js';
 import { applyMode, clamp, redactTokens } from './util.js';
-import { awakeRecords, startAlive, stopAlive, wakeBot } from './alive.js';
+import {
+  awakeRecords, setBotSchedule, setPresenceEnabled,
+  setScheduleForceOff, setSleepEnabled, sleepStates, startAlive,
+  stopAlive, wakeBot
+} from './alive.js';
 
 const mother = new Client({
   intents: [
@@ -63,8 +80,115 @@ chatNs.setVoicePresenceProvider?.(() => {
   return out;
 });
 
-const health = startHealth();
 setStats(() => ({ online: live.size, total: store.all().length, inVoice: connections.size }));
+
+// Health alerts (v3.2.0): the ONE unprompted DM — mother DMs the
+// owner (dispatcher enforces owner-only) when a bot dies, a token
+// or intent breaks, sends keep failing, state corrupts, or a
+// backup fails. Wired before spawnAll so boot failures alert too;
+// army/chat/commands raise through the alert sink (no cycles).
+const alertDispatcher = createAlertDispatcher({
+  state,
+  ownerId: config.ownerId,
+  send: async (ownerId, text) => {
+    const user = await mother.users.fetch(ownerId);
+    await user.send(text);
+  },
+  save: flushState
+});
+setAlertSink(alertDispatcher);
+
+// Dashboard vs health port: with DASHBOARD_TOKEN set (min 12
+// chars) the dashboard owns PORT and serves /health itself, so
+// Railway's healthcheck still passes with one server. A distinct
+// DASHBOARD_PORT runs both (local dev). No token = health only.
+const dashboardAdapter = createDashboardAdapter({
+  state,
+  store,
+  liveIds: () => new Set(live.keys()),
+  asleepIds: () => new Set(
+    [...sleepStates([...live.keys()]
+      .map((id) => store.byId(id)).filter(Boolean)).values()]
+      .filter((x) => x.asleep).map((x) => x.bot.id)),
+  inVoice: () => connections.size,
+  save: saveState,
+  refresh: () => { refresh(); enforceVoiceAllowlist(); },
+  setPresenceEnabled,
+  setSleepEnabled,
+  setScheduleForceOff,
+  setBotSchedule,
+  onBotPatch: async (rec, entry) => {
+    if (entry.enabled === false && live.has(rec.id)) kill(rec);
+    else if (entry.enabled === true && !live.has(rec.id)) {
+      await spawn(rec).catch((e) => log.warn('dashboard spawn', e.message));
+    }
+    if (entry.listener !== undefined) {
+      const client = live.get(rec.id);
+      if (client) {
+        if (!entry.listener) detachEars(client);
+        else if (connections.has(client.user.id)) attachEars(client, rec);
+      }
+    }
+  }
+});
+const dashboardToken = String(process.env.DASHBOARD_TOKEN ?? '').trim();
+let dashboard = null;
+let health = null;
+if (dashboardToken && dashboardToken.length >= 12) {
+  dashboard = startDashboard({
+    env: { ...process.env, PORT: process.env.PORT ?? String(config.port) },
+    adapter: dashboardAdapter,
+    logger: log
+  });
+  const dashPort = Number.parseInt(
+    process.env.DASHBOARD_PORT ?? process.env.PORT ?? config.port, 10);
+  if (dashPort !== config.port) health = startHealth();
+  else log.info(`dashboard owns :${config.port} (serves /health)`);
+} else {
+  if (dashboardToken) {
+    log.warn('dashboard off: DASHBOARD_TOKEN is too short (min 12 chars)');
+  } else log.info('dashboard off (set DASHBOARD_TOKEN to enable)');
+  health = startHealth();
+}
+
+// Rotating state backups: one on boot (after recovery), then a
+// due-check every BACKUP_INTERVAL_MS (6h). Failures alert owner.
+function runBackup(source) {
+  try {
+    flushState();
+    const result = createBackup({
+      dataDir: config.dataDir,
+      keep: state.backups?.keep ?? 10,
+      logger: log
+    });
+    if (result.ok) {
+      markBackupDone(state, { id: result.id });
+      flushState();
+      alertDispatcher.resolve('backup-failed', source);
+      log.info(`backup ${result.id} (${source})`);
+    } else {
+      log.warn(`backup failed (${source}): ${result.reason}`);
+      alertDispatcher.raise({
+        kind: 'backup-failed', subject: source, detail: result.reason
+      }).catch(() => {});
+    }
+    return result;
+  } catch (e) {
+    log.warn('backup', e.message);
+    alertDispatcher.raise({
+      kind: 'backup-failed', subject: source, detail: e.message
+    }).catch(() => {});
+    return { ok: false, reason: 'error' };
+  }
+}
+const digestTimer = setInterval(() => {
+  alertDispatcher.flushDigest().catch(() => {});
+}, 2 * 60_000);
+digestTimer.unref?.();
+const backupTimer = setInterval(() => {
+  if (backupDue(state)) runBackup('auto');
+}, BACKUP_INTERVAL_MS);
+backupTimer.unref?.();
 
 // Mother-side Discord identity refresh for army bots. Mother has
 // GuildMembers even when an army app does not (intent tier >= 1),
@@ -166,12 +290,49 @@ mother.once(Events.ClientReady, async () => {
   ensureV3State(state, { now: Date.now() });
   await mother.application.commands.set([cmd.toJSON(), configCmd.toJSON()]);
   store.importBootstrap(config.bootstrap);
+  registerArmyBotIds([mother.user.id]); // ears never transcribe mother
   await spawnAll();
   sweepArmyIdentity(); // real Discord names/nicknames into the store
   const following = restoreFollowers();
   if (following) log.info(`followers restored: ${following}`);
   startAutopilot(mother, () => followers.size > 0);
   startAlive(); // rotating statuses + sleep schedule
+
+  // Corrupt-file fallbacks that happened during store load.
+  for (const event of drainStoreRecoveryEvents()) {
+    alertDispatcher.raise({
+      kind: event.kind ?? 'state-corrupt',
+      subject: event.subject ?? 'state.json',
+      detail: event.detail ?? null
+    }).catch(() => {});
+  }
+
+  // Crash recovery: fresh pack/debate/game/convo sessions resume
+  // their remaining plan lines; stale ones get one dry close
+  // line; ancient/complete ones drop silently. Background — line
+  // pacing must not block interactions.
+  const recovery = recoverOnBoot(state);
+  flushState();
+  if (recovery.resume.length || recovery.close.length
+    || recovery.skippedSteps.length) {
+    log.info(`recovery: ${recovery.resume.length} session(s) resuming, `
+      + `${recovery.close.length} closing, `
+      + `${recovery.skippedSteps.length} step(s) skipped (at-most-once)`);
+  }
+  const fetchChannel = async (channelId) =>
+    mother.channels.fetch(channelId).catch(() => null);
+  (async () => {
+    await sendRecoveryCloseLines({ close: recovery.close, fetchChannel });
+    const resumed = await resumeRecoverySessions({
+      resume: recovery.resume, clients: live, fetchChannel
+    });
+    if (resumed.lines) {
+      log.info(`recovery: resumed ${resumed.resumed} session(s), `
+        + `${resumed.lines} line(s) sent`);
+    }
+  })().catch((e) => log.warn('recovery resume', e.message));
+
+  runBackup('boot');
 });
 
 mother.on(Events.InteractionCreate, async (i) => {
@@ -558,10 +719,14 @@ const shutdown = async (sig) => {
   stopAutopilot();
   stopAlive();
   ensureV3State(state, { now: Date.now() });
-  saveState();
+  flushState();
+  clearInterval(digestTimer);
+  clearInterval(backupTimer);
   killAll();
   await new Promise((r) => setTimeout(r, 1500));
-  mother.destroy(); health.close();
+  mother.destroy();
+  health?.close();
+  await dashboard?.close().catch(() => {});
   process.exit(0);
 };
 process.on('SIGTERM', () => shutdown('SIGTERM'));

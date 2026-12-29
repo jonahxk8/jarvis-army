@@ -2,9 +2,11 @@ import { Client, Events, GatewayIntentBits, Partials } from 'discord.js';
 import { config, log } from './core.js';
 import { store } from './store.js';
 import {
-  connections, currentVoiceChannel, destroyPlayer, getPlayer, join, leave,
-  listen, speak, unlisten, voiceProfileForBot
+  capSpokenReply, connections, currentVoiceChannel, destroyPlayer,
+  getPlayer, join, leave, listen, registerArmyBotIds, speak, unlisten,
+  voiceProfileForBot
 } from './voice.js';
+import { raiseAlert, resolveAlert } from './alert-sink.js';
 import { maySpeak, think } from './brain.js';
 import {
   contextStore, handleMemberJoin, onMessage as chatMessage, setResponderPool
@@ -279,6 +281,20 @@ export async function spawn(rec, retries = 3) {
         getPlayer(client.user.id);
         live.set(rec.id, client);
         registerBot(client, rec);
+        registerArmyBotIds([client.user.id]);
+        // Health alerts: a clean spawn resolves death/token issues.
+        // Landing on a fallback intent tier means an intent really
+        // is revoked in the dev portal — raise that instead.
+        resolveAlert('bot-died', rec.label);
+        resolveAlert('token-invalid', rec.label);
+        if (tier > 0) {
+          raiseAlert({
+            kind: 'intent-revoked', subject: rec.label,
+            detail: tier === 1
+              ? 'running without GuildMembers intent'
+              : 'running without Message Content intent'
+          });
+        } else resolveAlert('intent-revoked', rec.label);
         log.info(limited
           ? `online (limited, no Message Content intent): ${rec.label} — guild chat is mother-driven for this bot, mentions/DMs direct; enable Message Content in the Developer Portal + restart for direct guild chat`
           : membersLimited
@@ -313,8 +329,23 @@ export async function spawn(rec, retries = 3) {
           continue;
         }
         store.update(rec.id, { lastError: redactTokens(e.message).slice(0, 200) });
-        if (/invalid|unauthori/i.test(e.message)) { store.update(rec.id, { enabled: false }); throw e; }
-        if (attempt === retries) throw e;
+        if (/invalid|unauthori/i.test(e.message)) {
+          store.update(rec.id, { enabled: false });
+          raiseAlert({
+            kind: 'token-invalid', subject: rec.label,
+            detail: 'login rejected; bot disabled until a new token is added'
+          });
+          throw e;
+        }
+        if (attempt === retries) {
+          raiseAlert({
+            kind: isDisallowedIntentsError(e)
+              ? 'intent-revoked' : 'bot-died',
+            subject: rec.label,
+            detail: redactTokens(e.message).slice(0, 160)
+          });
+          throw e;
+        }
         const wait = 2000 * 3 ** (attempt - 1);
         log.warn(`${rec.label}: ${e.message} — retry ${wait}ms`);
         await sleep(wait);
@@ -401,13 +432,47 @@ export function attachEars(client, rec) {
   if (guildId && channelId && !voiceGate(state, guildId, channelId)) {
     return false;
   }
-  return listen(client, async ({ member, text, channelId: heardIn, guildId: heardGuild }) => {
-    if (isAsleep(rec.id)) return; // sleeping bots don't hear/reply
+  // Routing pool for voice.js: every live bot with identity +
+  // in-VC/awake flags, so "zo you there" routes to zo (who answers
+  // in zo's own voice) even when another bot transcribed it.
+  const botMeta = (r, c) => ({
+    id: r.id, label: r.label, displayName: r.displayName,
+    aliases: r.aliases ?? [],
+    discordUsername: r.discordUsername ?? c?.user?.username ?? null,
+    discordDisplayName: r.discordDisplayName
+      ?? c?.user?.globalName ?? null,
+    nicknamesByGuild: r.nicknamesByGuild ?? {},
+    listener: Boolean(r.listener),
+    inChannel: Boolean(c) && currentVoiceChannel(c) === channelId,
+    awake: !isAsleep(r.id)
+  });
+  return listen(client, async ({
+    member, text, replyText, route,
+    channelId: heardIn, guildId: heardGuild
+  }) => {
     const gid = heardGuild ?? (heardIn ? voiceGuildOf(heardIn) : null);
     if (gid && heardIn && !voiceGate(state, gid, heardIn)) return;
+    // Who answers: the routed target when it is another live bot
+    // in this VC (think + speak as THAT bot, its voice profile);
+    // otherwise the listening bot whose handler ran.
+    let speakClient = client;
+    let speakRec = rec;
+    const targetId = route?.targetIds?.[0] ?? null;
+    if (targetId && String(targetId) !== String(rec.id)) {
+      const targetClient = live.get(targetId);
+      const targetRec = store.byId(targetId);
+      if (targetClient && targetRec
+        && currentVoiceChannel(targetClient) === heardIn
+        && !isAsleep(targetId)) {
+        speakClient = targetClient;
+        speakRec = targetRec;
+      }
+    }
+    if (isAsleep(speakRec.id)) return; // sleeping bots don't reply
     const contextId = `voice:${heardIn ?? 'unknown'}`;
     const speaker = member?.displayName ?? 'someone';
     const lower = String(text ?? '').toLowerCase();
+    const heard = String(replyText ?? text ?? '').trim() || text;
     try {
       contextStore.record(contextId, { speaker, text, bot: false });
 
@@ -418,10 +483,10 @@ export function attachEars(client, rec) {
             : /narrator|previously on/.test(lower) ? 'narrator'
               : /soundboard|record scratch/.test(lower) ? null : undefined;
       if (bitKind !== undefined
-        && Date.now() - (soundboardAt.get(rec.id) ?? 0) > 2 * 60_000) {
-        soundboardAt.set(rec.id, Date.now());
-        speak(client, soundboardBits(Math.random, bitKind).text,
-          voiceProfileForBot(rec), { channelId: heardIn, guildId: gid });
+        && Date.now() - (soundboardAt.get(speakRec.id) ?? 0) > 2 * 60_000) {
+        soundboardAt.set(speakRec.id, Date.now());
+        speak(speakClient, soundboardBits(Math.random, bitKind).text,
+          voiceProfileForBot(speakRec), { channelId: heardIn, guildId: gid });
         return;
       }
 
@@ -435,25 +500,26 @@ export function attachEars(client, rec) {
             .filter((c) => currentVoiceChannel(c) === heardIn)
             .map((c) => store.byId(c.jarvis?.id)?.label).filter(Boolean)];
         for (const line of voiceGameLines(gameKind, cast).slice(0, 3)) {
-          speak(client, line, voiceProfileForBot(rec),
+          speak(speakClient, line, voiceProfileForBot(speakRec),
             { channelId: heardIn, guildId: gid });
         }
         return;
       }
       if (/say something|its quiet|too quiet|silence/.test(lower)
         && systemEnabled(state, 'voiceLife')) {
-        speak(client, vcSilencePrompt(), voiceProfileForBot(rec),
+        speak(speakClient, vcSilencePrompt(), voiceProfileForBot(speakRec),
           { channelId: heardIn, guildId: gid });
         return;
       }
 
       const mood = systemEnabled(state, 'advanced')
-        ? moodFor(state, rec.id).mood : null;
+        ? moodFor(state, speakRec.id).mood : null;
       const vibe = state.channels?.[heardIn]?.vibe ?? 'normal';
-      let reply = await think(rec, {
+      let reply = await think(speakRec, {
         speaker,
-        text,
-        others: store.all().filter((b) => b.id !== rec.id).map((b) => b.label),
+        text: heard,
+        others: store.all()
+          .filter((b) => b.id !== speakRec.id).map((b) => b.label),
         contextId,
         mood: mood && mood !== 'neutral' ? mood : null,
         vibe,
@@ -463,28 +529,40 @@ export function attachEars(client, rec) {
       if (systemEnabled(state, 'slangLearning')) {
         reply = maybeSlangInsert(reply, state, Math.random, 0.06);
       }
-      contextStore.record(contextId, { speaker: rec.label, text: reply, bot: true });
-      speak(client, reply, voiceProfileForBot(rec),
+      reply = capSpokenReply(reply);
+      if (!reply) return;
+      contextStore.record(contextId,
+        { speaker: speakRec.label, text: reply, bot: true });
+      speak(speakClient, reply, voiceProfileForBot(speakRec),
         { channelId: heardIn, guildId: gid });
 
       // Other bots in THIS vc may chime in (cap 2, budget via maySpeak).
       let chimed = 0;
       for (const [id, other] of live) {
         if (chimed >= 2) break;
-        if (id === rec.id) continue;
+        if (id === speakRec.id) continue;
         if (currentVoiceChannel(other) !== heardIn) continue;
         const orec = store.byId(id);
         if (!orec || isAsleep(id)) continue;
         if (!orec.listener && Math.random() > 0.35) continue;
         if (!maySpeak(orec, 12000)) continue;
         chimed++;
-        speak(other, await think(orec, {
-          speaker: rec.label, text: reply, contextId, vibe,
+        speak(other, capSpokenReply(await think(orec, {
+          speaker: speakRec.label, text: reply, contextId, vibe,
           ownerTrends: state.trends ?? []
-        }), voiceProfileForBot(orec),
+        })), voiceProfileForBot(orec),
         { channelId: heardIn, guildId: gid, priority: -1 });
       }
     } catch (e) { log.error('brain', e.message); }
+  }, {
+    bot: botMeta(rec, client),
+    getBots: () => [...live.entries()]
+      .map(([id, c]) => {
+        const r = store.byId(id);
+        return r ? botMeta(r, c) : null;
+      })
+      .filter(Boolean),
+    isAwake: (bot) => !isAsleep(bot?.id ?? rec.id)
   });
 }
 

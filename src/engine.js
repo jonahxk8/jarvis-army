@@ -2108,7 +2108,22 @@ export function generateReply(ctx = {}) {
     && text === stripDelimiter(winner.text)
     ? arr(winner.parts).flatMap((part) => splitDelimiterParts(part))
     : [text];
-  const parts = rawParts.map(stylePart).filter(Boolean);
+  const styledParts = rawParts.map(stylePart).filter(Boolean);
+  // Longer-memory callback (memory-long.js, via brain): the line
+  // arrives pre-gated (topic returned, cooldowns, probability), so
+  // the engine only re-checks the hard voice rules — never on
+  // support, greetings/social (topicLocked), or short messages —
+  // then prepends it as its own part.
+  const memoryLine = typeof ctx.memoryCallbackLine === 'string'
+    ? stripDelimiter(ctx.memoryCallbackLine).trim().slice(0, 120) : '';
+  const memoryCallback = memoryLine && !r.support && !r.topicLocked
+    && r.inputWords >= 4
+    && !['greeting', 'thanksReply', 'signoff', 'venting', 'reactSad',
+      'encouragement'].includes(winner.category)
+    && isCleanLine(memoryLine)
+    ? memoryLine : null;
+  const parts = memoryCallback
+    ? [memoryCallback, ...styledParts] : styledParts;
   const styled = parts.join(' ') || stylePart(text) || 'real';
 
   let dialogue = r.dialogue;
@@ -2132,6 +2147,7 @@ export function generateReply(ctx = {}) {
     perception: r.perception,
     dialogue,
     parts: parts.length ? parts : [styled],
+    memoryCallback,
     candidates: ranked.slice(0, 8)
   };
 }

@@ -1,6 +1,6 @@
 # jarvis-army
 
-**v3.1.0** — one "mother" Discord bot that commands a pool of other
+**v3.2.0** — one "mother" Discord bot that commands a pool of other
 bots: the army. Every army bot runs the JARVIS persona
 (`persona/jarvis.md`) — normal group-chat voice, not a butler — with
 its own label, voice pitch, and a real personality (one of 10
@@ -28,6 +28,44 @@ Voice rule, hard: dry, short, lowercase-ish, a little mean, funny
 because understated and specific. No brand-account energy, no
 motivational poster lines, no forced meme-speak, no emoji spam.
 `test/corny.test.js` audits every line bank against that rule.
+
+## What's new in v3.2.0
+
+Memory, ears, schedules, and not dying silently:
+
+- **Long-term memory** (`src/memory-long.js`): people's takes,
+  inside jokes, and running bits kept for weeks, decayed by
+  relevance (recency × references), called back sparingly when a
+  topic returns. Support/venting turns record nothing, sensitive
+  content is refused, `jarvis forget me` wipes it, owner reads it
+  with `!memory @user`.
+- **Free-AI polish + VC ears**: sharper factual/debate answers on
+  the free stack (below), and bots in VC hear you (Groq Whisper,
+  free tier), route by name-call — "zo you there" gets zo answering
+  in zo's own TTS voice — with echo guards so bots never transcribe
+  themselves. `!listen <bot>|all|off|<bot> off`.
+- **Per-bot schedules** (`!schedule <bot> 18-2`): on-duty windows
+  on top of sleep windows. Off-duty bots read as asleep, the
+  night-watch guard drafts one only if *every* bot is off duty
+  (`!schedule guard off` disables even that), and you calling an
+  off-duty bot by name still gets a real reply.
+- **Crash recovery**: pack/debate/game/convo snapshot their line
+  plan and mark each step before/after sending. A restart resumes
+  the remaining lines (at-most-once — a step that may have landed
+  is skipped, never repeated); stale sessions get one dry close
+  line instead of resuming a dead bit.
+- **Health alerts** (`!alerts on|off|test|status`): the one
+  exception to DM-replies-only — mother DMs *you* when a bot dies,
+  a token/intent breaks, sends keep failing, state corrupts, or a
+  backup fails. Max 1 DM per issue per hour, the rest digest.
+- **Backups** (`!backup now|list|restore <id>|confirm <token>|cancel`):
+  rotating snapshots of `state.json` + `tokens.json` (raw bytes —
+  encrypted stays encrypted) on boot + every 6h, keeping 10.
+  Corrupt state auto-falls-back to the newest readable backup.
+  Restore needs a confirm token and restarts the process.
+- **Web dashboard** (optional, `DASHBOARD_TOKEN`): clean dark
+  single page + JSON API mirroring the `/config` panel categories.
+  Off unless the token is set; see Dashboard below.
 
 ## What's new in v3.1.0
 
@@ -290,6 +328,9 @@ seamlessly when everything is spent. `!doctor` shows today's usage.
 **Recommended stack:** Groq (chat rotation + Whisper ears, one key)
 + Gemini Flash-Lite (volume).
 
+### Optional: free AI answers + VC ears (Groq)
+The bots run 100% free on the built-in local engine — no key needed. For sharper factual answers, debate replies, and bots hearing you in VC, add a free Groq key. No card: 1. console.groq.com sign in. 2. API Keys → Create API Key. 3. Railway → Variables: GROQ_API_KEY=<key>, AI_MODE=free. 4. Redeploy; !doctor should say free ai ready. Rotates models under daily budgets, falls back local, resets 00:00 UTC. AI_MODE=off = zero AI calls even with keys.
+
 ```bash
 AI_MODE=free
 GROQ_API_KEY=...      # gpt-oss-120b, qwen3.8-27b, gpt-oss-20b (~100 req/day each) + Whisper STT (~100/day)
@@ -312,6 +353,77 @@ No paid anything, no card, never required. `AI_MODE=off` (default)
 = no AI calls at all, even with keys set. ElevenLabs/OpenAI TTS keys
 are paid/optional and only used if you deliberately set them;
 default TTS is free.
+
+## Web dashboard (optional)
+
+Off unless `DASHBOARD_TOKEN` is set. A clean minimal dark single
+page + JSON API (`GET/POST /api/settings`) mirroring the `/config`
+panel categories: global toggles (presence/sleep/interaction/chat
+speed/schedule guard), automation, system kill switches, per-
+channel settings, guild welcome + channel allowlist, and per-bot
+enabled/listener/schedule/pitch. Groups/presets/status are
+read-only. Writes go through the same setters as the panel, so
+dashboard and Discord never disagree. Bot tokens can never leak
+through it — responses are allowlist-sanitized.
+
+Setup:
+
+1. Pick a long random token (**at least 12 characters — use way
+   more**) and set `DASHBOARD_TOKEN` in Railway → Variables.
+   **Never share it**: anyone with the token can change army
+   settings (same trust level as your owner commands).
+2. Redeploy. With the token set, the dashboard owns `PORT` and
+   serves `/health` itself, so Railway's healthcheck still passes
+   with one server. (`DASHBOARD_PORT` exists for local dev when
+   `PORT` is taken; on Railway leave it unset.)
+3. Railway → service → Settings → Networking: enable **public
+   networking** / generate a domain, then open it and log in with
+   the token. Without public networking the dashboard is running
+   but unreachable from your browser.
+4. Auth is the token (login form → HttpOnly session cookie, or
+   `Authorization: Bearer <token>` for the API), constant-time
+   compared, login rate-limited, writes CSRF-protected.
+   `DASHBOARD_SECURE_COOKIE=1` forces the Secure cookie flag
+   behind a proxy that doesn't forward `x-forwarded-proto`.
+
+No token (or a too-short one) = dashboard off, plain `/health`
+server on `PORT` as before. `!doctor` and the boot log say which
+mode you're in (never the token itself).
+
+## Backups, alerts, schedules, memory, ears
+
+- **Backups** live in `DATA_DIR/backups/<id>/` (raw copies of
+  `state.json` + `tokens.json` + a hash manifest; if `TOKENS_KEY`
+  is set the token copy stays encrypted). Taken on boot and every
+  6h, keeping the newest 10. `!backup now` snapshots immediately,
+  `!backup list` shows them, `!backup restore <id>` issues a
+  6-char confirm token (5m, single-use), `!backup confirm <token>`
+  restores (after a pre-restore safety backup) and **restarts the
+  process** to load the restored files — Railway's restart policy
+  brings it back. If `state.json`/`tokens.json` ever corrupts,
+  boot auto-falls-back to the newest readable backup, keeps the
+  corrupt copy aside, and alerts you.
+- **Alerts**: `!alerts on|off|test|status`. Mother DMs only the
+  owner, only for: bot died/failed to spawn, token invalid, intent
+  revoked, repeated send failures, corrupt state, failed backup.
+  One DM per issue per hour; further issues batch into a digest.
+  This is the sole exception to "bots never start a DM".
+- **Schedules**: `!schedule <bot> 18-2` (also `9-17`, split shifts
+  `9-12,18-2`, `6pm-2am`, `always`, `off`, `clear`), `!schedule
+  list`, `!schedule guard off|on`. Times are `SLEEP_TZ` local.
+  Off-duty = asleep for banter/games/pack/VC, but the owner
+  calling that bot by name/mention/DM still gets a real reply.
+  The `/config` presence page shows every bot's schedule + the
+  guard toggle; the dashboard can edit schedules too.
+- **Long memory**: `!memory @user` shows what the army remembers
+  long-term about someone (takes/bits/jokes/phrases, relevance,
+  age). Recorded only from allowed channels, never from commands,
+  bots, or support/venting turns. `jarvis forget me` wipes it.
+- **Ears**: `!listen <bot>|all|off|<bot> off` (needs `AI_MODE=free`
+  + `GROQ_API_KEY`, above). One bot transcribes each utterance;
+  name-calls route to that bot in VC, who answers in its own
+  voice, short. Bots never transcribe each other or themselves.
+  `!doctor`'s ears line says exactly what's missing when off.
 
 ## Trends, niches & pack mode
 
@@ -583,7 +695,7 @@ npm start
 | `BOOTSTRAP_TOKENS` | no | Seed the pool on boot: `label:token,label2:token2` |
 | `PREFIX` | no | Prefix-command prefix, default `!` (multi-char works) |
 | `DATA_DIR` | no | Where `tokens.json`/`state.json` live, default `./data` |
-| `PORT` | no | Health endpoint port, default `8080` |
+| `PORT` | no | Health endpoint port, default `8080`. With `DASHBOARD_TOKEN` set the dashboard owns `PORT` and serves `/health` |
 | `MAX_BOTS` | no | Pool cap, default `40` |
 | `JOIN_STAGGER_MS` | no | Delay between bot logins/joins, default `1200` |
 | `BOOT_GRACE_MS` | no | Wait before spawning the pool on boot, default `3000` |
@@ -593,6 +705,9 @@ npm start
 | `ROOM_QUESTION_WAIT_MS` | no | How long bots wait before answering a question to the room, default 30s |
 | `GAME_COOLDOWN_MS` | no | Per-channel game cooldown, default 60s |
 | `SLEEP_TZ` | no | Sleep-schedule timezone (IANA name), default `America/Los_Angeles` |
+| `DASHBOARD_TOKEN` | no | Enables the web dashboard. Min 12 chars, long random string, never share. Unset/short = dashboard off |
+| `DASHBOARD_PORT` / `DASHBOARD_HOST` | no | Dashboard bind override (local dev; on Railway leave unset so it owns `PORT`). Host default `0.0.0.0` |
+| `DASHBOARD_SECURE_COOKIE` | no | `1` forces Secure session cookie behind a proxy |
 | `LOG_LEVEL` | no | `error` / `warn` / `info` / `debug` |
 
 ## Railway deploy
@@ -764,7 +879,7 @@ bots means pasting raw tokens.
 | `!leave` | Everyone out of voice |
 | `!vcfollow [off]` | Army follows you between voice channels (survives restarts) |
 | `!vcmute` / `!vcunmute` | Server-mute/unmute the army here |
-| `!listen <label\|all\|off>` | Ears on/off; applies immediately if already in voice |
+| `!listen <label\|all\|off\|<label> off>` | Ears on/off per bot or all; applies immediately if already in voice. Needs `AI_MODE=free` + `GROQ_API_KEY`; name-calls in VC route to that bot's own voice |
 | `!say <label> <words>` | Make one bot speak |
 | `!mock [words]` | Up to 8 bots repeat the last message (or your words) in voice |
 | `!chat [@user] [label]` / `!endchat` | Pin/unpin a bot to a person here |
@@ -794,6 +909,12 @@ bots means pasting raw tokens.
 | `!wake <bot\|all>` | Wake a sleeping bot (until its next window) |
 | `!welcome [#channel\|on\|off\|test]` | Welcome squad per server: greet channel (default system channel), toggle, preview. Joins batched, raid-safe |
 | `!repeat [on\|off\|rate <0-1>]` | Repeat mode in this channel: bots echo people with a twist. Default on at 8%; pings/links/long/slur messages never echo |
+| `!memory @user` | Long-term memory for one person: takes/bits/jokes, relevance, age (`jarvis forget me` wipes it) |
+| `!alerts on\|off\|test\|status` | Owner health DMs (bot down, dead token, lost intent, send failures, corrupt state, failed backup); 1 DM/issue/hour + digest |
+| `!backup now\|list` | Snapshot state+tokens now (auto on boot + every 6h, keeps 10) / list backups |
+| `!backup restore <id>` / `!backup confirm <token>` / `!backup cancel` | Restore with confirm token; takes a safety backup first, then restarts the process |
+| `!schedule <bot> 18-2\|9-12,18-2\|always\|off\|clear` | Per-bot on-duty window (`SLEEP_TZ`); off-duty reads as asleep, owner name-call still answers |
+| `!schedule list` / `!schedule guard off\|on` | Every bot's schedule + guard state / guard off = no night-watch draft when all off duty |
 | `!quiet` | Panic switch: sessions, convos, games, followers, interaction, modes, autojoin, interventions/events all off, everyone leaves voice — bots stay online |
 
 ### Renaming bots
@@ -822,6 +943,9 @@ original username. `!rename <old> reset` clears the nickname.
   bots — interaction grants no commands.
 - Keep the deployment at one replica and keep `DATA_DIR` on a private
   volume.
+- `DASHBOARD_TOKEN` is a password for your army settings. Long,
+  random, never shared, never committed. Unset it to turn the
+  dashboard off entirely.
 
 ## Development
 

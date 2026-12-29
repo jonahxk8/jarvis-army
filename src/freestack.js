@@ -148,6 +148,15 @@ export function createFreeStack({
           onEvent?.({ type: 'rate-limited', provider: p.id, model: m.model });
           continue;
         }
+        if (r.status === 401 || r.status === 403) {
+          // Bad/revoked key: retrying every message just burns the
+          // other models' turns. Park it for the day; !doctor's
+          // aiDoctorInfo tells the owner what to fix.
+          state.exhausted[k] = true;
+          persist();
+          onEvent?.({ type: 'auth', provider: p.id, model: m.model, status: r.status });
+          continue;
+        }
         if (!r.ok) {
           persist();
           onEvent?.({ type: 'error', provider: p.id, model: m.model, status: r.status });
@@ -169,7 +178,103 @@ export function createFreeStack({
     return null;
   }
 
-  return { tryChat, status, candidates: () => candidates().length };
+  // Requests left today across the stack (Infinity if any model is
+  // unlimited). For !doctor / aiDoctorInfo.
+  function remaining() {
+    rollDay();
+    let total = 0;
+    for (const p of providers) {
+      for (const m of p.models) {
+        if (spent(p, m)) continue;
+        if (!m.budget) return Infinity;
+        total += Math.max(0, m.budget - used(p, m));
+      }
+    }
+    return total;
+  }
+
+  return {
+    tryChat, status, remaining,
+    candidates: () => candidates().length,
+    available: () => candidates().length > 0
+  };
+}
+
+// The one place AI_MODE is interpreted: 'free' is the only opt-in,
+// anything else (unset, 'off', typos) means OFF and providers are
+// not even built — keys sitting in env change nothing. core.js
+// currently inlines this; coordinator can swap it for this helper
+// so config, doctor and tests can never disagree.
+export const AI_KEY_ENVS = Object.freeze([
+  'GROQ_API_KEY', 'GEMINI_API_KEY', 'OPENROUTER_API_KEY',
+  'LLM_BASE_URL', 'LLM_API_KEY', 'LLM_MODEL'
+]);
+
+export function resolveAiConfig(env = process.env) {
+  const mode = String(env?.AI_MODE ?? 'off').trim().toLowerCase() === 'free'
+    ? 'free' : 'off';
+  const keysPresent = AI_KEY_ENVS.filter((k) => env?.[k]);
+  return {
+    mode,
+    keysPresent,
+    providers: mode === 'free' ? providersFromEnv(env) : []
+  };
+}
+
+// Plain-string diagnosis for !doctor: exactly what is missing, in
+// owner language, never a key value. Accepts any mix of
+// { env } / { mode, providers, status } so commands.js can pass
+// live config + aiStackStatus() and tests can pass raw env.
+// -> { ok, mode, missing: [..], lines: [..] }
+// ok = a free-AI call would actually be attempted right now.
+export function aiDoctorInfo({ env = null, mode = null, providers = null, status = null } = {}) {
+  const resolved = env ? resolveAiConfig(env) : null;
+  const aiMode = mode ?? resolved?.mode ?? 'off';
+  const provs = providers ?? resolved?.providers ?? [];
+  const keysPresent = resolved?.keysPresent
+    ?? (provs.length ? ['(configured)'] : []);
+
+  if (aiMode !== 'free') {
+    return {
+      ok: false, mode: 'off',
+      missing: keysPresent.length ? ['AI_MODE=free'] : ['AI_MODE=free', 'a free key (GROQ_API_KEY)'],
+      lines: keysPresent.length
+        ? [`ai off — AI_MODE is not "free", so ${keysPresent.join(', ')} present but unused, zero ai calls, local slang brain only`,
+           'to enable free ai: set AI_MODE=free (Railway → Variables) and redeploy']
+        : ['ai off — local slang brain only, 100% free, no key needed',
+           'optional free ai: get a key at console.groq.com, set GROQ_API_KEY + AI_MODE=free, redeploy']
+    };
+  }
+  if (!provs.length) {
+    return {
+      ok: false, mode: 'free',
+      missing: ['GROQ_API_KEY (or GEMINI_API_KEY / OPENROUTER_API_KEY / LLM_*)'],
+      lines: ['AI_MODE=free but no free key configured — local slang brain covering',
+        'fix: free key at console.groq.com → set GROQ_API_KEY in Railway → Variables → redeploy']
+    };
+  }
+  const rows = Array.isArray(status) ? status : [];
+  const totalBudget = provs.flatMap((p) => p.models)
+    .reduce((n, m) => n + (m.budget || 0), 0);
+  const names = provs.map((p) => `${p.id} (${p.models.length} model${p.models.length === 1 ? '' : 's'})`).join(' + ');
+  if (rows.length && rows.every((r) => r.exhausted)) {
+    return {
+      ok: false, mode: 'free',
+      missing: ['daily free budget (resets 00:00 UTC)'],
+      lines: [`free ai budget spent for today — ${names}, all models exhausted/rate-limited, local slang brain covering`,
+        'budgets reset at 00:00 UTC; add GEMINI_API_KEY for a second free stack if it runs dry early']
+    };
+  }
+  const left = rows.length
+    ? rows.reduce((n, r) => n + (r.exhausted || !r.budget
+      ? 0 : Math.max(0, r.budget - r.used)), 0)
+    : null;
+  return {
+    ok: true, mode: 'free', missing: [],
+    lines: [`free ai ready — ${names}, ~${totalBudget} req/day`
+      + (left !== null ? `, ~${left} left today` : '')
+      + ', local slang fallback when spent']
+  };
 }
 
 // One-line summary for !doctor / logs. Never includes keys.

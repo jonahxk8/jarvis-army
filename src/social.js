@@ -13,7 +13,11 @@ export const MAX_PEOPLE = 1000;
 const MAX_TRAITS = 8; // likes / dislikes / topics each
 const MAX_JOKES = 5;
 
-const SENSITIVE = /\b(password|passwd|ssn|social security|credit card|debit card|bank account|routing number|home address|my address|phone number|email|diagnosed|medication|prescription|therapy|depression|anxiety disorder|hospital|pregnant|salary is|i make \$|born in|my birthday is|i'?m \d{1,2} years old|i am \d{1,2} years old)\b|[\w.+-]+@[\w-]+\.[\w.]+|\b\d{3}[- ]\d{3}[- ]\d{4}\b|\b\d{4}[- ]\d{4}[- ]\d{4}[- ]\d{4}\b/i;
+// Refused at the door everywhere memory is written (social, lore
+// callers, memory-long): credentials, contact/address/school, health,
+// money, age/birthday, crisis content. Widening this only ever
+// refuses MORE storage; nothing here gates replying.
+const SENSITIVE = /\b(password|passwd|ssn|social security|credit card|debit card|bank account|routing number|home address|my address|phone number|email|diagnosed|medication|prescription|therapy|depression|anxiety disorder|hospital|pregnant|salary is|i make \$|born in|my birthday is|i'?m \d{1,2} years old|i am \d{1,2} years old|kill myself|killing myself|end it all|self[- ]?harm|suicid\w*|i live (in|at|near)|my (house|home|school|real name|actual name) is|go to school at)\b|[\w.+-]+@[\w-]+\.[\w.]+|\b\d{3}[- ]\d{3}[- ]\d{4}\b|\b\d{4}[- ]\d{4}[- ]\d{4}[- ]\d{4}\b|\b\d{1,5}\s+[a-z]+(?:\s+[a-z]+)?\s+(street|st|avenue|ave|road|rd|drive|dr|lane|ln|boulevard|blvd)\b/i;
 
 export const isSensitive = (text) => SENSITIVE.test(String(text ?? ''));
 

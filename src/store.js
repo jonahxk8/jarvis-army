@@ -5,6 +5,8 @@ import { config, log } from './core.js';
 import { cleanLabel, uniqueLabel } from './util.js';
 import { normalizePersonality } from './personality.js';
 import { normalizeVoiceProfile } from './voice-profile.js';
+import { recoverFileFromBackups } from './backup.js';
+import { normalizeSchedule } from './schedule.js';
 
 // Real Discord identity (username / global display name / per-guild
 // nicknames) is captured from Discord itself — see army.js
@@ -57,11 +59,56 @@ export const unseal = (raw) => {
   return JSON.parse(Buffer.concat([d.update(Buffer.from(body, 'base64')), d.final()]).toString());
 };
 
+// Corrupt-file recoveries that happened during load, for the
+// coordinator to drain on boot into health alerts (alerts state
+// lives in state.json, which may itself be the recovered file,
+// so store.js cannot raise the alert directly). Entries carry
+// names/ids only — never file contents.
+export const storeRecoveryEvents = [];
+export const drainStoreRecoveryEvents = () =>
+  storeRecoveryEvents.splice(0, storeRecoveryEvents.length);
+
+export const storeDir = () => DIR;
+export const storeFilePath = (name) =>
+  path.join(DIR, path.basename(String(name)));
+
+// Raw sealed-blob access for backups: bytes in/out exactly as on
+// disk, no decrypt, no parse, no logging of contents.
+export function readRawStore(name) {
+  const f = storeFilePath(name);
+  return fs.existsSync(f) ? fs.readFileSync(f) : null;
+}
+
+export function writeRawStoreAtomic(name, raw) {
+  fs.mkdirSync(DIR, { recursive: true });
+  const f = storeFilePath(name);
+  const tmp = `${f}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+  fs.writeFileSync(tmp, raw, { mode: 0o600 });
+  fs.renameSync(tmp, f);
+}
+
 export function loadJson(name, fallback) {
   const f = path.join(DIR, name);
   if (!fs.existsSync(f)) return fallback;
   try { return { ...fallback, ...unseal(fs.readFileSync(f, 'utf8')) }; }
   catch (e) {
+    // Corrupt state auto-fallback (v3.2.0): newest readable backup
+    // of this exact file wins; the corrupt original is preserved
+    // aside by recoverFileFromBackups. Raw-byte copy — an
+    // encrypted tokens.json stays encrypted throughout.
+    try {
+      const recovered = recoverFileFromBackups({
+        dataDir: DIR, name, unseal, logger: log
+      });
+      if (recovered) {
+        storeRecoveryEvents.push({
+          kind: 'state-corrupt', subject: path.basename(String(name)),
+          detail: `restored from backup ${recovered.backupId}`,
+          backupId: recovered.backupId, at: Date.now()
+        });
+        return { ...fallback, ...recovered.value };
+      }
+    } catch { /* fall through to the preserve-and-start-empty path */ }
     // Never let the next save overwrite a store we failed to read
     // (corrupt file, wrong TOKENS_KEY...). Move it aside first so the
     // tokens in it are recoverable by hand.
@@ -118,6 +165,9 @@ for (const b of state.bots) {
   b.nicknamesByGuild = normalizeNicknamesByGuild(b.nicknamesByGuild);
   b.voice = normalizeStoredVoice(b.voice, b);
   if (b.voice?.pitch !== undefined) b.pitch = b.voice.pitch;
+  // Per-bot on-duty schedule (v3.2.0): null = always on duty.
+  // Garbage/hand-edited values normalize back to null.
+  b.schedule = normalizeSchedule(b.schedule ?? null);
 }
 const save = () => saveJson('tokens.json', state);
 
@@ -159,7 +209,7 @@ export const store = {
       // Filled in from Discord on spawn (army.refreshBotIdentity);
       // voice null = seeded voice profile until owner overrides.
       discordUsername: null, discordDisplayName: null,
-      nicknamesByGuild: {}, voice: null,
+      nicknamesByGuild: {}, voice: null, schedule: null,
       discordId: null, lastError: null
     };
     state.bots.push(rec); save(); return rec;
@@ -186,6 +236,9 @@ export const store = {
       }
       if (next.nicknamesByGuild !== undefined) {
         next.nicknamesByGuild = normalizeNicknamesByGuild(next.nicknamesByGuild);
+      }
+      if (next.schedule !== undefined) {
+        next.schedule = normalizeSchedule(next.schedule ?? null);
       }
       if (next.voice !== undefined) {
         next.voice = normalizeStoredVoice(next.voice, rec);

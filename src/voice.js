@@ -1,14 +1,25 @@
 import { Readable } from 'node:stream';
 import { spawn as spawnProc } from 'node:child_process';
-import ffmpegPath from 'ffmpeg-static';
-import googleTTS from 'google-tts-api';
-import prism from 'prism-media';
-import {
-  EndBehaviorType, NoSubscriberBehavior, StreamType, VoiceConnectionStatus,
-  createAudioPlayer, createAudioResource, entersState, joinVoiceChannel
-} from '@discordjs/voice';
 import { config, log } from './core.js';
 import { truncate } from './util.js';
+import { parseNameCalls } from './interact.js';
+
+// Heavy voice deps load defensively: the pure ears logic below
+// (routing, echo/VAD guards, rate limits) must stay importable in
+// tests without node_modules, and a missing native dep should
+// degrade to speak-only/text-only instead of crashing the army.
+// In production these are real dependencies and load normally.
+const ffmpegPath = await import('ffmpeg-static')
+  .then((m) => m.default ?? null).catch(() => null);
+const googleTTS = await import('google-tts-api')
+  .then((m) => m.default ?? null).catch(() => null);
+const prism = await import('prism-media')
+  .then((m) => m.default ?? null).catch(() => null);
+const voiceLib = await import('@discordjs/voice').catch(() => null);
+const {
+  EndBehaviorType, NoSubscriberBehavior, StreamType, VoiceConnectionStatus,
+  createAudioPlayer, createAudioResource, entersState, joinVoiceChannel
+} = voiceLib ?? {};
 
 // Per-bot TTS voice profiles (pure module, built alongside): loaded
 // defensively so speech still works with local fallbacks if it is
@@ -176,6 +187,7 @@ const priorityValue = (opts = {}) => {
 
 export function getPlayer(clientId) {
   if (players.has(clientId)) return players.get(clientId);
+  if (!createAudioPlayer) return null; // voice lib missing: speak() no-ops
   const p = createAudioPlayer({ behaviors: { noSubscriber: NoSubscriberBehavior.Play } });
   players.set(clientId, p);
   queues.set(clientId, { player: p, items: [], running: false });
@@ -198,7 +210,7 @@ function shapeAudio(buf, { pitch = 1, rate = 1, energy = null } = {}) {
     filters.push(`atempo=${clampNum(tempo, 0.5, 2, 1).toFixed(4)}`);
   }
   if (energy !== null) filters.push(`volume=${(0.65 + energy * 0.7).toFixed(3)}`);
-  if (!filters.length) return Promise.resolve(buf);
+  if (!filters.length || !ffmpegPath) return Promise.resolve(buf);
   return new Promise((resolve, reject) => {
     const ff = spawnProc(ffmpegPath, [
       '-hide_banner', '-loglevel', 'error', '-i', 'pipe:0',
@@ -242,6 +254,7 @@ async function synth(rawText, profile) {
     buf = Buffer.from(await r.arrayBuffer());
     rateApplied = true;
   } else {
+    if (!googleTTS) throw new Error('google-tts-api not installed');
     // Free Google TTS: lang + slow flag approximate the profile;
     // remaining rate/pitch/energy shaping happens in ffmpeg.
     const urls = googleTTS.getAllAudioUrls(text.slice(0, 180), {
@@ -277,7 +290,8 @@ export function speak(client, text, pitchOrProfile = 1, opts = {}) {
       ? voiceProfileForBot(client.jarvis)
       : normalizeSpeechProfile(pitchOrProfile);
     const item = {
-      text: truncate(spoken, MAX_TTS_CHARS),
+      text: truncate(spoken,
+        Number.isFinite(opts.maxChars) ? opts.maxChars : MAX_TTS_CHARS),
       profile,
       priority: priorityValue(opts),
       channelId: opts.channelId ?? conn?.joinConfig.channelId ?? null,
@@ -304,6 +318,7 @@ async function drain(clientId) {
     while (q.items.length) {
       const item = q.items.shift();
       let release = null;
+      let finishSpeaking = null;
       try {
         const buf = await synth(item.text, item.profile);
         // One voice at a time per VC: synth first (parallel-safe),
@@ -314,6 +329,11 @@ async function drain(clientId) {
             botId: clientId, priority: item.priority
           });
         }
+        // Echo guard: stamp the speaking interval so ears never
+        // transcribe this bot (or any army bot) talking.
+        finishSpeaking = markBotSpeaking({
+          botId: clientId, channelId: item.channelId
+        });
         await new Promise((res) => {
           const finish = () => { q.player.off('idle', finish); q.player.off('error', finish); res(); };
           q.player.once('idle', finish);
@@ -326,6 +346,7 @@ async function drain(clientId) {
       } catch (e) {
         log.warn('tts', e.message); // skip speech, never crash
       } finally {
+        try { finishSpeaking?.(); } catch { /* best-effort */ }
         try { release?.(); } catch { /* lock release is best-effort */ }
       }
     }
@@ -335,6 +356,7 @@ async function drain(clientId) {
 }
 
 export async function join(client, channelId) {
+  if (!joinVoiceChannel) throw new Error('@discordjs/voice not installed');
   // The channel may live in any guild this bot is in — not
   // necessarily the first one in its cache.
   const guild = [...client.guilds.cache.values()]
@@ -403,95 +425,723 @@ function wav(pcm) {
   return Buffer.concat([h, pcm]);
 }
 
-export async function transcribe(pcm) {
-  if (!config.stt) return ''; // ears are optional; never crash voice
+// --- VC ears: Groq Whisper STT + guards + routing ---------------------
+//
+// Bots in VC hear humans, transcribe once per utterance (even when
+// several army bots have ears on in the same channel), route by
+// name-call ("zo you there" -> zo answers in zo's own TTS voice),
+// and reply short out loud. Everything decision-shaped is pure and
+// exported for tests; only the opus subscribe/decode + fetch are
+// I/O. Ears are free-tier only: AI_MODE=free + GROQ_API_KEY (Groq
+// Whisper), same gate core.js applies to config.stt. No key / mode
+// off = speak-only, bots still talk, doctor says why.
+
+export const EARS_DEFAULTS = Object.freeze({
+  minUtteranceMs: 350,
+  maxUtteranceMs: 30_000,
+  minVoicedMs: 200,
+  silenceMs: 700, // opus receiver end-after-silence
+  echoLeadMs: 300,
+  echoTailMs: 1_000,
+  replyMaxChars: 180,
+  replyMaxWords: 30,
+  sttTimeoutMs: 15_000,
+  sttCooldownMs: 60_000 // after a 429, ears pause instead of hammering
+});
+
+// Resolve STT config from env and/or core config. The returned
+// object carries the key for transcribe(); describeEars/earsStatus
+// never expose it.
+export function resolveSttConfig(env = process.env, cfg = config) {
+  if (cfg?.stt?.baseUrl && cfg?.stt?.key) {
+    return {
+      enabled: true,
+      provider: String(cfg.stt.baseUrl).includes('groq') ? 'groq' : 'custom',
+      baseUrl: String(cfg.stt.baseUrl).replace(/\/+$/, ''),
+      model: cfg.stt.model || 'whisper-large-v3-turbo',
+      key: cfg.stt.key, reason: 'configured'
+    };
+  }
+  const aiMode = String(env?.AI_MODE ?? 'off').trim().toLowerCase();
+  if (aiMode !== 'free') {
+    return { enabled: false, provider: null, baseUrl: null, model: null,
+      key: null, reason: 'ai-mode-off' };
+  }
+  const key = env?.STT_API_KEY || env?.GROQ_API_KEY || env?.LLM_API_KEY || null;
+  const baseUrl = String(env?.STT_BASE_URL
+    || (env?.GROQ_API_KEY ? 'https://api.groq.com/openai/v1' : env?.LLM_BASE_URL || ''))
+    .trim().replace(/\/+$/, '');
+  if (!key || !baseUrl) {
+    return { enabled: false, provider: null, baseUrl: null, model: null,
+      key: null, reason: 'no-key' };
+  }
+  return {
+    enabled: true,
+    provider: baseUrl.includes('groq') ? 'groq' : 'custom',
+    baseUrl,
+    model: env?.STT_MODEL || 'whisper-large-v3-turbo',
+    key, reason: 'configured'
+  };
+}
+
+// One line for !doctor. Never includes the key.
+export function describeEars({ env = process.env, cfg = config,
+  attached = null, set = null } = {}) {
+  const stt = resolveSttConfig(env, cfg);
+  const counts = attached !== null || set !== null
+    ? ` (${set ?? 0} set, ${attached ?? 0} attached)` : '';
+  if (!stt.enabled) {
+    const why = stt.reason === 'ai-mode-off'
+      ? 'AI_MODE is off' : 'no GROQ_API_KEY';
+    return `ears off — speak-only (${why}; set AI_MODE=free + GROQ_API_KEY `
+      + `for free Groq Whisper STT)${counts}`;
+  }
+  const label = stt.provider === 'groq'
+    ? `groq whisper ${stt.model} (free tier)` : `stt ${stt.model}`;
+  return `ears on — ${label}, AI_MODE=free${counts}`;
+}
+
+let sttCooldownUntil = 0;
+export const earsStatus = ({ env = process.env, cfg = config } = {}) => {
+  const stt = resolveSttConfig(env, cfg);
+  return {
+    enabled: stt.enabled, provider: stt.provider, model: stt.model,
+    reason: stt.reason, cooldownUntil: sttCooldownUntil,
+    attached: listening.size
+  };
+};
+
+// Transcribe 48kHz stereo s16le PCM via an OpenAI-compatible
+// /audio/transcriptions endpoint (Groq Whisper by default).
+// fetch/stt injectable for tests — no real API in unit tests.
+// Returns '' when ears are off/cooling down; throws on HTTP error
+// (429 also arms the cooldown so listen() stops calling).
+export async function transcribe(pcm, {
+  fetchImpl = fetch, stt = null, env = process.env, cfg = config,
+  timeoutMs = EARS_DEFAULTS.sttTimeoutMs, language = null,
+  now = Date.now()
+} = {}) {
+  const resolved = stt ?? resolveSttConfig(env, cfg);
+  if (!resolved?.enabled || !resolved.key) return '';
+  if (now < sttCooldownUntil) return '';
   const form = new FormData();
   form.append('file', new Blob([wav(pcm)], { type: 'audio/wav' }), 'u.wav');
-  form.append('model', config.stt.model);
-  const r = await fetch(`${config.stt.baseUrl}/audio/transcriptions`, {
-    method: 'POST', headers: { authorization: `Bearer ${config.stt.key}` }, body: form
+  form.append('model', resolved.model);
+  form.append('response_format', 'json');
+  form.append('temperature', '0');
+  if (language) form.append('language', language);
+  const r = await fetchImpl(`${resolved.baseUrl}/audio/transcriptions`, {
+    method: 'POST',
+    headers: { authorization: `Bearer ${resolved.key}` },
+    body: form,
+    signal: AbortSignal.timeout(timeoutMs)
   });
-  if (!r.ok) throw new Error(`stt ${r.status}`);
-  return (await r.json()).text?.trim() ?? '';
+  if (!r.ok) {
+    if (r.status === 429) sttCooldownUntil = now + EARS_DEFAULTS.sttCooldownMs;
+    throw Object.assign(new Error(`stt ${r.status}`), { status: r.status });
+  }
+  const data = await r.json().catch(() => null);
+  return cleanTranscript(data?.text ?? '');
+}
+
+// Whisper hallucinates stock phrases on silence/noise. Drop those
+// plus bracketed non-speech; keep real short speech ("zo", "hi").
+const HALLUCINATIONS = new Set([
+  'thanks for watching', 'thank you for watching',
+  'please subscribe', 'subscribe to my channel',
+  'subtitles by the amara.org community',
+  'transcription by castingwords', 'www.mooji.org',
+  'you', 'thanks for watching!'
+]);
+export function cleanTranscript(raw) {
+  let text = String(raw ?? '')
+    .replace(/\[[^\]]*\]|\([^)]*\)/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!text) return '';
+  const key = text.toLowerCase().replace(/[.!?]+$/, '').trim();
+  if (HALLUCINATIONS.has(key) || HALLUCINATIONS.has(text.toLowerCase())) return '';
+  if (!/[a-z0-9]/i.test(text)) return '';
+  if (/^(.)\1{7,}$/.test(text.replace(/\s/g, ''))) return ''; // char spam
+  return text.slice(0, 500);
+}
+
+// VAD-ish gate over decoded PCM: duration + RMS + voiced frames.
+// Runs BEFORE any STT call so silence/coughs never burn free quota.
+export function analyzePcm(pcm, {
+  sampleRate = 48000, channels = 2,
+  minMs = EARS_DEFAULTS.minUtteranceMs,
+  maxMs = EARS_DEFAULTS.maxUtteranceMs,
+  minVoicedMs = EARS_DEFAULTS.minVoicedMs
+} = {}) {
+  const bytesPerFrame = 2 * channels;
+  const frames = Math.floor((pcm?.length ?? 0) / bytesPerFrame);
+  const durationMs = Math.round((frames / sampleRate) * 1000);
+  const base = { durationMs, rms: 0, peak: 0, voicedMs: 0, ok: false };
+  if (!frames) return { ...base, reason: 'empty' };
+  if (durationMs < minMs) return { ...base, reason: 'too-short' };
+  if (durationMs > maxMs) return { ...base, reason: 'too-long' };
+  const frameSamples = Math.floor(sampleRate * 0.02); // 20ms frames
+  let sumSquares = 0;
+  let peak = 0;
+  let voicedFrames = 0;
+  let totalFrames = 0;
+  for (let start = 0; start < frames; start += frameSamples) {
+    const end = Math.min(frames, start + frameSamples);
+    let frameSquares = 0;
+    for (let i = start; i < end; i++) {
+      // Mono mix of the interleaved channels.
+      let sample = 0;
+      for (let ch = 0; ch < channels; ch++) {
+        sample += pcm.readInt16LE((i * channels + ch) * 2) / 32768;
+      }
+      sample /= channels;
+      frameSquares += sample * sample;
+      if (Math.abs(sample) > peak) peak = Math.abs(sample);
+    }
+    const frameRms = Math.sqrt(frameSquares / (end - start));
+    sumSquares += frameSquares;
+    totalFrames++;
+    if (frameRms > 0.012) voicedFrames++;
+  }
+  const rms = Math.sqrt(sumSquares / frames);
+  const voicedMs = Math.round((voicedFrames / Math.max(1, totalFrames)) * durationMs);
+  const stats = { durationMs, rms, peak, voicedMs };
+  if (peak < 0.03 || rms < 0.006) return { ...stats, ok: false, reason: 'too-quiet' };
+  if (voicedMs < minVoicedMs) return { ...stats, ok: false, reason: 'silence' };
+  return { ...stats, ok: true, reason: 'speech' };
+}
+
+// --- echo guards ------------------------------------------------------
+// Army bots must never transcribe themselves or each other: bot
+// speakers are dropped by id, and any human utterance overlapping
+// an army speaking interval in the same channel is treated as
+// echo (mic bleed of the TTS) and dropped.
+
+const speakingIntervals = []; // { botId, channelId, startedAt, endedAt }
+const armyBotIds = new Set(); // extra ids (mother, offline bots)
+
+export function registerArmyBotIds(ids = []) {
+  for (const id of ids ?? []) if (id) armyBotIds.add(String(id));
+  return armyBotIds.size;
+}
+
+export const isArmyBotId = (userId) => Boolean(userId) && (
+  armyBotIds.has(String(userId)) || connections.has(String(userId))
+  || [...listening.keys()].includes(String(userId)));
+
+// Stamp a speaking interval; returns finish() to close it. Called
+// by drain() around actual TTS playback.
+export function markBotSpeaking({ botId, channelId, at = Date.now() } = {}) {
+  const interval = {
+    botId: botId ? String(botId) : null,
+    channelId: channelId ? String(channelId) : null,
+    startedAt: at, endedAt: null
+  };
+  speakingIntervals.push(interval);
+  if (speakingIntervals.length > 100) {
+    speakingIntervals.splice(0, speakingIntervals.length - 100);
+  }
+  return (endedAt = Date.now()) => { interval.endedAt ??= endedAt; };
+}
+
+export const speakingIntervalsSnapshot = () =>
+  speakingIntervals.map((i) => ({ ...i }));
+
+export function echoDecision({
+  channelId, startedAt, endedAt, intervals = speakingIntervals,
+  leadMs = EARS_DEFAULTS.echoLeadMs, tailMs = EARS_DEFAULTS.echoTailMs
+} = {}) {
+  const duration = Math.max(1, (endedAt ?? startedAt) - startedAt);
+  let overlapMs = 0;
+  for (const interval of intervals ?? []) {
+    if (channelId && interval.channelId
+      && String(interval.channelId) !== String(channelId)) continue;
+    const from = interval.startedAt - leadMs;
+    const to = (interval.endedAt ?? endedAt ?? startedAt) + tailMs;
+    if (startedAt >= from && startedAt <= to) {
+      return { echo: true, reason: 'started-during-bot-speech', overlapMs: duration };
+    }
+    const overlap = Math.min(endedAt ?? startedAt, to)
+      - Math.max(startedAt, from);
+    if (overlap > 0) overlapMs += overlap;
+  }
+  const echo = overlapMs / duration >= 0.4;
+  return { echo, reason: echo ? 'overlaps-bot-speech' : 'clear', overlapMs };
+}
+
+// --- rate limits ------------------------------------------------------
+// Sliding windows per user, per replying bot, and per channel, plus
+// a minimum gap between one bot's spoken replies. Checked before
+// STT so floods cost no quota.
+
+export function createEarsRateLimiter({
+  perUser = { max: 6, windowMs: 60_000 },
+  perBot = { max: 10, windowMs: 60_000 },
+  perChannel = { max: 24, windowMs: 60_000 },
+  botGapMs = 3_000
+} = {}) {
+  const hits = { user: new Map(), bot: new Map(), channel: new Map() };
+  const lastBotAt = new Map();
+  const prune = (map, key, windowMs, now) => {
+    const list = (map.get(key) ?? []).filter((t) => now - t < windowMs);
+    map.set(key, list);
+    return list;
+  };
+  const checkOne = (kind, key, limit, now) => {
+    if (!key || !limit) return null;
+    const list = prune(hits[kind], String(key), limit.windowMs, now);
+    if (list.length >= limit.max) {
+      return {
+        ok: false, reason: `rate-${kind}`,
+        retryAfterMs: Math.max(0, limit.windowMs - (now - list[0]))
+      };
+    }
+    return null;
+  };
+  return {
+    check({ userId, botId, channelId, now = Date.now(), bypassUser = false } = {}) {
+      if (botId && botGapMs > 0 && lastBotAt.has(String(botId))) {
+        const last = lastBotAt.get(String(botId));
+        if (now - last < botGapMs) {
+          return { ok: false, reason: 'rate-bot-gap', retryAfterMs: botGapMs - (now - last) };
+        }
+      }
+      return (!bypassUser && checkOne('user', userId, perUser, now))
+        || checkOne('bot', botId, perBot, now)
+        || checkOne('channel', channelId, perChannel, now)
+        || { ok: true, reason: 'ok', retryAfterMs: 0 };
+    },
+    record({ userId, botId, channelId, now = Date.now() } = {}) {
+      const push = (kind, key, limit) => {
+        if (!key || !limit) return;
+        prune(hits[kind], String(key), limit.windowMs, now).push(now);
+      };
+      push('user', userId, perUser);
+      push('bot', botId, perBot);
+      push('channel', channelId, perChannel);
+      if (botId) lastBotAt.set(String(botId), now);
+    },
+    reset() {
+      hits.user.clear(); hits.bot.clear(); hits.channel.clear();
+      lastBotAt.clear();
+    }
+  };
+}
+
+const defaultRateLimiter = createEarsRateLimiter();
+
+// --- utterance claim + queue ------------------------------------------
+// Several listening bots receive the same speaking-start. Exactly
+// one claims the utterance and transcribes; the rest stand down.
+
+export function createUtteranceClaim() {
+  const claims = new Map(); // key -> { botId, at }
+  return {
+    claim(key, botId, now = Date.now()) {
+      const existing = claims.get(key);
+      if (existing && now - existing.at < 45_000) {
+        return existing.botId === String(botId);
+      }
+      claims.set(key, { botId: String(botId), at: now });
+      return true;
+    },
+    release(key, botId) {
+      if (claims.get(key)?.botId === String(botId)) claims.delete(key);
+    },
+    holder: (key) => claims.get(key)?.botId ?? null,
+    clear: () => claims.clear()
+  };
+}
+
+const utteranceClaim = createUtteranceClaim();
+
+// Serialize utterance handling per channel so replies queue instead
+// of piling up; drop beyond a small backlog.
+export function createUtteranceQueue({ maxPending = 3 } = {}) {
+  const channels = new Map(); // key -> { running, pending }
+  return {
+    enqueue(key, task) {
+      const slot = channels.get(key) ?? { running: false, pending: 0 };
+      channels.set(key, slot);
+      if (slot.pending >= maxPending) {
+        return Promise.resolve({ queued: false, reason: 'queue-full' });
+      }
+      slot.pending++;
+      const run = async () => {
+        while (slot.running) await new Promise((r) => setTimeout(r, 25));
+        slot.running = true;
+        try {
+          const value = await task();
+          return { queued: true, value };
+        } finally {
+          slot.running = false;
+          slot.pending--;
+          if (!slot.pending) channels.delete(key);
+        }
+      };
+      return run();
+    },
+    pending: (key) => channels.get(key)?.pending ?? 0
+  };
+}
+
+const utteranceQueue = createUtteranceQueue();
+
+// --- routing ----------------------------------------------------------
+// bots: [{ id, label, displayName, aliases, discordUsername,
+//   discordDisplayName, nicknamesByGuild, listener, inChannel,
+//   awake }] — inChannel/awake default true when omitted.
+// Name-call -> that bot (even if its own ears are off, as long as
+// it is in the VC and awake). "jarvis ..." -> one elected awake
+// bot. No name -> ambient, the listening bot may answer.
+
+export function electVoiceResponder(bots = [], {
+  lastSpokeAt = new Map(), excludeIds = new Set()
+} = {}) {
+  const pool = (bots ?? []).filter((b) => b
+    && b.inChannel !== false && b.awake !== false
+    && !excludeIds.has(String(b.id)));
+  if (!pool.length) return null;
+  return [...pool].sort((a, b) =>
+    (lastSpokeAt.get(String(a.id)) ?? 0) - (lastSpokeAt.get(String(b.id)) ?? 0)
+    || String(a.label).localeCompare(String(b.label)))[0];
+}
+
+export function routeVoiceUtterance({
+  text, bots = [], listenerBotId = null, guildId = null,
+  lastSpokeAt = new Map()
+} = {}) {
+  const pool = (bots ?? []).filter(Boolean);
+  const byLabel = new Map();
+  for (const b of pool) {
+    for (const name of [b.label, b.discordUsername, b.username, b.displayName]) {
+      if (name) byLabel.set(String(name).toLowerCase(), b);
+    }
+  }
+  const calls = parseNameCalls(String(text ?? ''), pool, { guildId });
+  const named = calls.filter((c) => c.kind === 'label');
+  const generic = calls.find((c) => c.kind === 'generic');
+  const replyText = calls[0]?.text ?? String(text ?? '').trim();
+
+  if (named.length) {
+    const targets = [];
+    const unavailable = [];
+    for (const call of named.slice(0, 3)) {
+      const bot = byLabel.get(String(call.label).toLowerCase());
+      if (!bot) continue;
+      if (bot.inChannel === false || bot.awake === false) {
+        unavailable.push({
+          id: bot.id, label: bot.label,
+          reason: bot.inChannel === false ? 'not-in-vc' : 'asleep'
+        });
+      } else targets.push(bot);
+    }
+    return {
+      kind: 'named', text: replyText, targets,
+      targetIds: targets.map((b) => b.id),
+      targetLabels: targets.map((b) => b.label),
+      unavailable, phrase: named[0].phrase
+    };
+  }
+  if (generic) {
+    const elected = electVoiceResponder(pool, { lastSpokeAt });
+    return {
+      kind: 'generic', text: replyText,
+      targets: elected ? [elected] : [],
+      targetIds: elected ? [elected.id] : [],
+      targetLabels: elected ? [elected.label] : [],
+      unavailable: elected ? [] : [{ reason: 'no-awake-bot-in-vc' }],
+      phrase: 'jarvis'
+    };
+  }
+  const listener = pool.find((b) => String(b.id) === String(listenerBotId));
+  const ambient = listener && listener.awake !== false
+    ? listener : electVoiceResponder(pool, { lastSpokeAt });
+  return {
+    kind: 'ambient', text: replyText,
+    targets: ambient ? [ambient] : [],
+    targetIds: ambient ? [ambient.id] : [],
+    targetLabels: ambient ? [ambient.label] : [],
+    unavailable: [], phrase: null
+  };
+}
+
+// Spoken replies stay short: sentence-boundary truncation.
+export function capSpokenReply(text, {
+  maxChars = EARS_DEFAULTS.replyMaxChars,
+  maxWords = EARS_DEFAULTS.replyMaxWords
+} = {}) {
+  let spoken = spokenTextSafe(text);
+  const words = spoken.split(/\s+/).filter(Boolean);
+  if (words.length > maxWords) spoken = words.slice(0, maxWords).join(' ');
+  if (spoken.length <= maxChars) return spoken;
+  const cut = spoken.slice(0, maxChars);
+  const sentenceEnd = Math.max(
+    cut.lastIndexOf('. '), cut.lastIndexOf('! '), cut.lastIndexOf('? '));
+  if (sentenceEnd > maxChars * 0.4) return cut.slice(0, sentenceEnd + 1).trim();
+  const wordEnd = cut.lastIndexOf(' ');
+  return (wordEnd > 0 ? cut.slice(0, wordEnd) : cut).trim();
+}
+
+// --- !listen toggle state helpers -------------------------------------
+// State shape stays rec.listener: boolean on the bot record.
+// These are pure: coordinator persists patches via store.update
+// and attaches/detaches ears for live bots.
+
+const botMatchesRef = (rec, ref) => {
+  const wanted = String(ref ?? '').trim().toLowerCase();
+  if (!wanted) return false;
+  return [rec?.label, rec?.displayName, rec?.discordUsername,
+    rec?.discordDisplayName, ...(rec?.aliases ?? [])]
+    .some((name) => name && String(name).toLowerCase() === wanted);
+};
+
+// "all" | "off" | "<label>" | "<label> off" | "<label> on"
+export function parseListenArg(arg, records = []) {
+  const text = String(arg ?? '').trim().toLowerCase();
+  if (!text) return { kind: 'usage', targets: [], on: null };
+  if (text === 'all' || text === 'all on') {
+    return { kind: 'all', targets: [...records], on: true };
+  }
+  if (text === 'off' || text === 'all off' || text === 'none') {
+    return { kind: 'off', targets: [...records], on: false };
+  }
+  const m = text.match(/^(.+?)(?:\s+(on|off))?$/);
+  const target = (records ?? []).find((rec) => botMatchesRef(rec, m[1]));
+  if (!target) return { kind: 'unknown', targets: [], on: null, ref: m[1] };
+  return {
+    kind: 'bot', targets: [target], on: m[2] !== 'off'
+  };
+}
+
+// Patches for store.update; only bots whose state actually flips.
+export function setListenerState(records = [], targets = [], on) {
+  const ids = new Set((targets ?? []).map((t) => String(t?.id ?? t)));
+  return (records ?? [])
+    .filter((rec) => ids.has(String(rec.id)) && Boolean(rec.listener) !== Boolean(on))
+    .map((rec) => ({ id: rec.id, patch: { listener: Boolean(on) } }));
+}
+
+export function listenerSummary(records = [], attachedIds = []) {
+  const attached = new Set((attachedIds ?? []).map(String));
+  const set = (records ?? []).filter((rec) => rec.listener);
+  return {
+    set: set.length,
+    attached: set.filter((rec) => attached.has(String(rec.id))).length,
+    names: set.map((rec) => rec.label),
+    attachedNames: set
+      .filter((rec) => attached.has(String(rec.id)))
+      .map((rec) => rec.label)
+  };
+}
+
+// Test/reset hook for module-level ears state.
+export function resetEarsState() {
+  speakingIntervals.length = 0;
+  armyBotIds.clear();
+  sttCooldownUntil = 0;
+  defaultRateLimiter.reset();
+  utteranceClaim.clear();
 }
 
 const memberOf = (client, userId) => {
-  for (const guild of client.guilds.cache.values()) {
-    const member = guild.members.cache.get(userId);
+  for (const guild of client.guilds?.cache?.values?.() ?? []) {
+    const member = guild.members?.cache?.get?.(userId);
     if (member) return member;
   }
   return null;
 };
 
 // Attach ears to the bot's current voice connection. Calling this
-// again on the same connection just swaps the handler, so repeated
-// joins/summons never stack duplicate speaking listeners.
-export function listen(client, onUtterance) {
-  if (!config.stt) {
-    log.warn('listen requested but no STT configured — ears stay off');
+// again on the same connection just swaps the handler/options, so
+// repeated joins/summons never stack duplicate speaking listeners.
+//
+// opts (all optional, backward compatible):
+//   bot        this bot's record/meta for routing
+//   getBots    () -> bot metas in this VC (routing pool; defaults
+//              to the listening bots in the channel)
+//   isAwake    (bot) -> bool; asleep listeners defer the claim so
+//              an awake bot transcribes instead
+//   rateLimiter / fetchImpl / stt / now   injection for tests
+//   onDrop     ({ reason, userId, channelId }) observability hook
+//
+// onUtterance payload: { member, userId, text, replyText, route,
+//   channelId, guildId, listenerBotId, transcriberBotId,
+//   startedAt, endedAt, durationMs }
+// When a name-call targets another listening bot in the channel,
+// THAT bot's handler runs (it replies in its own voice). When the
+// target is in VC but not listening, the transcriber's handler
+// runs with route.targetIds set — coordinator/army speaks as the
+// target via its live client.
+export function listen(client, onUtterance, opts = {}) {
+  const stt = opts.stt ?? resolveSttConfig();
+  if (!stt.enabled) {
+    log.warn(`listen requested but ears are off (${stt.reason}) — speak-only`);
+    return false;
+  }
+  if (!prism?.opus?.Decoder || !EndBehaviorType) {
+    log.warn('listen requested but prism-media/@discordjs/voice missing — ears stay off');
     return false;
   }
   const conn = client?.user?.id ? connections.get(client.user.id) : null;
   if (!conn) return false;
   const existing = listening.get(client.user.id);
-  if (existing?.conn === conn) { existing.onUtterance = onUtterance; return true; }
+  if (existing?.conn === conn) {
+    existing.onUtterance = onUtterance;
+    existing.opts = opts;
+    existing.bot = opts.bot ?? existing.bot;
+    return true;
+  }
   if (existing) unlisten(client);
 
-  const entry = { conn, onUtterance, active: new Set(), onStart: null };
-  entry.onStart = (userId) => {
-    if (entry.active.has(userId)) return; // one utterance per user at a time
-    const member = memberOf(client, userId);
-    if (member?.user.bot) return;
-    entry.active.add(userId);
+  const entry = {
+    conn, onUtterance, opts,
+    bot: opts.bot ?? client.jarvis ?? null,
+    clientId: String(client.user.id),
+    active: new Set(), onStart: null
+  };
+  const channelId = conn.joinConfig.channelId;
+  const guildId = conn.joinConfig.guildId;
+  const drop = (reason, userId) => {
+    try { opts.onDrop?.({ reason, userId, channelId, guildId }); } catch { /* hook */ }
+  };
 
-    // Fresh decoder per utterance: sharing one across speakers mixes
-    // their audio and its single 'end' kills every later utterance.
-    const decoder = new prism.opus.Decoder({ rate: 48000, channels: 2, frameSize: 960 });
-    const stream = conn.receiver.subscribe(userId, {
-      end: { behavior: EndBehaviorType.AfterSilence, duration: 700 }
-    });
-    const chunks = [];
-    let settled = false;
-    const cleanup = () => {
-      entry.active.delete(userId);
-      stream.destroy?.();
-      decoder.destroy?.();
-    };
-    decoder.on('data', (c) => chunks.push(c));
-    decoder.once('error', (e) => {
-      if (settled) return;
-      settled = true;
-      log.warn('stt decode', e.message);
-      cleanup();
-    });
-    stream.once('error', (e) => {
-      if (settled) return;
-      settled = true;
-      log.warn('stt stream', e.message);
-      cleanup();
-    });
-    stream.pipe(decoder);
-    decoder.once('end', async () => {
-      if (settled) return;
-      settled = true;
-      const pcm = Buffer.concat(chunks);
-      cleanup();
-      if (pcm.length < 19200) return;
-      try {
-        const text = await transcribe(pcm);
-        if (text) {
-          await entry.onUtterance({
-            member, text,
-            channelId: conn.joinConfig.channelId,
-            guildId: conn.joinConfig.guildId
-          });
+  entry.onStart = (userId) => {
+    if (entry.active.has(userId)) return;
+    // Never transcribe army bots (own TTS, other bots, mother) or
+    // any bot account.
+    if (isArmyBotId(userId)) return drop('army-bot', userId);
+    const member = memberOf(client, userId);
+    if (member?.user?.bot) return drop('bot-speaker', userId);
+
+    const begin = () => {
+      if (entry.active.has(userId)) return;
+      const startedAt = (opts.now ?? Date.now)();
+      // Echo: a human "starting" while an army bot is speaking in
+      // this channel is almost always TTS mic bleed.
+      if (echoDecision({
+        channelId, startedAt, endedAt: startedAt
+      }).echo) return drop('echo', userId);
+      // One transcriber per utterance across all listening bots.
+      const claimKey = `${channelId}:${userId}`;
+      if (!utteranceClaim.claim(claimKey, entry.clientId, startedAt)) {
+        return drop('claimed-by-other-bot', userId);
+      }
+      entry.active.add(userId);
+
+      const decoder = new prism.opus.Decoder({
+        rate: 48000, channels: 2, frameSize: 960
+      });
+      const stream = conn.receiver.subscribe(userId, {
+        end: {
+          behavior: EndBehaviorType.AfterSilence,
+          duration: EARS_DEFAULTS.silenceMs
         }
-      } catch (e) { log.error('stt', e.message); }
-    });
+      });
+      const chunks = [];
+      let bytes = 0;
+      const maxBytes = (EARS_DEFAULTS.maxUtteranceMs / 1000) * 48000 * 4;
+      let settled = false;
+      const cleanup = () => {
+        entry.active.delete(userId);
+        utteranceClaim.release(claimKey, entry.clientId);
+        stream.destroy?.();
+        decoder.destroy?.();
+      };
+      decoder.on('data', (c) => {
+        if (bytes < maxBytes) { chunks.push(c); bytes += c.length; }
+      });
+      const fail = (where) => (e) => {
+        if (settled) return;
+        settled = true;
+        log.warn(`stt ${where}`, e.message);
+        cleanup();
+      };
+      decoder.once('error', fail('decode'));
+      stream.once('error', fail('stream'));
+      stream.pipe(decoder);
+      decoder.once('end', async () => {
+        if (settled) return;
+        settled = true;
+        const endedAt = (opts.now ?? Date.now)();
+        const pcm = Buffer.concat(chunks);
+        cleanup();
+        try {
+          await processVoiceUtterance({
+            entry, client, member, userId, pcm,
+            startedAt, endedAt, channelId, guildId, drop
+          });
+        } catch (e) { log.error('stt', e.message); }
+      });
+    };
+
+    // Asleep/off-duty listeners defer briefly so an awake bot in
+    // the channel claims the utterance first.
+    const awake = opts.isAwake
+      ? opts.isAwake(entry.bot) : entry.bot?.awake !== false;
+    if (awake) begin();
+    else setTimeout(begin, 350).unref?.();
   };
   conn.receiver.speaking.on('start', entry.onStart);
   listening.set(client.user.id, entry);
   return true;
+}
+
+// Exported for tests/coordinator: one decoded utterance through
+// VAD -> echo -> rate limit -> STT -> routing -> handler dispatch.
+export async function processVoiceUtterance({
+  entry, member, userId, pcm, startedAt, endedAt,
+  channelId, guildId, drop
+}) {
+  const opts = entry.opts ?? {};
+  const now = (opts.now ?? Date.now)();
+  // VAD/silence gate before spending any STT quota.
+  const vad = analyzePcm(pcm);
+  if (!vad.ok) return drop(`vad-${vad.reason}`, userId);
+  // Echo re-check over the whole utterance interval.
+  if (echoDecision({ channelId, startedAt, endedAt }).echo) {
+    return drop('echo', userId);
+  }
+  const limiter = opts.rateLimiter ?? defaultRateLimiter;
+  const isOwner = String(userId) === String(config.ownerId);
+  const gate = limiter.check({
+    userId, botId: entry.bot?.id ?? entry.clientId, channelId,
+    now, bypassUser: isOwner
+  });
+  if (!gate.ok) return drop(gate.reason, userId);
+
+  const text = await transcribe(pcm, {
+    fetchImpl: opts.fetchImpl, stt: opts.stt, now
+  });
+  if (!text) return drop('empty-transcript', userId);
+
+  const bots = opts.getBots?.() ?? [...listening.values()]
+    .filter((e) => e.conn.joinConfig.channelId === channelId && e.bot)
+    .map((e) => ({ listener: true, inChannel: true, ...e.bot }));
+  const route = routeVoiceUtterance({
+    text, bots, listenerBotId: entry.bot?.id ?? null, guildId
+  });
+  const targetId = route.targetIds[0] ?? entry.bot?.id ?? entry.clientId;
+  limiter.record({ userId, botId: targetId, channelId, now });
+
+  const payload = {
+    member, userId, text, replyText: route.text, route,
+    channelId, guildId,
+    listenerBotId: entry.bot?.id ?? null,
+    transcriberBotId: entry.bot?.id ?? entry.clientId,
+    startedAt, endedAt, durationMs: vad.durationMs
+  };
+  // Named target with its own ears in this channel answers itself,
+  // in its own TTS voice. Otherwise the transcriber's handler runs
+  // (route.targetIds tells army/coordinator who should speak).
+  const targetEntry = [...listening.values()].find((e) =>
+    e.conn.joinConfig.channelId === channelId
+    && e.bot && String(e.bot.id) === String(targetId));
+  const handler = targetEntry?.onUtterance ?? entry.onUtterance;
+  const queued = await utteranceQueue.enqueue(
+    `${channelId}`, () => handler(payload));
+  if (!queued.queued) drop('queue-full', userId);
 }
 
 export function unlisten(client) {
@@ -505,3 +1155,4 @@ export function unlisten(client) {
 }
 
 export const listenerCount = () => listening.size;
+export const attachedListenerIds = () => [...listening.keys()];

@@ -19,6 +19,9 @@ import {
   formatPresence, formatSleep, localHour, makeSleepOverride,
   normalizeWindow
 } from './presence.js';
+import {
+  describeSchedule, formatSchedule, validateSchedule
+} from './schedule.js';
 
 const clients = new Map(); // botId -> client
 const activityMarks = new Map(); // botId -> { kind, until }
@@ -31,7 +34,11 @@ export const settings = () => ({
   presenceEnabled: state.presenceEnabled !== false,
   sleepEnabled: state.sleepEnabled !== false,
   tz: config.sleepTz,
-  sleepExemptIds: sleepExemptIds(state)
+  sleepExemptIds: sleepExemptIds(state),
+  // Owner forced everybody off duty: night-watch guard stands down
+  // even if every per-bot schedule is off (state.scheduleForceOff,
+  // coordinator wires the command/panel toggle).
+  ownerForce: state.scheduleForceOff === true
 });
 
 const manager = createPresenceManager({
@@ -249,6 +256,33 @@ export function setSleepEnabled(on) {
   return state.sleepEnabled;
 }
 
+// Per-bot schedule (schedule.js): validate + persist on the bot
+// record as rec.schedule (null = always on duty). Returns
+// { ok, schedule, cleared } or { ok: false, error } — coordinator
+// commands/panel/dashboard call this, then presenceTick applies it
+// (off-duty bots read as asleep everywhere awakeRecords is used).
+export function setBotSchedule(rec, raw, { tz = null } = {}) {
+  if (!rec?.id) return { ok: false, error: 'unknown bot' };
+  const result = validateSchedule(raw, { tz });
+  if (!result.ok) return result;
+  store.update(rec.id, { schedule: result.schedule });
+  presenceTick({ force: false }).catch(() => {});
+  return result;
+}
+
+export function setScheduleForceOff(on) {
+  state.scheduleForceOff = Boolean(on);
+  saveState();
+  presenceTick({ force: true }).catch(() => {});
+  return state.scheduleForceOff;
+}
+
+export function scheduleSummary(now = Date.now()) {
+  return store.all().map((rec) =>
+    `${rec.displayName ?? rec.label} — ${describeSchedule(rec, now, { tz: config.sleepTz })}`
+    + (rec.schedule ? ` [${formatSchedule(rec.schedule)}]` : ''));
+}
+
 export function pinPresence(rec, text) {
   store.update(rec.id, { presencePin: text ?? null });
   presenceTick({ force: true }).catch(() => {});
@@ -283,15 +317,22 @@ export function aliveStats() {
   const states = sleepStates(liveRecs);
   const asleep = [...states.values()].filter((s) => s.asleep);
   const guards = [...states.values()].filter((s) => s.guard);
+  const offSchedule = [...states.values()]
+    .filter((s) => s.reason === 'off-schedule');
   return {
     presenceEnabled: settings().presenceEnabled,
     sleepEnabled: settings().sleepEnabled,
+    scheduleForceOff: settings().ownerForce,
     tz: config.sleepTz,
     live: liveRecs.length,
     asleep: asleep.length,
     awake: liveRecs.length - asleep.length,
     asleepNames: asleep.map((s) => s.bot.label),
     guardNames: guards.map((s) => s.bot.label),
+    offScheduleNames: offSchedule.map((s) => s.bot.label),
+    // Guards drafted despite being off duty (every bot off duty).
+    guardScheduleOverrideNames: guards
+      .filter((s) => s.scheduleOverride).map((s) => s.bot.label),
     pinned: store.all().filter((r) => r.presencePin).length,
     membersLimited: liveRecs.filter((r) => r.membersLimited).length
   };

@@ -3,6 +3,10 @@ import { normalizeSpeed } from './speed.js';
 import { ensureConfigState, normalizeAutomation } from './config.js';
 import { normalizeChannelAccess } from './channels.js';
 import { ensureV3State } from './v3.js';
+import { ensureRecoveryState } from './recovery.js';
+import { ensureAlertsState } from './alerts.js';
+import { ensureBackupState } from './backup.js';
+import { ensureMemoryLong } from './memory-long.js';
 
 export const state = loadJson('state.json', { channels: {}, guilds: {} });
 state.channels ??= {};
@@ -28,11 +32,33 @@ state.sleepEnabled ??= true;
 // Config system (v2.7.0) + v3 systems: groups, presets,
 // automation, advanced/activity/progression/lore/converse slices.
 ensureV3State(state);
+// v3.2.0 cluster B: crash-recovery sessions, health alerts, and
+// backup bookkeeping. Additive slices, ensured idempotently on
+// every load (no stateVersion bump — coordinator may fold these
+// into the next versioned migration).
+ensureRecoveryState(state);
+ensureAlertsState(state);
+ensureBackupState(state);
+// v3.2.0: long-term people memory + schedule guard override
+// (state.scheduleForceOff = owner forced everybody off duty, the
+// night-watch guard stands down; !schedule guard off|on).
+ensureMemoryLong(state);
+state.scheduleForceOff = state.scheduleForceOff === true;
 
 let timer = null;
 export function saveState() {
   clearTimeout(timer);
   timer = setTimeout(() => saveJson('state.json', state), 400);
+}
+
+// Immediate synchronous save. Recovery idempotency markers
+// (beginStep/markSent) and alert/backup bookkeeping must hit
+// disk before the send/action they guard — the 400ms debounce
+// above would lose them in a crash.
+export function flushState() {
+  clearTimeout(timer);
+  timer = null;
+  saveJson('state.json', state);
 }
 
 // autoChat is tri-state: true = banter always, false = banter never
@@ -198,6 +224,21 @@ export function migrateState(target) {
   if (!(target.stateVersion >= 7)) {
     ensureV3State(target, { now: Date.now() });
     target.stateVersion = 7;
+    changed = true;
+  }
+  // v3.2.0 cluster B slices (recovery/alerts/backups): ensured
+  // unconditionally — additive + idempotent, no version bump so
+  // parallel clusters don't fight over stateVersion. Existing
+  // settings untouched; malformed slices are repaired in place.
+  const before = JSON.stringify([target.recovery, target.alerts,
+    target.backups, target.memoryLong, target.scheduleForceOff]);
+  ensureRecoveryState(target);
+  ensureAlertsState(target);
+  ensureBackupState(target);
+  ensureMemoryLong(target);
+  target.scheduleForceOff = target.scheduleForceOff === true;
+  if (JSON.stringify([target.recovery, target.alerts, target.backups,
+    target.memoryLong, target.scheduleForceOff]) !== before) {
     changed = true;
   }
   return changed;

@@ -58,6 +58,7 @@ import {
   VOICE_PRESETS, describeVoiceProfile, setVoiceTrait, voiceProfileFor
 } from './voice-profile.js';
 import { speedLabel } from './speed.js';
+import { describeSchedule, formatSchedule } from './schedule.js';
 
 export const PANEL_TTL_MS = 10 * 60_000;
 export const toggleGlyph = (on) => (on ? '🟢' : '⚪');
@@ -107,6 +108,7 @@ function ensureCtx(ctx) {
   }
   ensureConfigState(c.state);
   ensureV3State(c.state);
+  c.state.scheduleForceOff = c.state.scheduleForceOff === true;
   c.records = Array.isArray(c.records) ? c.records.filter(isObj) : [];
   c.extras = isObj(c.extras) ? c.extras : {};
   return c;
@@ -448,6 +450,10 @@ function voiceView(ctx) {
 
 function presenceView(ctx) {
   const s = ctx.state;
+  const guardOff = s.scheduleForceOff === true;
+  const scheduleLines = (ctx.records ?? []).slice(0, 12).map((rec) =>
+    `${rec.displayName ?? rec.label} — ${describeSchedule(rec)}`
+    + `${rec.schedule ? ` [${formatSchedule(rec.schedule)}]` : ''}`);
   return {
     page: 'presence',
     title: 'Presence',
@@ -456,13 +462,20 @@ function presenceView(ctx) {
     fields: [
       { name: 'Statuses', value: `${toggleGlyph(s.presenceEnabled !== false)} ${s.presenceEnabled !== false ? 'rotating' : 'off'}`, inline: true },
       { name: 'Sleep', value: `${toggleGlyph(s.sleepEnabled !== false)} ${s.sleepEnabled !== false ? 'on' : 'off'}`, inline: true },
-      { name: 'Awake', value: String(ctx.extras?.awake ?? '—'), inline: true }
+      { name: 'Awake', value: String(ctx.extras?.awake ?? '—'), inline: true },
+      { name: 'Schedule guard', value: guardOff
+        ? '⚪ off — everybody off duty stays off (no night-watch draft)'
+        : '🟢 on — night watch drafts if every bot is off duty', inline: false },
+      { name: 'Bot schedules', value: (scheduleLines.length
+        ? scheduleLines.join('\n')
+        : 'no bots yet — set one with !schedule <bot> 18-2').slice(0, 1024), inline: false }
     ],
     rows: [
       [categorySelect('presence')],
       [
         toggleBtn('cfg:global:presenceEnabled', s.presenceEnabled !== false, 'Statuses'),
         toggleBtn('cfg:global:sleepEnabled', s.sleepEnabled !== false, 'Sleep'),
+        toggleBtn('cfg:global:scheduleForceOff', guardOff, 'Guard off'),
         btn('cfg:effect:shufflePresence', 'Shuffle statuses'),
         btn('cfg:effect:wakeAll', 'Wake all')
       ],
@@ -1511,8 +1524,20 @@ export function handlePanelAction(ctx, customId, values = []) {
       effects.push('refresh');
       break;
     }
-    case 'global': { // global toggle (presence/sleep)
+    case 'global': { // global toggle (presence/sleep/schedule guard)
       const key = args[0];
+      if (key === 'scheduleForceOff') {
+        // Not in GLOBAL_SETTINGS (config.js): plain state flag,
+        // alive.js reads it as ownerForce. true = guard stands down.
+        const next = state.scheduleForceOff !== true;
+        state.scheduleForceOff = next;
+        notice = next
+          ? 'schedule guard off — everybody off duty stays off'
+          : 'schedule guard on — night watch drafts if all off duty';
+        page = 'presence';
+        effects.push('scheduleGuard');
+        break;
+      }
       const next = state[key] === false;
       setGlobalSetting(state, key, next);
       notice = `${key === 'presenceEnabled' ? 'statuses' : 'sleep'} ${next ? 'on' : 'off'}`;

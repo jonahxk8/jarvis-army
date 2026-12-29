@@ -1,9 +1,19 @@
 // Free-tier stack: provider defaults from env, rotation across
 // models, per-model daily budgets (persisted, reset daily), 429 ->
 // next model, all-exhausted -> null (local slang fallback).
+// v3.2 cluster A: AI_MODE interpretation, !doctor diagnosis, and
+// brain turn shaping — AI_MODE=off with keys set = ZERO fetch calls.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createFreeStack, describeStack, providersFromEnv } from '../src/freestack.js';
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import {
+  aiDoctorInfo, createFreeStack, describeStack, providersFromEnv,
+  resolveAiConfig
+} from '../src/freestack.js';
 
 const ok = (text) => ({
   status: 200, ok: true,
@@ -96,4 +106,274 @@ test('network errors rotate too, never throw', async () => {
     fetchImpl: async () => { throw new Error('down'); }
   });
   assert.equal(await stack.tryChat([]), null);
+});
+
+test('resolveAiConfig: off means providers are not even built', () => {
+  const off = resolveAiConfig({ AI_MODE: 'off', GROQ_API_KEY: 'g' });
+  assert.equal(off.mode, 'off');
+  assert.deepEqual(off.providers, []);
+  assert.deepEqual(off.keysPresent, ['GROQ_API_KEY']);
+  assert.equal(resolveAiConfig({ GROQ_API_KEY: 'g' }).mode, 'off',
+    'unset AI_MODE is off');
+  assert.equal(resolveAiConfig({ AI_MODE: 'yes', GROQ_API_KEY: 'g' }).mode,
+    'off', 'typos are off, only exact "free" opts in');
+  const free = resolveAiConfig({ AI_MODE: 'free', GROQ_API_KEY: 'g' });
+  assert.equal(free.mode, 'free');
+  assert.equal(free.providers[0].id, 'groq');
+});
+
+test('aiDoctorInfo: exactly what is missing, never a key value', () => {
+  const secret = 'gsk-secret-value-123';
+  const offKeys = aiDoctorInfo({ env: { AI_MODE: 'off', GROQ_API_KEY: secret } });
+  assert.equal(offKeys.ok, false);
+  assert.deepEqual(offKeys.missing, ['AI_MODE=free']);
+  assert.match(offKeys.lines.join('\n'), /zero ai calls/);
+  assert.ok(!offKeys.lines.join('\n').includes(secret));
+
+  const offNone = aiDoctorInfo({ env: {} });
+  assert.equal(offNone.ok, false);
+  assert.match(offNone.lines.join('\n'), /console\.groq\.com/);
+
+  const freeNoKey = aiDoctorInfo({ env: { AI_MODE: 'free' } });
+  assert.equal(freeNoKey.ok, false);
+  assert.match(freeNoKey.missing.join(' '), /GROQ_API_KEY/);
+  assert.match(freeNoKey.lines.join('\n'), /Railway/);
+
+  const providers = providersFromEnv({ GROQ_API_KEY: secret });
+  const spent = aiDoctorInfo({
+    env: { AI_MODE: 'free', GROQ_API_KEY: secret }, providers,
+    status: providers[0].models.map((m) => ({
+      provider: 'groq', model: m.model, used: m.budget,
+      budget: m.budget, exhausted: true
+    }))
+  });
+  assert.equal(spent.ok, false);
+  assert.match(spent.lines.join('\n'), /budget spent/);
+  assert.match(spent.lines.join('\n'), /00:00 UTC/);
+  assert.ok(!spent.lines.join('\n').includes(secret));
+
+  const ready = aiDoctorInfo({
+    env: { AI_MODE: 'free', GROQ_API_KEY: secret }, providers,
+    status: providers[0].models.map((m) => ({
+      provider: 'groq', model: m.model, used: 3,
+      budget: m.budget, exhausted: false
+    }))
+  });
+  assert.equal(ready.ok, true);
+  assert.deepEqual(ready.missing, []);
+  assert.match(ready.lines.join('\n'), /free ai ready — groq/);
+  assert.match(ready.lines.join('\n'), /left today/);
+});
+
+test('remaining/available + 401 parks the model for the day', async () => {
+  const providers = [{
+    id: 'groq', baseUrl: 'https://g.test', key: 'bad',
+    models: [{ model: 'm1', budget: 5 }, { model: 'm2', budget: 5 }]
+  }];
+  const stack = createFreeStack({
+    providers,
+    fetchImpl: async (url, opts) =>
+      (JSON.parse(opts.body).model === 'm1' ? fail(401) : ok('yo'))
+  });
+  assert.equal(stack.remaining(), 10);
+  assert.equal(stack.available(), true);
+  const hit = await stack.tryChat([{ role: 'user', content: 'hi' }]);
+  assert.equal(hit.model, 'm2', 'auth failure rotates');
+  assert.equal(stack.status().find((s) => s.model === 'm1').exhausted, true);
+  assert.equal(stack.remaining(), 4);
+});
+
+// --- brain shaping, imported with AI_MODE=off + keys present ---
+// Env must be set before the dynamic import: core.js reads it at
+// module load. Keys ARE set — that is the point of the test.
+process.env.MOTHER_TOKEN ??= 'test-mother-token';
+process.env.OWNER_ID ??= '123456789012345678';
+process.env.AI_MODE = 'off';
+process.env.GROQ_API_KEY = 'gsk-test-key-present-but-off';
+process.env.GEMINI_API_KEY = 'test-gemini-key-present-but-off';
+const brain = await import('../src/brain.js');
+const { personalityFor } = await import('../src/personality.js');
+const memoryLong = await import('../src/memory-long.js');
+
+test('AI_MODE=off with keys set: zero fetch calls, local brain answers', async () => {
+  const realFetch = globalThis.fetch;
+  let calls = 0;
+  globalThis.fetch = async () => { calls++; throw new Error('must not fetch'); };
+  try {
+    const rec = { id: 'boff1', label: 'jarvis' };
+    for (const text of [
+      'what is the capital of france?',
+      'ranked is trash and ur wrong about it',
+      'yo whats good'
+    ]) {
+      const out = await brain.think(rec, {
+        speaker: 'sam', text, contextId: 'text:off',
+        userId: 'u1', guildId: 'g1', state: {}
+      });
+      assert.ok(typeof out === 'string' && out.length > 1,
+        `local reply for "${text}"`);
+    }
+    assert.equal(calls, 0, 'zero fetch calls with AI_MODE=off');
+    assert.match(brain.brainMode(), /local slang \(AI off/);
+    const doctor = brain.aiDoctor();
+    assert.equal(doctor.ok, false);
+    assert.deepEqual(doctor.missing, ['AI_MODE=free']);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+test('classifyAiTurn: factual vs debate vs chat', () => {
+  const kind = (opts) => brain.classifyAiTurn(opts);
+  assert.equal(kind({ text: 'what is the capital of france?' }), 'factual');
+  assert.equal(kind({ text: 'how many days in a leap year' }), 'factual');
+  assert.equal(kind({ text: 'who invented the telephone' }), 'factual');
+  assert.equal(kind({ text: 'what do u think about ranked' }), 'chat');
+  assert.equal(kind({ text: 'how are you' }), 'chat');
+  assert.equal(kind({ text: 'whats up' }), 'chat');
+  assert.equal(kind({ text: 'why are u like this' }), 'chat');
+  assert.equal(kind({ text: 'ranked is trash', debate: { topic: 'ranked' } }),
+    'debate');
+  assert.equal(kind({
+    text: 'nah ur wrong', opinion: { score: 0.8, stance: 'for' }
+  }), 'debate');
+  assert.equal(kind({ text: 'anything', aiKind: 'factual' }), 'factual');
+});
+
+test('cleanAiReply: strips tells, caps length, rejects corny', () => {
+  const profile = personalityFor({ label: 'jarvis' });
+  // Lowercase-ish per personality; proper names keep their case
+  // beyond the first letter, short answers lose the full stop.
+  assert.equal(
+    brain.cleanAiReply('Great question! The capital of France is Paris.',
+      { kind: 'factual', profile: { typing: 'lowercase-no-periods' } }),
+    'the capital of France is Paris');
+  assert.equal(
+    brain.cleanAiReply('As an AI language model, I cannot say. Paris.',
+      { kind: 'factual' }),
+    'Paris.');
+  assert.equal(brain.cleanAiReply('no cap that rizz is bussin', {}), null);
+  assert.equal(brain.cleanAiReply('**bold** claim `code`', {}),
+    'bold claim code');
+  const essay = 'word '.repeat(120).trim();
+  assert.equal(brain.cleanAiReply(essay, { kind: 'chat' }), null,
+    'essay rejected, local engine covers');
+  const long = brain.cleanAiReply(
+    'ranked is fine actually, the queue times are the real problem here and everyone knows it',
+    { kind: 'debate', profile });
+  assert.ok(long && long.split(/\s+/).length <= 24, `capped: "${long}"`);
+  assert.equal(brain.cleanAiReply('', {}), null);
+  assert.equal(brain.cleanAiReply(null, {}), null);
+  // Legacy contract: no profile keeps near-verbatim text.
+  assert.equal(brain.cleanAiReply('Very good, sir.', {}), 'Very good, sir.');
+});
+
+test('buildSystemPrompt: factual + debate shapes, opponent point, memory', () => {
+  const rec = { id: 'bprompt', label: 'jarvis' };
+  const factual = brain.buildSystemPrompt(rec,
+    { text: 'what is the capital of france?', speaker: 'sam' });
+  assert.match(factual, /factual question/);
+  assert.match(factual, /not sure, dont quote me/);
+  assert.doesNotMatch(factual, /usually 1-6 words/);
+
+  const state = {};
+  memoryLong.recordMemoryLong(state, {
+    guildId: 'g1', userId: 'u1', text: 'i think ranked is free',
+    at: Date.now() - 14 * 86_400_000
+  });
+  const debate = brain.buildSystemPrompt(rec, {
+    text: 'nah ranked is actually hard now', speaker: 'sam',
+    debate: { topic: 'ranked', lastPoint: 'sam: ranked takes real skill' },
+    topic: 'ranked', state, userId: 'u1', guildId: 'g1'
+  });
+  assert.match(debate, /This is a debate about ranked/);
+  assert.match(debate, /Their last point: "sam: ranked takes real skill"/);
+  assert.match(debate, /Long memory on the person talking: said ranked was free/);
+});
+
+test('localThink prepends gated memory callback; forget wipes memory-long', () => {
+  const state = {};
+  const t0 = Date.now() - 14 * 86_400_000;
+  memoryLong.recordMemoryLong(state, {
+    guildId: 'g1', userId: 'u1', name: 'sam',
+    text: 'i think ranked is free', at: t0
+  });
+  const { text, meta } = brain.localThinkWithMeta(
+    { id: 'bmem', label: 'jarvis' }, {
+      speaker: 'sam', text: 'ranked queue is actually so bad today',
+      userId: 'u1', guildId: 'g1', channelId: 'c1', state,
+      rng: () => 0
+    });
+  assert.equal(meta.memoryCallback, 'last time u said ranked was free');
+  assert.ok(text.startsWith('last time u said ranked was free'),
+    `callback leads: "${text}"`);
+  assert.equal(meta.parts[0], 'last time u said ranked was free');
+
+  brain.forgetBrainUser({ userId: 'u1', guildId: 'g1', state });
+  assert.equal(memoryLong.personMemory(state, 'g1', 'u1'), null,
+    'forget-me wipes longer memory');
+});
+
+// AI_MODE=free needs a fresh process (core.js reads env at load):
+// factual answers come from the free stack, 429s fall back local.
+test('AI_MODE=free subprocess: factual via stack, 429 -> local fallback', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'jarvis-free-ai-'));
+  const brainUrl = new URL('../src/brain.js', import.meta.url).href;
+  const script = path.join(dir, 'probe.mjs');
+  fs.writeFileSync(script, `
+    let calls = 0; let lastBody = null; let mode = 'ok';
+    globalThis.fetch = async (url, opts) => {
+      calls++; lastBody = JSON.parse(opts.body);
+      if (mode === '429') return { status: 429, ok: false, json: async () => ({}) };
+      return { status: 200, ok: true, json: async () => ({
+        choices: [{ message: { content: 'The capital of France is Paris.' } }]
+      }) };
+    };
+    const brain = await import(${JSON.stringify(brainUrl)});
+    const rec = { id: 'bfree', label: 'jarvis' };
+    const factual = await brain.thinkWithMeta(rec, {
+      speaker: 'sam', text: 'what is the capital of france?',
+      contextId: 'text:free', personality: { archetypeId: undefined },
+      userId: 'u1', guildId: 'g1', state: {}
+    });
+    const factualCalls = calls;
+    const sys = lastBody.messages[0].content;
+    mode = '429';
+    const fallback = await brain.think(rec, {
+      speaker: 'sam', text: 'what is the capital of france?',
+      contextId: 'text:free2', userId: 'u1', guildId: 'g1', state: {}
+    });
+    console.log(JSON.stringify({
+      factual: factual.text, source: factual.meta.source,
+      aiKind: factual.meta.aiKind, factualCalls,
+      sysHasFactual: sys.includes('factual question'),
+      temperature: lastBody.temperature,
+      fallback, totalCalls: calls
+    }));
+  `);
+  try {
+    const run = spawnSync(process.execPath, [script], {
+      encoding: 'utf8',
+      env: {
+        ...process.env,
+        MOTHER_TOKEN: 'test-mother-token',
+        OWNER_ID: '123456789012345678',
+        AI_MODE: 'free',
+        GROQ_API_KEY: 'gsk-test-free-key',
+        GEMINI_API_KEY: '',
+        DATA_DIR: dir
+      }
+    });
+    assert.equal(run.status, 0, run.stderr);
+    const out = JSON.parse(run.stdout.trim().split('\n').at(-1));
+    assert.equal(out.source, 'free-ai');
+    assert.equal(out.aiKind, 'factual');
+    assert.match(out.factual, /capital of france is paris/i);
+    assert.equal(out.factualCalls, 1);
+    assert.equal(out.sysHasFactual, true);
+    assert.ok(out.fallback.length > 1, '429s fall back to local, never silent');
+    assert.ok(out.totalCalls > out.factualCalls, 'rotation tried other models');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

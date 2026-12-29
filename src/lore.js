@@ -115,8 +115,10 @@ const STANCE_PATTERNS = [
   { stance: 'like', re: /\bi (?:really |actually |lowkey |kinda )?(?:like|fw|mess with)\s+(.+)/i },
   { stance: 'hate', re: /\bi (?:don'?t|do not|never) (?:like|fw)\s+(.+)/i },
   { stance: 'mixed', re: /\bi think\s+(.+?)\s+is\s+(.+)/i },
-  { stance: 'positive', re: /^(.+?)\s+(?:is|are)\s+(?:so |actually |lowkey )?(?:goated|elite|fire|valid|underrated|the best|peak|tough|clean)\b/i },
-  { stance: 'negative', re: /^(.+?)\s+(?:is|are)\s+(?:so |actually |lowkey )?(?:overrated|trash|mid|cooked|the worst|garbage|washed|dead)\b/i },
+  // Adjective captured as detail so memory-long can quote it back
+  // verbatim ("last time u said ranked was free").
+  { stance: 'positive', re: /^(.+?)\s+(?:is|are)\s+(?:so |actually |lowkey )?(goated|elite|fire|valid|underrated|the best|peak|tough|clean)\b/i },
+  { stance: 'negative', re: /^(.+?)\s+(?:is|are)\s+(?:so |actually |lowkey )?(overrated|trash|mid|cooked|the worst|garbage|washed|dead|free|boring)\b/i },
   { stance: 'positive', re: /\bteam\s+([a-z0-9' -]{2,30})/i },
   { stance: 'positive', re: /\b([a-z0-9' -]{2,30}?)\s+supremacy\b/i }
 ];

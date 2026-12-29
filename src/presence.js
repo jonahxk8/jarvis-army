@@ -13,6 +13,7 @@
 //              !pfp never feeds Discord a webpage or a 50MB file
 
 import { hashSeed, seededRng } from './util.js';
+import { formatSchedule, scheduleDecision } from './schedule.js';
 
 // discord.js ActivityType values, duplicated so this stays pure.
 export const ACTIVITY = Object.freeze({
@@ -540,43 +541,75 @@ const activeOverride = (bot, now) => {
 // is the hard guarantee: if too few bots would be awake, the
 // steadiest-seeded sleepers stay up instead (marked guard: true),
 // whatever their window or override says. Manual wake always wins.
+//
+// Per-bot schedules (schedule.js, bot.schedule) layer on top:
+// an off-duty bot counts as asleep (reason 'off-schedule') even
+// when the sleep system is off — a schedule is an explicit owner
+// setting, not part of the sleep toggle. Guard selection excludes
+// off-duty bots while any on-duty sleeper can be drafted; only
+// when every candidate is off duty does the guard override the
+// schedule (scheduleOverride: true + guardNote). opts.ownerForce
+// is the owner saying "yes, really, everybody off" — no guard
+// draft at all. A manual wake override bypasses the schedule
+// until it expires.
 export function evaluateSleep(bots = [], {
-  now = Date.now(), tz = DEFAULT_SLEEP_TZ, enabled = true
+  now = Date.now(), tz = DEFAULT_SLEEP_TZ, enabled = true,
+  ownerForce = false
 } = {}) {
   const list = [...bots].filter(Boolean);
   const windows = assignSleepWindows(list);
   const parts = localParts(now, tz);
   const states = new Map();
+  let anyScheduleRestricts = false;
   for (const bot of list) {
     const window = windows.get(botKey(bot));
-    const override = enabled ? activeOverride(bot, now) : null;
+    const override = activeOverride(bot, now);
+    const sched = scheduleDecision(bot, now, { tz });
+    if (!sched.active) anyScheduleRestricts = true;
     const scheduled = enabled && inSleepWindow(parts.minutes, window);
     let asleep = scheduled;
     let reason = scheduled ? 'window' : 'awake';
-    if (!enabled) { asleep = false; reason = 'sleep-off'; }
-    else if (override?.mode === 'sleep') { asleep = true; reason = 'override-sleep'; }
-    else if (override?.mode === 'wake') { asleep = false; reason = 'override-wake'; }
+    if (enabled && override?.mode === 'sleep') {
+      asleep = true; reason = 'override-sleep';
+    } else if (override?.mode === 'wake') {
+      asleep = false; reason = 'override-wake';
+    } else if (!sched.active) {
+      asleep = true; reason = 'off-schedule';
+    } else if (!enabled) {
+      asleep = false; reason = 'sleep-off';
+    }
     states.set(botKey(bot), {
       bot, window, asleep, reason, guard: false,
-      override: override?.mode ?? null, localMinutes: parts.minutes
+      override: override?.mode ?? null, localMinutes: parts.minutes,
+      schedule: sched.schedule, scheduleActive: sched.active,
+      scheduleReason: sched.reason, offSchedule: !sched.active,
+      scheduleOverride: false, guardNote: null
     });
   }
-  if (enabled && list.length) {
+  if ((enabled || anyScheduleRestricts) && !ownerForce && list.length) {
     const minAwake = minAwakeFor(list.length);
     let awake = [...states.values()].filter((s) => !s.asleep).length;
     if (awake < minAwake) {
-      // Night watch: deterministic per bot, rotates by local date so
-      // the same bot isn't stuck up every night.
+      // Night watch: on-duty sleepers first (off-duty bots are
+      // excluded unless nobody else can stand guard), then
+      // deterministic per bot, rotating by local date so the same
+      // bot isn't stuck up every night.
+      const rank = (s) => (s.scheduleActive
+        ? (s.reason === 'override-sleep' ? 1 : 0) : 2);
       const candidates = [...states.values()]
         .filter((s) => s.asleep)
-        .sort((a, b) =>
-          hashSeed(`guard:${botKey(a.bot)}:${parts.dateKey}`)
-          - hashSeed(`guard:${botKey(b.bot)}:${parts.dateKey}`));
+        .sort((a, b) => rank(a) - rank(b)
+          || hashSeed(`guard:${botKey(a.bot)}:${parts.dateKey}`)
+            - hashSeed(`guard:${botKey(b.bot)}:${parts.dateKey}`));
       for (const candidate of candidates) {
         if (awake >= minAwake) break;
         candidate.asleep = false;
         candidate.guard = true;
         candidate.reason = 'night-watch';
+        if (!candidate.scheduleActive) {
+          candidate.scheduleOverride = true;
+          candidate.guardNote = 'guard overrides schedule — every bot is off duty';
+        }
         awake++;
       }
     }
@@ -806,11 +839,11 @@ export function createPresenceManager({ rng = Math.random, onTransition = null }
   async function tick(entries = [], settings = {}, now = Date.now(), { force = false } = {}) {
     const {
       presenceEnabled = true, sleepEnabled = true, tz = DEFAULT_SLEEP_TZ,
-      sleepExemptIds = null
+      sleepExemptIds = null, ownerForce = false
     } = settings;
     const list = entries.filter((e) => e?.rec && e?.client?.user);
     const sleepStates = evaluateSleep(list.map((e) => e.rec),
-      { now, tz, enabled: sleepEnabled });
+      { now, tz, enabled: sleepEnabled, ownerForce });
     const hour = localHour(now, tz);
     const transitions = [];
     let updated = 0;
@@ -939,15 +972,23 @@ export function formatSleep(entries = [], sleepStates = new Map(), { tz, enabled
     const sleep = sleepStates.get(botKey(rec));
     const name = rec.displayName ?? rec.label;
     const window = formatWindow(sleep?.window ?? rec.sleepWindow);
-    if (!enabled) return `🟢 ${name} — sleep off (window ${window})`;
-    if (!online) return `⚪ ${name} — offline (window ${window})`;
-    if (sleep?.asleep) {
-      return `🌙 ${name} — asleep until ${fmtMinutes(sleep.window?.endMin)} (${window})`;
+    const sched = sleep?.schedule && sleep.schedule.kind !== 'always'
+      ? ` · schedule ${formatSchedule(sleep.schedule)}` : '';
+    if (!online) return `⚪ ${name} — offline (window ${window}${sched})`;
+    if (sleep?.reason === 'off-schedule') {
+      return `🌙 ${name} — off duty (schedule ${formatSchedule(sleep.schedule)})`;
     }
-    const why = sleep?.guard ? 'night watch, staying up'
+    if (!enabled) return `🟢 ${name} — sleep off (window ${window}${sched})`;
+    if (sleep?.asleep) {
+      return `🌙 ${name} — asleep until ${fmtMinutes(sleep.window?.endMin)} (${window}${sched})`;
+    }
+    const why = sleep?.guard
+      ? (sleep.scheduleOverride
+        ? 'night watch — guard overrides schedule, every bot is off duty'
+        : 'night watch, staying up')
       : sleep?.override === 'wake' ? 'manually woken'
         : `sleeps ${window}`;
-    return `🟢 ${name} — awake (${why})`;
+    return `🟢 ${name} — awake (${why}${sched})`;
   });
   return [...lines, `timezone ${tz} · !sleep off disables, !wake <bot|all> wakes`].join('\n');
 }

@@ -1,4 +1,4 @@
-import { banterAllowed, cfg, guildCfg, saveState, state } from './state.js';
+import { banterAllowed, cfg, flushState, guildCfg, saveState, state } from './state.js';
 import { banterExchange, extractTopic, voiceFor } from './lines.js';
 import {
   adaptiveCooldownMs, backoffScale, channelVibe, contentKind,
@@ -84,6 +84,16 @@ import {
   actingLeader, automationAllows, dutyGroup, filterDutyPool,
   normalizeAutomation, orderByLeader
 } from './config.js';
+import { recordMemoryLong } from './memory-long.js';
+import {
+  ackClose, appendPlanLine, beginStep, completeSession, getSession,
+  markSent, nextLine, snapshotConvo, snapshotDebate, snapshotGame,
+  snapshotPack
+} from './recovery.js';
+import {
+  noteAlertSendFailure, noteAlertSendSuccess
+} from './alert-sink.js';
+import { shouldBypassSchedule } from './schedule.js';
 
 // --- send-boundary delimiter + light-touch (greeting) guards --------
 // `|||` is an internal split marker (brain parts, absence/callback
@@ -1228,9 +1238,57 @@ export const packCount = () => packSessions.size;
 export function stopGames() {
   const n = gamesRunning.size + packSessions.size;
   gamesRunning.clear();
-  for (const { session } of packSessions.values()) session.stop();
+  for (const entry of packSessions.values()) {
+    entry.session.stop();
+    if (entry.recoveryId) completeSession(state, entry.recoveryId);
+  }
   packSessions.clear();
+  if (n) flushState();
   return n;
+}
+
+// --- crash recovery (v3.2.0) -------------------------------------
+// Pack/debate/game/convo snapshot their line plan at start, then
+// pace it beginStep -> flushState -> send -> markSent -> flush.
+// A crash mid-session leaves the snapshot in state.json; index.js
+// recoverOnBoot + resumeRecoverySessions() below re-pace the
+// remaining lines after restart. A step claimed but unconfirmed
+// at crash time is skipped on boot (at-most-once: a skipped line
+// beats a duplicate). Budget/gates/stop behavior are unchanged —
+// recovery only records progress at the existing send points.
+function snapshotPlan(fn, input) {
+  try {
+    const snap = fn(state, input);
+    if (!snap) return null;
+    flushState();
+    return snap.id;
+  } catch (e) {
+    log.warn('recovery snapshot', e.message);
+    return null;
+  }
+}
+
+async function recoverySend(recoveryId, sendFn) {
+  if (!recoveryId) return sendFn();
+  const begin = beginStep(state, recoveryId);
+  if (!begin.ok) return null; // already sent / complete: never resend
+  flushState(); // pending marker on disk BEFORE the send
+  let sent = null;
+  try { sent = await sendFn(); } catch { sent = null; }
+  // Mark even when the send returned null: delivery is uncertain
+  // (a part may have landed), and at-most-once wins over retrying.
+  markSent(state, recoveryId, {
+    step: begin.step, messageId: sent?.id ?? null
+  });
+  flushState();
+  return sent;
+}
+
+function completeRecovery(recoveryId) {
+  if (!recoveryId) return;
+  try {
+    if (completeSession(state, recoveryId)) flushState();
+  } catch { /* recovery bookkeeping never breaks chat */ }
 }
 
 // Pack mode: whole army roasts one volunteer. One per channel,
@@ -1263,12 +1321,26 @@ export async function startPack(pool, channel, target, rounds = 10,
       setMood(state, rec.id, 'hyped', { cause: 'pack', intensity: 0.6 });
     }
   }
-  const session = createPackSession({
-    target, bots: cast, rounds, vibe: cfg(channel.id)?.vibe ?? 'normal'
-  });
+  const vibe = cfg(channel.id)?.vibe ?? 'normal';
+  // Live session: registered for target messages (stop/upset/
+  // clapbacks). Twin session: drained up front into the recovery
+  // plan so a crash mid-pack resumes the exact remaining script.
+  const session = createPackSession({ target, bots: cast, rounds, vibe });
   if (!session) return 'empty';
+  const planSession = createPackSession({ target, bots: cast, rounds, vibe });
+  const plan = [];
+  if (planSession) {
+    let line;
+    while ((line = planSession.next()) && plan.length < 40) plan.push(line);
+  }
+  const recoveryId = plan.length ? snapshotPlan(snapshotPack, {
+    channelId: channel.id, guildId,
+    target: { id: target.id, name: target.name },
+    cast: cast.map((r) => r.label), plan, rounds, vibe
+  }) : null;
   packCooldown.mark(target.id);
-  packSessions.set(channel.id, { session, targetId: target.id, guildId });
+  packSessions.set(channel.id,
+    { session, targetId: target.id, guildId, recoveryId });
   const explicitVc = Boolean(vc || speakVc);
   try {
     // Defend chance: a bot that actually likes the volunteer may
@@ -1290,24 +1362,36 @@ export async function startPack(pool, channel, target, rounds = 10,
       }
     }
     let guard = 0;
+    let planIndex = 0; // fallback pacing if the snapshot failed
     while (!session.ended && guard++ < 40) {
       if (guildId && !gateAllows(guildId, channel.id)) break;
       if (!budget.allow(channel.id, Date.now())) {
         await sleep(3000);
         if (!budget.allow(channel.id, Date.now())) break;
       }
-      const entry = session.next();
+      if (session.ended) break;
+      // Target clapbacks splice in as the next plan step.
+      for (const clap of session.takeQueued()) {
+        if (recoveryId) {
+          appendPlanLine(state, recoveryId, clap, { insertAtStep: true });
+          flushState();
+        } else plan.splice(planIndex, 0, clap);
+      }
+      const snap = recoveryId ? getSession(state, recoveryId) : null;
+      const entry = snap ? nextLine(snap) : plan[planIndex++];
       if (!entry) break;
       const found = entryFor(castPool, entry.label) ?? castPool[0];
       if (!found) break;
-      await sendAsBot(found.client, found.rec, channel, entry.text, 'game',
-        { explicitVc, targetId: target.id, fastLane: true, priority: 'high' });
+      await recoverySend(recoveryId, () =>
+        sendAsBot(found.client, found.rec, channel, entry.text, 'game',
+          { explicitVc, targetId: target.id, fastLane: true, priority: 'high' }));
       await paceSleep(channel.id, 700 + Math.random() * 1100);
     }
   } finally {
     if (packSessions.get(channel.id)?.session === session) {
       packSessions.delete(channel.id);
     }
+    completeRecovery(recoveryId);
   }
   // Hooks: relationships/drift/goals, target sentiment + progression
   // for surviving, rematch open loop. Upset/stop ends get none of
@@ -1445,7 +1529,9 @@ async function planFor(client, rec, msg) {
   const now = Date.now();
   const pool = poolFor(client, rec);
   const awake = awakePool(pool, now);
-  const sleeping = asleepIds(pool, now);
+  const sleepStateById = sleepStates(pool.map((e) => e.rec ?? e), now);
+  const sleeping = new Set([...sleepStateById.values()]
+    .filter((x) => x.asleep).map((x) => x.bot.id));
   const isDM = !msg.guildId;
   const c = isDM ? null : cfg(msg.channelId);
   const allowed = isDM || gateAllows(msg.guildId, msg.channelId);
@@ -1632,6 +1718,17 @@ async function planFor(client, rec, msg) {
         guildId: msg.guildId, userId: msg.author.id, name: speakerName,
         text: msg.content, at: now
       });
+      // Long-term memory (v3.2.0): same allowlist + non-command
+      // gating as recordPerson/recordLore above (this block only
+      // runs for human guild chat in allowed channels; bots and
+      // commands never reach it). Support turns record nothing —
+      // recordMemoryLong enforces that from the sentiment.
+      try {
+        recordMemoryLong(state, {
+          guildId: msg.guildId, userId: msg.author.id,
+          name: speakerName, text: msg.content, at: now, sentiment
+        });
+      } catch { /* memory never breaks chat */ }
       const topic0 = extractTopic(msg.content)
         ?? threadAnalysis?.topic
         ?? contextStore.currentTopic(msg.channelId, now);
@@ -1814,6 +1911,7 @@ async function planFor(client, rec, msg) {
     const result = activePack.session.onTargetMessage(msg.content);
     if (result.ended) {
       packSessions.delete(msg.channelId);
+      completeRecovery(activePack.recoveryId);
       const entry = electResponder(awake.length ? awake : pool, { preferredId, lastSpokeAt });
       if (entry && result.line) {
         return {
@@ -1901,7 +1999,11 @@ async function planFor(client, rec, msg) {
       entry = namedEntry;
     }
     const extras = hasRealTopic(msg.content, botNames) ? namedEntries
-      .filter((e) => e.id !== entry?.id && !sleeping.has(e.id)).slice(0, 2)
+      .filter((e) => e.id !== entry?.id
+        && (!sleeping.has(e.id)
+          || (isOwner
+            && sleepStateById.get(String(e.id))?.reason === 'off-schedule')))
+      .slice(0, 2)
       : [];
     while (extras.length
       && !budget.allow(msg.channelId, now, extras.length + 1)) {
@@ -1919,7 +2021,15 @@ async function planFor(client, rec, msg) {
   if (sleeping.has(entry.id)) {
     const direct = isDM || namedEntry?.id === entry.id
       || ['wake-label', 'mention', 'reply-to', 'session'].includes(verdict.reason);
-    if (!direct) {
+    // Owner direct-call schedule bypass: an off-duty bot (per-bot
+    // schedule, reads as asleep) still answers the owner by name /
+    // mention / DM with a real reply, not a groggy line. Sleep-
+    // window sleep keeps the groggy rule below.
+    const entrySleep = sleepStateById.get(String(entry.id));
+    if (direct && entrySleep?.reason === 'off-schedule'
+      && shouldBypassSchedule({ isOwner, directCall: true })) {
+      plan.scheduleBypass = true;
+    } else if (!direct) {
       const substitute = electResponder(awake, { preferredId, lastSpokeAt });
       if (!substitute) return { ...plan, action: 'ignore', reason: 'asleep' };
       entry = substitute;
@@ -3335,10 +3445,21 @@ export async function runConvo(channel, recA, recB, turns,
     if (sent) done++;
     return sent;
   };
+  let recoveryId = null;
   try {
     const fallback = banterExchange(members, {
       turns, topic, ownerTrends: state.trends ?? [], vibe: convoVibe
     });
+    // Recovery plan = the fallback script. Live lines are thought
+    // up per turn, but step progress is marked against this plan,
+    // so a crash resumes with coherent remaining banter lines
+    // instead of dropping the convo (or repeating sent ones).
+    recoveryId = fallback.length ? snapshotPlan(snapshotConvo, {
+      channelId: channel.id, guildId,
+      cast: members.map((m) => m.label),
+      plan: fallback.map((l) => ({ label: l.label, text: l.text })),
+      payload: { topic, turns }
+    }) : null;
     let last = topic ? `the topic is: ${topic}` : 'the room has gone quiet';
     let who = members[1]?.label ?? 'chat';
     for (let i = 0; i < turns; i++) {
@@ -3380,7 +3501,7 @@ export async function runConvo(channel, recA, recB, turns,
       await own.sendTyping?.().catch(() => {});
       await sleep(humanDelay(text, channel.id) / speedScale);
       if (stopRequested.has(channel.id)) break;
-      await sendAs(cur, text, meta);
+      await recoverySend(recoveryId, () => sendAs(cur, text, meta));
       last = stripSendDelimiter(text);
       who = cur.label;
       await paceSleep(channel.id, (600 + Math.random() * 900) / speedScale);
@@ -3389,6 +3510,7 @@ export async function runConvo(channel, recA, recB, turns,
   finally {
     running.delete(channel.id);
     stopRequested.delete(channel.id);
+    completeRecovery(recoveryId);
   }
   if (done > 0) {
     castHooks(members, 'banter',
@@ -3451,6 +3573,9 @@ export async function sendAsBot(client, rec, channel, text, kind = 'reply',
       channel.client === client ? channel : null);
     if (!own) {
       log.warn(`sendAsBot: ${rec.label} has no channel ${channel.id}`);
+      noteAlertSendFailure({
+        subject: rec.label, detail: 'no channel access for send'
+      });
       return null;
     }
     await own.sendTyping?.().catch(() => {});
@@ -3487,8 +3612,156 @@ export async function sendAsBot(client, rec, channel, text, kind = 'reply',
         fastLane: Boolean(opts.fastLane)
       });
     }
+    if (firstSent) noteAlertSendSuccess(rec.label);
     return firstSent;
-  } catch (e) { log.warn('sendAsBot', e.message); return null; }
+  } catch (e) {
+    log.warn('sendAsBot', e.message);
+    noteAlertSendFailure({ subject: rec.label, detail: e.message });
+    return null;
+  }
+}
+
+// --- boot recovery resume (called from index.js) ------------------
+// Re-pace remaining plan lines of sessions recoverOnBoot() judged
+// fresh, resolving cast labels to live bots. Same gates/budget as
+// the original run; a session whose channel is no longer allowed
+// (or whose cast is gone) is completed silently instead of
+// spamming somewhere the owner turned off. Pack resumes register
+// a live session so the target can still say stop; convo resumes
+// register in `running` so !stopconvo works.
+export async function resumeRecoverySessions({
+  resume = [], clients = new Map(), fetchChannel = null
+} = {}) {
+  const pool = (responderPool?.() ?? [])
+    .filter((e) => e?.id && e?.client && e?.rec);
+  const entryByLabel = (label) =>
+    entryFor(pool, label)
+    ?? pool.find((e) => String(e.displayName ?? '').toLowerCase()
+      === String(label ?? '').toLowerCase())
+    ?? null;
+  let resumed = 0;
+  let lines = 0;
+  for (const offer of resume ?? []) {
+    const snap = offer?.session ?? offer;
+    if (!snap?.id || !snap.channelId) continue;
+    const guildId = snap.guildId ?? null;
+    if (guildId && !gateAllows(guildId, snap.channelId)) {
+      completeRecovery(snap.id);
+      continue;
+    }
+    if (snap.kind === 'pack' && packSessions.has(snap.channelId)) continue;
+    if (snap.kind === 'convo' && running.has(snap.channelId)) continue;
+    const castPool = (snap.cast ?? []).map(entryByLabel).filter(Boolean);
+    const fallbackEntry = castPool[0] ?? pool[0] ?? null;
+    if (!fallbackEntry) { completeRecovery(snap.id); continue; }
+    const channel = (fetchChannel
+      ? await fetchChannel(snap.channelId, guildId).catch(() => null)
+      : null)
+      ?? await channelFor(fallbackEntry.client, snap.channelId, null);
+    if (!channel) { completeRecovery(snap.id); continue; }
+    if (!channel.guildId && guildId) {
+      try { channel.guildId = guildId; } catch { /* real channel: read-only */ }
+    }
+
+    let liveSession = null;
+    if (snap.kind === 'pack') {
+      liveSession = createPackSession({
+        target: {
+          id: snap.target?.id ?? 'unknown',
+          name: snap.target?.name ?? 'bro', likes: []
+        },
+        bots: castPool.map((e) => e.rec),
+        rounds: snap.payload?.rounds ?? 10,
+        vibe: snap.payload?.vibe ?? 'normal'
+      });
+      if (liveSession) {
+        packSessions.set(snap.channelId, {
+          session: liveSession, targetId: snap.target?.id,
+          guildId, recoveryId: snap.id
+        });
+      }
+    }
+    if (snap.kind === 'convo') {
+      running.add(snap.channelId);
+      stopRequested.delete(snap.channelId);
+    }
+    let sentHere = 0;
+    try {
+      let guard = 0;
+      while (guard++ < 64) {
+        if (liveSession?.ended) break;
+        if (snap.kind === 'convo' && stopRequested.has(snap.channelId)) break;
+        if (guildId && !gateAllows(guildId, snap.channelId)) break;
+        const current = getSession(state, snap.id);
+        const entry = current ? nextLine(current) : null;
+        if (!entry) break;
+        if (!budget.allow(snap.channelId, Date.now())) break;
+        const found = entryByLabel(entry.label) ?? fallbackEntry;
+        const sent = await recoverySend(snap.id, () =>
+          sendAsBot(found.client, found.rec, channel, entry.text,
+            snap.kind === 'convo' ? 'convo' : 'game',
+            { guildId, fastLane: true, priority: 'high',
+              targetId: snap.target?.id ?? null }));
+        if (sent) { sentHere++; lines++; }
+        await paceSleep(snap.channelId, 700 + Math.random() * 1100);
+      }
+    } finally {
+      if (liveSession
+        && packSessions.get(snap.channelId)?.session === liveSession) {
+        packSessions.delete(snap.channelId);
+      }
+      if (snap.kind === 'convo') {
+        running.delete(snap.channelId);
+        stopRequested.delete(snap.channelId);
+      }
+      // Drained or stopped: forget it. Budget-blocked with lines
+      // left: keep the snapshot; it stale-closes on a later boot
+      // instead of retrying forever.
+      const current = getSession(state, snap.id);
+      if (!current || !nextLine(current) || liveSession?.ended
+        || (guildId && !gateAllows(guildId, snap.channelId))) {
+        completeRecovery(snap.id);
+      }
+    }
+    if (sentHere) resumed++;
+  }
+  return { resumed, lines };
+}
+
+// Send the one dry close line for stale sessions recoverOnBoot()
+// claimed, then ackClose each (sent or not — never offered twice).
+export async function sendRecoveryCloseLines({
+  close = [], fetchChannel = null
+} = {}) {
+  const pool = (responderPool?.() ?? [])
+    .filter((e) => e?.id && e?.client && e?.rec);
+  let sent = 0;
+  for (const offer of close ?? []) {
+    const snap = offer?.session ?? offer;
+    const line = offer?.closeLine ?? offer?.closeRecord?.closeLine;
+    try {
+      if (snap?.channelId && line && pool.length
+        && (!snap.guildId || gateAllows(snap.guildId, snap.channelId))) {
+        const entry = entryFor(pool, snap.cast?.[0]) ?? pool[0];
+        const channel = (fetchChannel
+          ? await fetchChannel(snap.channelId, snap.guildId)
+            .catch(() => null)
+          : null)
+          ?? await channelFor(entry.client, snap.channelId, null);
+        if (channel) {
+          if (!channel.guildId && snap.guildId) {
+            try { channel.guildId = snap.guildId; } catch { /* read-only */ }
+          }
+          const ok = await sendAsBot(entry.client, entry.rec, channel,
+            line, 'proactive', { guildId: snap.guildId ?? null });
+          if (ok) sent++;
+        }
+      }
+    } catch (e) { log.warn('recovery close', e.message); }
+    if (snap?.id) ackClose(state, snap.id);
+  }
+  if ((close ?? []).length) flushState();
+  return sent;
 }
 
 
@@ -3771,21 +4044,42 @@ const entryFor = (pool, label) =>
   pool.find((e) => String(e.label).toLowerCase() === String(label).toLowerCase());
 
 async function sendGameLines(pool, channel, lines, opts = {}) {
-  for (const entry of lines) {
-    if (!budget.allow(channel.id, Date.now())) break;
-    if (channel.guildId && !gateAllows(channel.guildId, channel.id)) break;
-    const found = entryFor(pool, entry.label) ?? pool[0];
-    if (!found) break;
-    await sendAsBot(found.client, found.rec, channel, entry.text, 'game', {
-      guildId: channel.guildId ?? null,
-      userId: opts.userId ?? null,
-      targetId: opts.userId ?? null,
-      fastLane: Boolean(opts.fastLane),
-      priority: opts.fastLane ? 'high' : 'normal',
-      meta: { category: opts.game ?? 'game', style: entry.label }
-    });
-    opts.onLine?.(found.rec, entry);
-    await paceSleep(channel.id, 500 + Math.random() * 900);
+  // Snapshot the whole plan first (debate/game crash-resume);
+  // opts.recovery = { kind: 'debate'|'game', debate?, topic? }.
+  let recoveryId = null;
+  if (opts.recovery && lines.length) {
+    const cast = [...new Set(lines.map((l) => l.label).filter(Boolean))];
+    recoveryId = opts.recovery.kind === 'debate'
+      ? snapshotPlan(snapshotDebate, {
+        channelId: channel.id, guildId: channel.guildId ?? null,
+        debate: opts.recovery.debate ?? null, plan: lines, cast
+      })
+      : snapshotPlan(snapshotGame, {
+        channelId: channel.id, guildId: channel.guildId ?? null,
+        game: opts.game ?? null, topic: opts.recovery.topic ?? null,
+        plan: lines, cast
+      });
+  }
+  try {
+    for (const entry of lines) {
+      if (!budget.allow(channel.id, Date.now())) break;
+      if (channel.guildId && !gateAllows(channel.guildId, channel.id)) break;
+      const found = entryFor(pool, entry.label) ?? pool[0];
+      if (!found) break;
+      await recoverySend(recoveryId, () =>
+        sendAsBot(found.client, found.rec, channel, entry.text, 'game', {
+          guildId: channel.guildId ?? null,
+          userId: opts.userId ?? null,
+          targetId: opts.userId ?? null,
+          fastLane: Boolean(opts.fastLane),
+          priority: opts.fastLane ? 'high' : 'normal',
+          meta: { category: opts.game ?? 'game', style: entry.label }
+        }));
+      opts.onLine?.(found.rec, entry);
+      await paceSleep(channel.id, 500 + Math.random() * 900);
+    }
+  } finally {
+    completeRecovery(recoveryId);
   }
 }
 
@@ -3814,7 +4108,8 @@ async function runGame(client, rec, msg, plan) {
     if (game === 'wyr') {
       const { lines } = wouldYouRather(cast, { topic });
       await sendGameLines(pool, channel, lines,
-        { game, userId: msg.author.id });
+        { game, userId: msg.author.id,
+          recovery: { kind: 'game', topic } });
       castHooks(cast.slice(0, 4), 'banter', 'chillChat');
       openLoop('question', {
         guildId: msg.guildId, channelId: channel.id,
@@ -3837,6 +4132,10 @@ async function runGame(client, rec, msg, plan) {
       }
       await sendGameLines(pool, channel, lines, {
         game, userId: msg.author.id, fastLane: true,
+        recovery: {
+          kind: 'debate',
+          debate: state.converse?.debates?.[channel.id] ?? null
+        },
         onLine: (botRec, entry) => {
           if (sysOn('converse')) {
             recordPoint(state.converse, {
@@ -3871,7 +4170,8 @@ async function runGame(client, rec, msg, plan) {
       const roastCast = cast.slice(0, 3);
       await sendGameLines(pool, channel,
         roastBattle(roastCast, { turns: 6, vibe: plan.vibe ?? 'normal' }),
-        { game, userId: msg.author.id, fastLane: true });
+        { game, userId: msg.author.id, fastLane: true,
+          recovery: { kind: 'game', topic: 'roast battle' } });
       castHooks(roastCast, 'roasted', 'chaoticChat');
       for (const member of roastCast) {
         const rival = roastCast.find((r) => r.id !== member.id);
@@ -3890,7 +4190,8 @@ async function runGame(client, rec, msg, plan) {
     } else if (game === 'rate') {
       await sendGameLines(pool, channel,
         rateThing(cast, topic, { botSocial: state.botSocial }),
-        { game, userId: msg.author.id });
+        { game, userId: msg.author.id,
+          recovery: { kind: 'game', topic } });
       castHooks(cast.slice(0, 4), 'banter');
       if (topic && sysOn('advanced')) {
         recordChannelMemory(state, { channelId: channel.id, topic });
@@ -3911,7 +4212,8 @@ async function runGame(client, rec, msg, plan) {
       });
       await paceSleep(channel.id, 4000 + Math.random() * 4000);
       await sendGameLines(pool, channel, votes,
-        { game, userId: msg.author.id });
+        { game, userId: msg.author.id,
+          recovery: { kind: 'game', topic: options?.join(' or ') ?? topic } });
       castHooks(cast.slice(0, 4), 'banter', 'chillChat');
       openLoop('question', {
         guildId: msg.guildId, channelId: channel.id,
@@ -3924,16 +4226,15 @@ async function runGame(client, rec, msg, plan) {
         characters: [...cast.map((r) => r.label), plan.speakerName]
       });
       const opener = storyOpener(cast, { topic });
-      await sendGameLines(pool, channel, [opener],
-        { game, userId: msg.author.id });
+      const second = cast[1] ?? cast[0];
+      const secondLine = nextStoryLine(second, { cast });
+      await sendGameLines(pool, channel,
+        [opener, { label: second.label, text: secondLine }],
+        { game, userId: msg.author.id,
+          recovery: { kind: 'game', topic } });
       recordStoryBeat(state, channel.id, {
         beat: opener.text, character: opener.label
       });
-      const second = cast[1] ?? cast[0];
-      const entry = entryFor(pool, second.label) ?? pool[0];
-      const secondLine = nextStoryLine(second, { cast });
-      await sendAsBot(entry.client, entry.rec, channel, secondLine,
-        'game', { guildId: msg.guildId, userId: msg.author.id });
       recordStoryBeat(state, channel.id, {
         beat: secondLine, character: second.label
       });
