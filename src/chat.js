@@ -64,6 +64,8 @@ import {
 } from './engine.js';
 import { config, log } from './core.js';
 import { claimSlot, messageView, pruneMap } from './util.js';
+import { sanitizeBotOutput } from './safety.js';
+import { logEvent } from './logging.js';
 import { effectiveSpeed, scaleDelay } from './speed.js';
 import {
   AMBIENT_COOLDOWN_MAX_MS, AMBIENT_COOLDOWN_MIN_MS, CONTINUITY_MS,
@@ -3647,7 +3649,8 @@ export async function sendAsBot(client, rec, channel, text, kind = 'reply',
     if (guildId && !exempt && !gateAllows(guildId, channel.id)) {
       return null;
     }
-    let body = String(text ?? '');
+    let body = sanitizeBotOutput(String(text ?? ''), '');
+    logEvent('reply', { bot: rec.label, kind, detail: body.slice(0, 120) });
     if (!body.trim()) return null;
     if (opts.maxChars) body = shortenLightReply(body, opts.maxChars);
     // Approved slang, sparse, only on conversational kinds.

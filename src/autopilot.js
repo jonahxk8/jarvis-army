@@ -31,6 +31,7 @@ import * as chatNs from './chat.js';
 import { vibeScale } from './human.js';
 import { config, log } from './core.js';
 import { parseEnvInt } from './util.js';
+import { normalizeVcAuto, vcAutoDecision } from './vc-auto.js';
 import { awakeRecords, markActivityFor } from './alive.js';
 import {
   actingLeader, automationAllows, dutyGroup, listGroups,
@@ -80,6 +81,7 @@ const retentionAt = new Map(); // guildId -> last retention action
 const vcPullAt = new Map(); // guildId -> last vc-pull line
 const vcSilenceAt = new Map(); // voiceChannelId -> last silence prompt
 const vcMoveAt = new Map(); // guildId -> last social VC move
+const vcAutoJoinAt = new Map(); // channelId -> last autonomous join
 const emptyVcSince = new Map(); // `${botId}:${channelId}` -> since
 const sendLog = new Map(); // channelId -> [timestamps] proactive budget
 
@@ -983,7 +985,7 @@ function eventOpening(guild, type, cast, signals, now) {
         topic: null,
         lines: [{
           entry: lead,
-          text: interventionText('hot-take', { bot: lead.rec }).text
+          text: interventionText('hot-take', { bot: lead.rec, topic }).text
         }]
       };
     default:
@@ -1356,6 +1358,51 @@ async function vcSocialTick() {
   for (const guild of mother.guilds.cache.values()) {
     const vcs = voiceChannelsOf(guild)
       .filter((ch) => voiceGate(state, guild.id, ch.id));
+    // Autonomous VC socializing: notice humans, pull up scaled
+    // to the room (leader first, staggered), greet by name.
+    const vcAuto = normalizeVcAuto(guildCfg(guild.id).vcAuto);
+    if (vcAuto.enabled) {
+      for (const ch of vcs) {
+        const humans = humansIn(ch);
+        const botsHere = entries.filter((e) =>
+          connections.get(e.client.user.id)?.joinConfig.channelId === ch.id);
+        const decision = vcAutoDecision({
+          config: vcAuto, humans: humans.length,
+          botsHere: botsHere.length,
+          userLimit: ch.userLimit ?? 0,
+          members: ch.members?.size ?? humans.length,
+          allowed: true, now,
+          lastJoinAt: vcAutoJoinAt.get(ch.id) ?? 0
+        });
+        if (decision.action !== 'join') continue;
+        let picks = entries.filter((e) =>
+          e.client.guilds.cache.has(guild.id)
+          && !connections.has(e.client.user.id));
+        const squad = listGroups(state).find((grp) =>
+          (!grp.guildId || grp.guildId === guild.id)
+          && grp.memberIds.some((id) => picks.some((e) => e.id === id)));
+        if (squad) picks = orderByLeader(squad, picks);
+        let joinedAny = false;
+        for (const entry of picks.slice(0, decision.count)) {
+          const joined = await join(entry.client, ch.id)
+            .then(() => true).catch(() => false);
+          if (!joined) continue;
+          joinedAny = true;
+          if (entry.rec.listener) attachEars(entry.client, entry.rec);
+          markActivityFor([entry.rec], 'vc', 10 * 60_000);
+          const first = humans[0];
+          const name = first?.displayName ?? first?.user?.username;
+          setTimeout(() => speak(entry.client,
+            stripSendDelimiter(name
+              ? pick([`yo ${name}`, `wagwan ${name}`, `pulled up, ${name}`])
+              : pick(['yo', 'wagwan', 'pulled up'])),
+            voiceProfileForBot(entry.rec),
+            { channelId: ch.id, guildId: guild.id }), 900).unref?.();
+          await sleep(1200);
+        }
+        if (joinedAny) vcAutoJoinAt.set(ch.id, now);
+      }
+    }
     // Silence prompts: humans + bots present, hard per-channel cooldown.
     for (const ch of vcs) {
       const humans = humansIn(ch).length;

@@ -76,10 +76,16 @@ import {
   staggerDelays, tempChannelName
 } from './jtc.js';
 import {
-  allowChannel, channelAccessConflicts, clearChannelAccess,
-  denyChannel, describeChannelAccess, normalizeChannelAccess,
+  allowChannel, blacklistChannel, channelAccessConflicts,
+  clearChannelAccess, denyChannel, describeChannelAccess,
+  normalizeChannelAccess, unblacklistChannel,
   normalizeChannelId, setChannelMode
 } from './channels.js';
+import { normalizeVcAuto } from './vc-auto.js';
+import { normalizeRagebait } from './ragebait.js';
+import { forgetReceipts, receiptsFor } from './receipts.js';
+import { formatLogs, recentLogs } from './logging.js';
+import { containsSlur } from './safety.js';
 import {
   SYSTEM_KEYS, analyticsSummary, effectivePersonality, ensureV3State,
   guildActivity, guildV3State, setSystemEnabled, syncPersonalityDrift,
@@ -150,7 +156,7 @@ function helpText() {
   const p = config.prefix;
   return [
     `**voice** — ${p}jvc [n] · ${p}jtc <#voice> [min] [max] · ${p}jtc group <name|none> · ${p}jtc off · ${p}summon <label> · ${p}leave · ${p}vcfollow [off] · ${p}vcmute/${p}vcunmute · ${p}listen <label|all|off|<label> off> · ${p}say <label> <words> · ${p}mock [words]`,
-    `**channels** — ${p}channels [list] · allow/deny <#ch...> · mode all|allowlist · clear (allowlist gates where bots talk/join; owner commands work anywhere)`,
+    `**channels** — ${p}channels [list] · allow/deny/blacklist/unblacklist <#ch...> · mode all|allowlist · clear (blacklist = bots never act there; owner commands work anywhere)`,
     `**chat** — ${p}chat [@user] [label] · ${p}endchat · ${p}convo [turns] [topic] · ${p}stopconvo · ${p}react [emoji]`,
     `**modes** (this channel) — ${p}interact [off|all on|all off] · ${p}ai [off] · ${p}reactmode [off] · ${p}autochat [on|off|auto] · ${p}vibe chill|normal|chaotic · ${p}speed slow|normal|fast|instant|<0.25-4> (here; ${p}speed global <...>, ${p}speed reset) · ${p}rate <0.02-1>`,
     '**anyone** — say `jarvis would you rather` / `debate <topic>` / `roast battle` / `story` / `rate <thing>` / `poll <a> or <b>` · `jarvis forget me` wipes what the army remembers about you',
@@ -1685,6 +1691,60 @@ export async function route(msg) {
       return msg.react('😂');
     }
 
+    case 'receipts': {
+      const target = msg.mentions?.users?.first?.();
+      const sub = (rest[0] || '').toLowerCase();
+      if (sub === 'clear' && target) {
+        forgetReceipts(state, { guildId: msg.guildId, userId: target.id });
+        saveState();
+        return msg.reply(`receipts cleared for ${target.username}.`);
+      }
+      if (!target) return msg.reply(`usage: ${config.prefix}receipts @user · clear @user`);
+      const items = receiptsFor(state,
+        { guildId: msg.guildId, userId: target.id });
+      if (!items.length) return msg.reply(`no receipts on ${target.username} yet.`);
+      return msg.reply(items.slice(-10).map((i) =>
+        `[${i.tag}] ${i.text}`).join('\n').slice(0, 1900));
+    }
+    case 'logs': {
+      const sub = (rest[0] || '20').toLowerCase();
+      const entries = sub === 'errors'
+        ? recentLogs({ n: 30, level: 'error' })
+        : recentLogs({ n: Number(sub) || 20 });
+      return msg.reply(formatLogs(entries).slice(0, 1900));
+    }
+    case 'ragebait': {
+      const p = config.prefix;
+      state.ragebaitConfig = normalizeRagebait(state.ragebaitConfig);
+      const sub = (rest[0] || 'status').toLowerCase();
+      if (sub === 'on' || sub === 'off') {
+        state.ragebaitConfig.enabled = sub === 'on';
+      } else if (sub === 'rate' && Number(rest[1]) > 0) {
+        state.ragebaitConfig.rate = Math.min(3, Math.max(0.1, Number(rest[1])));
+      } else if (sub !== 'status') {
+        return msg.reply(`usage: ${p}ragebait on|off|rate <0.1-3>|status`);
+      }
+      saveState(); refresh();
+      return msg.reply(`ragebait anger meter ${state.ragebaitConfig.enabled ? 'on' : 'off'} · rate ${state.ragebaitConfig.rate}x — repeated bait: annoyed, heated, crash out, then exhaustion.`);
+    }
+    case 'vcjoin': {
+      const p = config.prefix;
+      if (!msg.guildId) return msg.reply('vcjoin is per-server.');
+      const g = guildV3State(state, msg.guildId);
+      g.vcAuto = normalizeVcAuto(g.vcAuto);
+      const sub = (rest[0] || 'status').toLowerCase();
+      if (sub === 'auto' && ['on', 'off'].includes((rest[1] || '').toLowerCase())) {
+        g.vcAuto.enabled = rest[1].toLowerCase() === 'on';
+      } else if (sub === 'min' && Number(rest[1]) >= 1) {
+        g.vcAuto.minHumans = Math.min(20, Math.round(Number(rest[1])));
+      } else if (sub === 'max' && Number(rest[1]) >= 1) {
+        g.vcAuto.maxBots = Math.min(8, Math.round(Number(rest[1])));
+      } else if (sub !== 'status') {
+        return msg.reply(`usage: ${p}vcjoin auto on|off · min <humans> · max <bots> · status`);
+      }
+      saveState(); refresh();
+      return msg.reply(`autonomous VC join ${g.vcAuto.enabled ? 'on' : 'off'} — min ${g.vcAuto.minHumans} human(s), max ${g.vcAuto.maxBots} bot(s), scaled to room size. Blacklisted/allowlist rules still win.`);
+    }
     case 'jvc': {
       const ch = msg.member?.voice?.channel;
       if (!ch) return msg.reply('get in a voice channel first.');
@@ -1973,6 +2033,7 @@ export async function route(msg) {
         const text = rest.slice(1).join(' ').trim().slice(0, 80);
         if (!text) return msg.reply(`usage: ${config.prefix}trend add <text>`);
         if (state.trends.length >= 50) return msg.reply('trend list full (50) — remove one first');
+        if (containsSlur(text)) return msg.reply('nah, not adding that as a trend.');
         if (!state.trends.includes(text)) state.trends.push(text);
         saveState();
         return msg.reply(`trend added: ${text} — bots will work it in`);
@@ -2440,7 +2501,7 @@ export async function route(msg) {
 
     case 'channels': {
       const p = config.prefix;
-      const usage = `usage: ${p}channels [list] · allow <#ch...> · deny <#ch...> · mode all|allowlist · clear`;
+      const usage = `usage: ${p}channels [list] · allow <#ch...> · deny <#ch...> · blacklist <#ch...> · unblacklist <#ch...> · mode all|allowlist · clear`;
       if (!msg.guildId) {
         return msg.reply('channel allowlist is per-server — use this in a server. DMs are never restricted.');
       }
@@ -2453,6 +2514,27 @@ export async function route(msg) {
         + conflictSuffix(msg.guildId);
       if (sub === 'list' || sub === 'show') {
         return msg.reply(`${summary()}\n${usage}`);
+      }
+      if (sub === 'blacklist' || sub === 'unblacklist') {
+        const { refs, unknown } = parseChannelRefs(rest.slice(1), msg.guild);
+        if (!refs.length) {
+          return msg.reply(`${usage}${unknown.length ? `\nunknown: ${unknown.join(', ')}` : ''}`);
+        }
+        for (const ref of refs) {
+          if (sub === 'blacklist') blacklistChannel(access, ref.id);
+          else unblacklistChannel(access, ref.id);
+        }
+        g.channelAccess = access;
+        saveState();
+        refresh();
+        const left = sub === 'blacklist'
+          ? enforceVoiceAllowlist(msg.guildId) : 0;
+        return msg.reply(
+          `${sub}ed ${refs.map((r) => `<#${r.id}>`).join(' ')}.`
+          + `${sub === 'blacklist' ? ' bots will never talk, react, or join VC there (owner commands still work).' : ''}`
+          + `${left ? ` ${left} bot(s) left blacklisted voice.` : ''}`
+          + `${unknown.length ? `\nunknown/skipped: ${unknown.join(', ')}` : ''}`
+          + `\n${summary()}`);
       }
       if (sub === 'allow' || sub === 'add' || sub === 'deny'
         || sub === 'remove') {

@@ -31,8 +31,9 @@ import {
   setGroupLeader, setGroupSetting
 } from './config.js';
 import {
-  allowChannel, channelAccessConflicts, channelAllowed,
-  clearChannelAccess, denyChannel, describeChannelAccess,
+  allowChannel, blacklistChannel, channelAccessConflicts,
+  channelAllowed, clearChannelAccess, denyChannel,
+  describeChannelAccess, unblacklistChannel,
   normalizeChannelAccess, setChannelMode
 } from './channels.js';
 import {
@@ -334,8 +335,15 @@ function channelsView(ctx) {
       btn('cfg:page:main', 'Back')
     ],
     [channelSelect('cfg:channels:add:text', 'Allow a text channel', ['text'])],
-    [channelSelect('cfg:channels:add:voice', 'Allow a voice channel', ['voice', 'stage'])]
+    [channelSelect('cfg:channels:add:voice', 'Allow a voice channel', ['voice', 'stage'])],
+    [channelSelect('cfg:channels:blacklist', 'Blacklist a channel (bots never act there)', ['text', 'voice', 'stage'])]
   ];
+  if (access.blacklist.length) {
+    rows.push([select('cfg:channels:unblacklist', 'Unblacklist a channel',
+      access.blacklist.slice(0, 25).map((id) => ({
+        label: `#${id}`, value: id
+      })))]);
+  }
   if (listed.length) {
     rows.push([select('cfg:channels:remove', 'Remove a listed channel',
       listed.slice(0, 25).map(({ kind, id }) => ({
@@ -353,6 +361,7 @@ function channelsView(ctx) {
       { name: 'Access', value: describeChannelAccess(access), inline: false },
       { name: 'Text allowed', value: mentionList(access.text), inline: false },
       { name: 'Voice allowed', value: mentionList(access.voice), inline: false },
+      { name: 'Blacklisted', value: mentionList(access.blacklist), inline: false },
       ...(conflicts.length
         ? [{ name: 'Conflicts', value: conflicts.slice(0, 6).join('\n'), inline: false }]
         : [{ name: 'Conflicts', value: 'none', inline: true }])
@@ -1641,6 +1650,14 @@ export function handlePanelAction(ctx, customId, values = []) {
         }
         denyChannel(g.channelAccess, removeId, removeKind);
         notice = `${removeKind} channel removed`;
+      } else if (kind === 'blacklist') {
+        if (!value) { notice = 'pick a channel first'; break; }
+        blacklistChannel(g.channelAccess, value);
+        notice = 'channel blacklisted — bots will never act there';
+      } else if (kind === 'unblacklist') {
+        if (!value) { notice = 'pick a blacklisted channel first'; break; }
+        unblacklistChannel(g.channelAccess, value);
+        notice = 'channel unblacklisted';
       } else if (kind === 'clear') {
         clearChannelAccess(g.channelAccess);
         notice = g.channelAccess.mode === 'allowlist'

@@ -174,7 +174,7 @@ test('channels page: mode, add, remove, clear, conflicts, DM notice', () => {
   act('cfg:channels:add:text', ['111']);
   out = act('cfg:channels:clear');
   assert.deepEqual(state.guilds.g1.channelAccess,
-    { mode: 'allowlist', text: [], voice: [] }); // mode kept
+    { mode: 'allowlist', text: [], voice: [], blacklist: [] }); // mode kept
   out = act('cfg:channels:mode');
   assert.equal(state.guilds.g1.channelAccess.mode, 'all');
 

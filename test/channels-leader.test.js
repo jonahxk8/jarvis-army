@@ -30,24 +30,24 @@ const freshState = () => ensureConfigState({ channels: {}, guilds: {} });
 
 test('normalizeChannelAccess tolerates legacy/missing/garbage', () => {
   assert.deepEqual(normalizeChannelAccess(null),
-    { mode: 'all', text: [], voice: [] });
+    { mode: 'all', text: [], voice: [], blacklist: [] });
   assert.deepEqual(normalizeChannelAccess('junk'),
-    { mode: 'all', text: [], voice: [] });
+    { mode: 'all', text: [], voice: [], blacklist: [] });
   assert.deepEqual(normalizeChannelAccess({}),
-    { mode: 'all', text: [], voice: [] });
+    { mode: 'all', text: [], voice: [], blacklist: [] });
   // Lists without a mode imply allowlist; ids deduped/stringified.
   assert.deepEqual(
     normalizeChannelAccess({ text: ['1', 1, '<#2>', null, '', {}] }),
-    { mode: 'allowlist', text: ['1', '2'], voice: [] });
+    { mode: 'allowlist', text: ['1', '2'], voice: [], blacklist: [] });
   // Bare array = legacy allowlist for both kinds.
   assert.deepEqual(normalizeChannelAccess(['7', '7']),
-    { mode: 'allowlist', text: ['7'], voice: ['7'] });
+    { mode: 'allowlist', text: ['7'], voice: ['7'], blacklist: [] });
   assert.deepEqual(
     normalizeChannelAccess({ mode: 'whitelist', channels: ['9'] }),
-    { mode: 'allowlist', text: ['9'], voice: ['9'] });
+    { mode: 'allowlist', text: ['9'], voice: ['9'], blacklist: [] });
   assert.deepEqual(
     normalizeChannelAccess({ mode: 'all', text: ['1'] }),
-    { mode: 'all', text: ['1'], voice: [] });
+    { mode: 'all', text: ['1'], voice: [], blacklist: [] });
 });
 
 test('channelAllowed: all vs allowlist, text vs voice, DMs', () => {
@@ -73,7 +73,7 @@ test('allow/deny/clear/mode mutators keep canonical shape', () => {
   allowChannel(access, '2', 'both');
   allowChannel(access, '1', 'text'); // dupe is a no-op
   assert.deepEqual(access,
-    { mode: 'allowlist', text: ['1', '2'], voice: ['2'] });
+    { mode: 'allowlist', text: ['1', '2'], voice: ['2'], blacklist: [] });
   denyChannel(access, '2', 'voice');
   assert.deepEqual(access.voice, []);
   assert.deepEqual(access.text, ['1', '2']);
@@ -87,7 +87,7 @@ test('allow/deny/clear/mode mutators keep canonical shape', () => {
   // Clear empties lists but keeps the mode (allowlist+empty =
   // nothing allowed, deliberately).
   clearChannelAccess(access);
-  assert.deepEqual(access, { mode: 'allowlist', text: [], voice: [] });
+  assert.deepEqual(access, { mode: 'allowlist', text: [], voice: [], blacklist: [] });
   assert.equal(channelAllowed(access, '1', 'text'), false);
   assert.equal(setChannelMode(access, 'all'), access);
   assert.equal(channelAllowed(access, '1', 'text'), true);
@@ -343,4 +343,23 @@ test('staggerDelays cumulative: leader first, gap between joins', () => {
     assert.ok(d.every((x) => x <= 2400)); // legacy bound at count 5
   }
   assert.deepEqual(staggerDelays(0), []);
+});
+
+test('blacklist beats allowlist and all mode', async () => {
+  const {
+    blacklistChannel, unblacklistChannel, channelAllowed,
+    describeChannelAccess, isBlacklisted
+  } = await import('../src/channels.js');
+  const access = { mode: 'all', text: [], voice: [] };
+  blacklistChannel(access, '111');
+  assert.equal(channelAllowed(access, '111', 'text'), false);
+  assert.equal(channelAllowed(access, '111', 'voice'), false);
+  assert.equal(channelAllowed(access, '222', 'text'), true);
+  assert.equal(isBlacklisted(access, '111'), true);
+  assert.match(describeChannelAccess(access), /blacklisted/);
+  const listed = { mode: 'allowlist', text: ['111'], voice: ['111'] };
+  blacklistChannel(listed, '111');
+  assert.equal(channelAllowed(listed, '111', 'text'), false);
+  unblacklistChannel(listed, '111');
+  assert.equal(channelAllowed(listed, '111', 'text'), true);
 });

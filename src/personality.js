@@ -19,6 +19,10 @@
 // 0.5 mean the same; 1 means max, not 1%).
 
 import { hashSeed, seededRng } from './util.js';
+import { stripSlurs } from './safety.js';
+import { DIALECTS, DIALECT_IDS } from './dialects.js';
+
+export { DIALECTS, DIALECT_IDS };
 
 export const NUMERIC_TRAITS = Object.freeze(
   ['slang', 'profanity', 'mean', 'energy', 'emoji', 'opinion']);
@@ -31,6 +35,25 @@ export const HUMOR_STYLES = Object.freeze(
 export const BANTER_ROLES = Object.freeze(
   ['instigator', 'reactor', 'hype', 'deadpan']);
 export const DRIFT_LIMIT = 0.25;
+// Combinatorial axes: archetype x humor x typing x length x role
+// x dialect x debate style x greeting style x vocab quirk x
+// warmth x chaos. Space provably > 10,000 (see personalitySpace).
+export const DEBATE_STYLES = Object.freeze(
+  ['socratic', 'blunt', 'receipts', 'devils-advocate', 'calm', 'chaotic']);
+export const GREETING_STYLES = Object.freeze(
+  ['dry', 'warm', 'loud', 'minimal', 'dialect-heavy']);
+export const VOCAB_QUIRKS = Object.freeze(
+  ['none', 'sports-metaphors', 'food-metaphors', 'gaming-terms',
+   'movie-refs', 'money-talk', 'school-refs', 'weather-talk']);
+export const WARMTH_LEVELS = Object.freeze(['cold', 'neutral', 'warm']);
+export const CHAOS_LEVELS = Object.freeze(['stable', 'spicy', 'feral']);
+export function personalitySpace() {
+  return ARCHETYPES.length * HUMOR_STYLES.length
+    * TYPING_STYLES.length * LENGTHS.length * BANTER_ROLES.length
+    * DIALECT_IDS.length * DEBATE_STYLES.length
+    * GREETING_STYLES.length * VOCAB_QUIRKS.length
+    * WARMTH_LEVELS.length * CHAOS_LEVELS.length;
+}
 
 // slang/profanity/mean/energy/emoji/opinion: 0..1 tendencies.
 // niches use trends.js niche ids so replyLine can match them.
@@ -108,6 +131,22 @@ export const ARCHETYPES = Object.freeze([
     topics: ['food runs', 'sleep', 'who hasnt eaten', 'the weekend']
   },
   {
+    id: 'ovo', label: 'OVO', blurb: 'Toronto smooth, caption energy, defends Drake on sight',
+    slang: 0.6, profanity: 0.25, mean: 0.35, energy: 0.55, emoji: 0.02, opinion: 0.85,
+    typing: 'lowercase-no-periods', length: 'short', humor: 'observational',
+    role: 'reactor', address: 'fam', niches: ['music', 'fashion'],
+    catchphrases: ['started from the bottom', '6ix side', 'owl talk', 'more life'],
+    topics: ['drake', 'toronto', 'the 6ix', 'caption game', 'ovo fest']
+  },
+  {
+    id: 'cuffem', label: 'cuffem', blurb: 'streamer chaos energy, chat-brained, crashout humor, always clipping',
+    slang: 0.9, profanity: 0.6, mean: 0.55, energy: 0.95, emoji: 0.05, opinion: 0.8,
+    typing: 'caps-when-hyped', length: 'short', humor: 'chaotic',
+    role: 'instigator', address: 'gang', niches: ['streaming', 'gaming'],
+    catchphrases: ['chat clip that', 'you not like that gang', 'im a monster', 'we both jesters gang', 'get your bread up'],
+    topics: ['the stream', 'clips', 'chat being weird', 'who getting banned']
+  },
+  {
     id: 'degenerate-gamer', label: 'degenerate gamer', blurb: 'ranked at 3am, swears at the lobby, never logs off',
     slang: 0.9, profanity: 0.8, mean: 0.65, energy: 0.75, emoji: 0.05, opinion: 0.75,
     typing: 'lowercase-no-periods', length: 'short', humor: 'chaotic',
@@ -144,7 +183,10 @@ const TRAIT_ALIASES = {
   address: 'address', addressword: 'address',
   catchphrase: 'catchphrases', catchphrases: 'catchphrases',
   niche: 'niches', niches: 'niches', interests: 'niches',
-  topic: 'topics', topics: 'topics', drift: 'drift'
+  topic: 'topics', topics: 'topics', drift: 'drift',
+  dialect: 'dialect', region: 'dialect', city: 'dialect',
+  debatestyle: 'debateStyle', greetingstyle: 'greetingStyle',
+  vocabquirk: 'vocabQuirk', warmth: 'warmth', chaos: 'chaos'
 };
 const squash = (s) => String(s ?? '').toLowerCase().replace(/[^a-z]/g, '');
 export const canonicalTrait = (trait) => TRAIT_ALIASES[squash(trait)] ?? null;
@@ -170,6 +212,30 @@ const ENUMS = {
   role: {
     values: BANTER_ROLES,
     aliases: Object.fromEntries(BANTER_ROLES.map((r) => [squash(r), r]))
+  },
+  dialect: {
+    values: DIALECT_IDS,
+    aliases: Object.fromEntries(DIALECT_IDS.map((d) => [squash(d), d]))
+  },
+  debateStyle: {
+    values: DEBATE_STYLES,
+    aliases: Object.fromEntries(DEBATE_STYLES.map((d) => [squash(d), d]))
+  },
+  greetingStyle: {
+    values: GREETING_STYLES,
+    aliases: Object.fromEntries(GREETING_STYLES.map((d) => [squash(d), d]))
+  },
+  vocabQuirk: {
+    values: VOCAB_QUIRKS,
+    aliases: Object.fromEntries(VOCAB_QUIRKS.map((d) => [squash(d), d]))
+  },
+  warmth: {
+    values: WARMTH_LEVELS,
+    aliases: Object.fromEntries(WARMTH_LEVELS.map((d) => [squash(d), d]))
+  },
+  chaos: {
+    values: CHAOS_LEVELS,
+    aliases: Object.fromEntries(CHAOS_LEVELS.map((d) => [squash(d), d]))
   }
 };
 function normalizeEnum(kind, value) {
@@ -288,6 +354,16 @@ export function personalityFor(bot) {
     traits[trait] = round3(clamp01(base[trait] + (drift[trait] ?? 0)));
   }
 
+  const axisRng = seededRng(seed ^ 0x51ab);
+  const pickAxis = (arr) => arr[Math.floor(axisRng() * arr.length) % arr.length];
+  const axes = {
+    dialect: stored.dialect ?? pickAxis(DIALECT_IDS),
+    debateStyle: stored.debateStyle ?? pickAxis(DEBATE_STYLES),
+    greetingStyle: stored.greetingStyle ?? pickAxis(GREETING_STYLES),
+    vocabQuirk: stored.vocabQuirk ?? pickAxis(VOCAB_QUIRKS),
+    warmth: stored.warmth ?? pickAxis(WARMTH_LEVELS),
+    chaos: stored.chaos ?? pickAxis(CHAOS_LEVELS)
+  };
   const typing = stored.typing ?? archetype.typing;
   const length = stored.length ?? archetype.length;
   const humor = stored.humor ?? archetype.humor;
@@ -312,6 +388,8 @@ export function personalityFor(bot) {
     humor, humorStyle: humor,
     role, banterRole: role,
     address, addressWord: address,
+    ...axes,
+    dialectLabel: DIALECTS[axes.dialect]?.label ?? axes.dialect,
     niches: stored.niches ?? [...archetype.niches],
     interests: stored.niches ?? [...archetype.niches],
     catchphrases: stored.catchphrases ?? [...archetype.catchphrases],
@@ -346,6 +424,12 @@ export function rerollPersonality(bot, seed = null) {
   out.catchphrases = [...next.catchphrases];
   out.niches = [...next.niches];
   out.topics = [...next.topics];
+  out.dialect = DIALECT_IDS[Math.floor(rng() * DIALECT_IDS.length) % DIALECT_IDS.length];
+  out.debateStyle = DEBATE_STYLES[Math.floor(rng() * DEBATE_STYLES.length) % DEBATE_STYLES.length];
+  out.greetingStyle = GREETING_STYLES[Math.floor(rng() * GREETING_STYLES.length) % GREETING_STYLES.length];
+  out.vocabQuirk = VOCAB_QUIRKS[Math.floor(rng() * VOCAB_QUIRKS.length) % VOCAB_QUIRKS.length];
+  out.warmth = WARMTH_LEVELS[Math.floor(rng() * WARMTH_LEVELS.length) % WARMTH_LEVELS.length];
+  out.chaos = CHAOS_LEVELS[Math.floor(rng() * CHAOS_LEVELS.length) % CHAOS_LEVELS.length];
   return out;
 }
 
@@ -414,7 +498,8 @@ export function describePersonality(profileOrBot) {
     `slang ${pct(p.slang)}, mean ${pct(p.mean)}, profanity ${pct(p.profanity)}, energy ${pct(p.energy)}, emoji ${pct(p.emoji)}, opinions ${pct(p.opinion)}`,
     p.address ? `calls people "${p.address}"` : 'no address word',
     p.niches?.length ? `into ${p.niches.join(', ')}` : null,
-    p.catchphrases?.length ? `catchphrase: "${p.catchphrases[0]}"` : null
+    p.catchphrases?.length ? `catchphrase: "${p.catchphrases[0]}"` : null,
+    p.dialect ? `dialect ${p.dialectLabel ?? p.dialect}, debate ${p.debateStyle}, greeting ${p.greetingStyle}, warmth ${p.warmth}, chaos ${p.chaos}` : null
   ];
   const driftBits = NUMERIC_TRAITS
     .filter((t) => Math.abs(p.drift?.[t] ?? 0) >= 0.03)
@@ -521,7 +606,8 @@ const FILLER_END = new Set(['fr', 'ngl', 'bro', 'chat', 'twin', 'gang', 'deadass
 export function styleLine(line, profileOrBot, { rng = Math.random, category = null, catchphrase = true, emoji = true } = {}) {
   const p = profileOrBot && typeof profileOrBot === 'object' && profileOrBot.archetypeId
     ? profileOrBot : personalityFor(profileOrBot);
-  let out = String(line ?? '').replace(/\s+/g, ' ').trim();
+  // Hard gate: slurs never leave a bot, whatever produced the line.
+  let out = stripSlurs(String(line ?? '').replace(/\s+/g, ' ').trim());
   if (!out) return out;
   const support = SUPPORT_CATS.has(category);
 

@@ -26,6 +26,7 @@
 //              turns, heat, rebuttalKeys: [] }
 
 import { clamp } from './util.js';
+import { isNonTopicWord } from './safety.js';
 
 export const ENTRY_STYLES = Object.freeze([
   'agree-extend', 'devils-advocate', 'question', 'related-take',
@@ -110,7 +111,7 @@ export function extractKeywords(text, max = 8) {
   const out = [];
   for (const t of tokens(text)) {
     if (t.length < 3 || STOPWORDS.has(t) || FOR_WORDS.has(t) ||
-        AGAINST_WORDS.has(t) || NEGATORS.has(t) || out.includes(t)) continue;
+        AGAINST_WORDS.has(t) || NEGATORS.has(t) || isNonTopicWord(t) || out.includes(t)) continue;
     out.push(t);
     if (out.length >= max) break;
   }
@@ -188,7 +189,7 @@ function extractTopic(messages) {
     const kws = extractKeywords(m.text, 10).filter((k) => !names.has(k));
     for (const k of kws) scores.set(k, (scores.get(k) ?? 0) + w);
     // Repeated bigrams ("pineapple pizza") beat their parts.
-    const toks = tokens(m.text).filter((t) => t.length >= 3 && !STOPWORDS.has(t) && !names.has(t));
+    const toks = tokens(m.text).filter((t) => t.length >= 3 && !STOPWORDS.has(t) && !names.has(t) && !isNonTopicWord(t));
     for (let j = 0; j + 1 < toks.length; j++) {
       const bi = `${toks[j]} ${toks[j + 1]}`;
       if (FOR_WORDS.has(toks[j + 1]) || AGAINST_WORDS.has(toks[j + 1])) continue;

@@ -8,6 +8,7 @@
 // door, and anyone can wipe their record with "jarvis forget me".
 
 import { extractTopic, hashSeed, seededRng } from './lines.js';
+import { cleanTopicWords, containsSlur } from './safety.js';
 
 export const MAX_PEOPLE = 1000;
 const MAX_TRAITS = 8; // likes / dislikes / topics each
@@ -22,11 +23,8 @@ const SENSITIVE = /\b(password|passwd|ssn|social security|credit card|debit card
 export const isSensitive = (text) => SENSITIVE.test(String(text ?? ''));
 
 const cleanPhrase = (raw) => {
-  const words = String(raw ?? '').toLowerCase()
-    .replace(/[^a-z0-9' -]/g, ' ').split(/\s+/).filter(Boolean)
-    .filter((w) => !['the', 'a', 'an', 'so', 'really', 'very', 'just'].includes(w));
-  const phrase = words.slice(0, 4).join(' ').trim();
-  return phrase.length >= 3 && phrase.length <= 40 && !isSensitive(phrase) ? phrase : null;
+  const phrase = cleanTopicWords(raw);
+  return phrase && phrase.length <= 40 && !isSensitive(phrase) ? phrase : null;
 };
 
 // "i love ranked", "i hate homework", "my favorite food is wings"
@@ -88,7 +86,7 @@ export function recordPerson(people, {
     if (topic) bump(person.topics, topic);
     // Inside-joke candidate: a short phrase chat reacted/laughed at.
     const laughs = /\b(lol|lmao|💀|😭)\b/i.test(text);
-    if ((reactions >= 3 || laughs) && text.trim().length >= 4 && text.trim().length <= 60) {
+    if ((reactions >= 3 || laughs) && !containsSlur(text) && text.trim().length >= 4 && text.trim().length <= 60) {
       bump(person.jokes, text.trim().toLowerCase(), MAX_JOKES);
     }
   }

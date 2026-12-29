@@ -41,7 +41,8 @@ import {
 
 export const SYSTEM_KEYS = Object.freeze([
   'activity', 'events', 'converse', 'advanced', 'realism', 'content',
-  'retention', 'voiceLife', 'slangLearning', 'progression', 'engine'
+  'retention', 'voiceLife', 'slangLearning', 'progression', 'engine',
+  'religionHelp'
 ]);
 
 export const SYSTEM_DEFAULTS = Object.freeze(
@@ -374,6 +375,20 @@ export function interventionText(kind, {
         text: discussionPrompt({ trends, niche, date, rng })
       };
     case 'hot-take': {
+      // Double-text relevance: with a live thread topic, the
+      // follow-up stays on that topic/person — never a random
+      // unrelated hot-take dropped into a stalled convo.
+      if (cleanTopic) {
+        return {
+          kind, topic: cleanTopic,
+          text: pick([
+            `anyway ${cleanTopic} still stands`,
+            `nobody answered the ${cleanTopic} thing btw`,
+            `${cleanTopic}. we just gonna leave it there`,
+            `still thinking about ${cleanTopic} ngl`
+          ])
+        };
+      }
       const take = hotTake(bot ?? niche, rng);
       return { kind, topic: take.niche, text: take.text };
     }

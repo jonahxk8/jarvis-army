@@ -17,6 +17,7 @@
 //   }
 
 import { extractTopic } from './lines.js';
+import { cleanTopicWords, containsSlur } from './safety.js';
 
 export const LORE_LIMITS = Object.freeze({
   channels: 60,
@@ -93,16 +94,9 @@ const TRAILING_FILLER = /\b(fr|tbh|ngl|rn|honestly|lowkey|highkey|lol|lmao|deada
 
 export function cleanTopic(raw) {
   if (!raw) return null;
-  let t = String(raw).toLowerCase()
-    .replace(/<@!?\d+>|<#\d+>|https?:\/\/\S+/g, ' ')
-    .replace(/[^a-z0-9' -]/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim()
-    .replace(TRAILING_FILLER, '')
-    .replace(/^(the|a|an|that|this|my|your|his|her|their)\s+/, '')
-    .trim();
-  t = t.split(' ').slice(0, 5).join(' ').slice(0, LORE_LIMITS.topicChars).trim();
-  return t.length >= 2 ? t : null;
+  const cleaned = String(raw).replace(TRAILING_FILLER, '');
+  const t = cleanTopicWords(cleaned);
+  return t ? t.slice(0, LORE_LIMITS.topicChars).trim() : null;
 }
 
 const GENERIC_TOPICS = new Set(['that', 'this', 'it', 'thing', 'stuff', 'chat',
@@ -165,7 +159,7 @@ export function jokePhrase(text) {
   const arc = raw.match(/\b([a-z0-9' -]{2,30} arc)\b/i)?.[1];
   const candidate = (quoted ?? notThe ?? arc
     ?? (raw.split(/\s+/).length <= 6 ? raw : null));
-  if (!candidate) return null;
+  if (!candidate || containsSlur(candidate)) return null;
   let phrase = candidate.toLowerCase().replace(/[^a-z0-9' -]/g, ' ')
     .replace(/\s+/g, ' ').trim().slice(0, LORE_LIMITS.phraseChars);
   // "not the ranked arc again lol" and "not the ranked arc" are the

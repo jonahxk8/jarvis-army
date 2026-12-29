@@ -311,7 +311,7 @@ test('v5/v6 migration adds config state without touching settings', async () => 
   assert.equal(migrateState(target), true);
   assert.equal(target.stateVersion, 7);
   assert.deepEqual(target.guilds.g1.channelAccess,
-    { mode: 'all', text: [], voice: [] });
+    { mode: 'all', text: [], voice: [], blacklist: [] });
   assert.deepEqual(target.groups, {});
   assert.deepEqual(target.customPresets, {});
   assert.equal(target.automation.autoMode, false);

@@ -9,6 +9,7 @@
 // never farm the same person.
 
 import { isSensitive } from './social.js';
+import { containsSlur } from './safety.js';
 
 const pick = (rng, arr) => arr[Math.floor(rng() * arr.length) % arr.length];
 
@@ -40,7 +41,7 @@ const BLOCKED = [
 ];
 
 export const containsBlocked = (text) =>
-  BLOCKED.some((re) => re.test(String(text ?? '')));
+  containsSlur(text) || BLOCKED.some((re) => re.test(String(text ?? '')));
 
 const LINK_RE = /(?:https?:\/\/|www\.|\b[\w-]+\.(?:com|net|org|gg|io|co|tv|me|xyz|app|dev)\b)/i;
 const MENTION_RE = /<@[!&]?\d+>|<#\d+>|@(?:everyone|here)\b/gi;

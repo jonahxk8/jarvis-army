@@ -34,6 +34,7 @@
 
 import { extractPreferences, isSensitive } from './social.js';
 import { cleanTopic, detectStance, jokePhrase } from './lore.js';
+import { containsSlur, isNonTopicWord } from './safety.js';
 
 export const MEMORY_LONG_LIMITS = Object.freeze({
   people: 400,          // global cap on remembered people
@@ -68,7 +69,8 @@ function sanitizeItem(raw) {
   if (!isObj(raw) || !KINDS.has(raw.kind)) return null;
   const topic = typeof raw.topic === 'string'
     ? raw.topic.slice(0, MEMORY_LONG_LIMITS.topicChars).trim() : '';
-  if (topic.length < 2 || isSensitive(topic)) return null;
+  if (topic.length < 2 || isSensitive(topic) || containsSlur(topic)
+    || topic.split(' ').some((w) => isNonTopicWord(w))) return null;
   const num = (v, fallback) => (Number.isFinite(Number(v)) ? Number(v) : fallback);
   const at = num(raw.lastAt, 0);
   return {
@@ -224,12 +226,14 @@ export function extractMemories(text, { reactions = 0 } = {}) {
   const raw = String(text ?? '').trim();
   if (!raw || raw.length > 300) return [];
   if (/^[!/]/.test(raw)) return []; // commands are not memories
-  if (isSensitive(raw) || REFUSE.test(raw)) return [];
+  if (isSensitive(raw) || REFUSE.test(raw) || containsSlur(raw)) return [];
   const out = [];
   const seen = new Set();
   const add = (item) => {
     if (!item?.topic || item.topic.length < 2) return;
-    if (isSensitive(item.topic) || (item.detail && isSensitive(item.detail))) return;
+    if (isSensitive(item.topic) || containsSlur(item.topic)
+      || item.topic.split(' ').some((w) => isNonTopicWord(w))
+      || (item.detail && (isSensitive(item.detail) || containsSlur(item.detail)))) return;
     const key = `${item.kind}:${item.topic}`;
     if (seen.has(key)) return;
     seen.add(key);

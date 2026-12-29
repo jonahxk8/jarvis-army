@@ -17,6 +17,8 @@
 
 import { clamp, hashSeed, seededRng } from './util.js';
 
+import { isNonTopicWord, isSlurWord } from './safety.js';
+
 export const ADVANCED_LIMITS = Object.freeze({
   driftBots: 200,
   driftTrait: 0.25, // max |offset| per personality trait
@@ -697,7 +699,8 @@ const collapseRepeats = (word) => word.replace(/(.)\1+/g, '$1');
 
 function isBlockedWord(word) {
   const plain = deLeet(word).replace(/[^a-z-]/g, '');
-  return BLOCKED_WORDS.has(plain)
+  return isSlurWord(word) || isNonTopicWord(word)
+    || BLOCKED_WORDS.has(plain)
     || BLOCKED_WORDS.has(collapseRepeats(plain))
     || BLOCKED_WORDS.has(plain.replace(/-/g, ''));
 }

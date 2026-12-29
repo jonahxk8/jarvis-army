@@ -226,7 +226,8 @@ export function resolveSetting(state, key, {
 // hand-edited/custom preset are ignored on apply.
 export const PRESET_SYSTEM_KEYS = Object.freeze([
   'activity', 'events', 'converse', 'advanced', 'realism', 'content',
-  'retention', 'voiceLife', 'slangLearning', 'progression', 'engine'
+  'retention', 'voiceLife', 'slangLearning', 'progression', 'engine',
+  'religionHelp'
 ]);
 
 const systemsBundle = (off = []) => Object.fromEntries(

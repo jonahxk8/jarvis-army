@@ -1,3 +1,4 @@
+import { containsSlur } from './safety.js';
 // Army games — pure logic, no discord.js. Phase 3/4 of the overhaul:
 // anyone can start these by talking to the bots ("jarvis would you
 // rather", "jarvis debate pineapple pizza", "jarvis poll cats or
@@ -18,6 +19,7 @@ const cleanLines = (lines) => lines.map((l) => ({ ...l, text: clean(l.text) }));
 // Parse a game trigger from wake text (the part after "jarvis").
 // Returns {game, topic?, options?} or null.
 export function parseGameTrigger(text) {
+  if (containsSlur(String(text ?? ''))) return null;
   const t = clean(text).replace(/[?!.]+$/, '');
   const lower = t.toLowerCase();
   if (/^(would you rather|wyr)\b/.test(lower)) {

@@ -21,7 +21,7 @@ test('v3 state: slices, per-guild activity, legacy systems purged', () => {
   assert.equal(systemEnabled(state, 'converse'), true);
   assert.ok(state.guilds.g1.activity.config);
   assert.deepEqual(state.guilds.g1.channelAccess,
-    { mode: 'all', text: [], voice: [] });
+    { mode: 'all', text: [], voice: [], blacklist: [] });
   assert.ok(state.progression && state.lore && state.converse);
   assert.equal(guildActivity(state, 'g2').config.enabled, true);
 });

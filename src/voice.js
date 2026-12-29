@@ -1,3 +1,4 @@
+import { stripSlurs } from './safety.js';
 import { Readable } from 'node:stream';
 import { spawn as spawnProc } from 'node:child_process';
 import { config, log } from './core.js';
@@ -81,9 +82,9 @@ export function voiceProfileForBot(rec) {
 export function spokenTextSafe(text) {
   try {
     const spoken = voiceProfileModule?.spokenText?.(text, { maxChars: MAX_TTS_CHARS });
-    if (typeof spoken === 'string') return spoken.trim();
+    if (typeof spoken === 'string') return stripSlurs(spoken).trim();
   } catch { /* local fallback below */ }
-  return String(text ?? '')
+  return stripSlurs(String(text ?? ''))
     .replace(/https?:\/\/\S+/gi, ' ')
     .replace(/<@!?\d+>|<#\d+>|<@&\d+>/g, ' ')
     .replace(/<a?:\w+:\d+>/g, ' ')

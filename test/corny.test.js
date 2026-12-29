@@ -433,7 +433,7 @@ test('advanced lines are not corny', () => {
 });
 
 test('personality archetypes + styled lines are not corny', () => {
-  assert.equal(ARCHETYPES.length, 10);
+  assert.ok(ARCHETYPES.length >= 11);
   const lines = ARCHETYPES.flatMap((a) => [
     a.label, a.blurb, ...a.catchphrases, ...a.topics
   ]);

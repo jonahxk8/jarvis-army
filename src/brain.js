@@ -12,6 +12,13 @@ import {
 } from './memory-long.js';
 import { trendsSummary } from './trends.js';
 import { pruneMap, traitFor } from './util.js';
+import { containsSlur, hasBrokenGrammar, sanitizeBotOutput } from './safety.js';
+import { religionReply, religionReplySync } from './religion.js';
+import { crashoutLines, heatedLine, recordBait } from './ragebait.js';
+import {
+  forgetReceipts, receiptCallback, recordReceipt
+} from './receipts.js';
+import { logEvent } from './logging.js';
 import { maybeSlangInsert } from './advanced.js';
 import {
   ensureEngineState, forgetEngineUser, generateReply,
@@ -93,6 +100,7 @@ export function forgetBrainUser({ userId, guildId = null, state = null, allGuild
   // forget-me means everywhere, no separate wiring needed.
   try {
     forgetMemoryLongUser(wipeState, { guildId, userId: id, allGuilds });
+    forgetReceipts(wipeState, { guildId, userId: id });
   } catch { /* never block a forget-me on one store */ }
   return dropped;
 }
@@ -399,7 +407,8 @@ function styledParts(picked, rich) {
       catchphrase: false, emoji: false
     }), rich.profile, { category: picked.category ?? 'statement' });
   }).filter(Boolean);
-  return parts.length ? parts : ['real'];
+  const safe = parts.map((part) => sanitizeBotOutput(part)).filter(Boolean);
+  return safe.length ? safe : ['real'];
 }
 
 // --- free-AI turn shaping ---------------------------------------------
@@ -496,7 +505,7 @@ export function cleanAiReply(raw, { kind = 'chat', profile = null, full = false 
     while (AI_LEAD_INS.test(out)) out = out.replace(AI_LEAD_INS, '').trim();
     out = out.replace(/\bit'?s important to note that\s*/i, '').trim();
     if (!out) continue;
-    if (AI_REJECT.test(out)) return null;
+    if (AI_REJECT.test(out) || containsSlur(out) || hasBrokenGrammar(out)) return null;
     // Essay = model ignored the brief; local engine says it better.
     if (kind !== 'factual' && out.length > caps.chars * 3) return null;
     if (kind === 'factual') {
@@ -587,6 +596,19 @@ export function appearanceDeflection(text, rng = Math.random) {
 // against personality/drift/mood/opinion/topic/context/person/
 // callback/vibe/trends/approved slang. Returns { text, meta }.
 export function localThinkWithMeta(rec, opts = {}) {
+  if (opts.state?.systems?.religionHelp !== false) {
+    const religion = religionReplySync(opts.text);
+    if (religion) {
+      return {
+        text: religion,
+        meta: {
+          source: 'religion', category: 'religionHelp', style: null,
+          parts: [religion], archetype: null, confidence: 1,
+          dialogue: null, perception: null, memoryCallback: null
+        }
+      };
+    }
+  }
   const deflect = appearanceDeflection(
     opts.text, typeof opts.rng === 'function' ? opts.rng : Math.random);
   if (deflect) {
@@ -682,6 +704,64 @@ export function localThinkWithMeta(rec, opts = {}) {
     if (inserted !== picked.text) {
       pickedOut = { ...picked, text: inserted, parts: [inserted] };
     }
+  }
+  // Ragebait meter: repeated insults escalate annoyed -> heated
+  // -> crash out burst, then exhaustion. Religion/support exempt.
+  if (picked.category === 'insultReply' && opts.state
+    && !rich.supportOnly) {
+    try {
+      const anger = recordBait(opts.state, {
+        botId: rec.id ?? rec.label,
+        userId: opts.userId ?? opts.authorId ?? 'unknown',
+        archetype: rich.profile?.archetype,
+        config: opts.state.ragebaitConfig
+      });
+      if (anger.crashed) {
+        const parts = crashoutLines({
+          dialect: rich.profile?.dialect,
+          rng: typeof opts.rng === 'function' ? opts.rng : Math.random
+        });
+        return {
+          text: parts.join(' '),
+          meta: {
+            source: 'ragebait-crashout', category: 'insultReply',
+            style: 'roast', parts,
+            archetype: rich.profile?.archetype ?? null,
+            confidence: 1, dialogue: rich.dialogue ?? null,
+            perception, memoryCallback: null, anger
+          }
+        };
+      }
+      if (anger.level === 'heated') {
+        pickedOut = {
+          ...pickedOut,
+          text: heatedLine(typeof opts.rng === 'function'
+            ? opts.rng : Math.random)
+        };
+        pickedOut.parts = [pickedOut.text];
+      }
+    } catch { /* meter never breaks replies */ }
+  }
+  if (opts.state && opts.text) {
+    try {
+      recordReceipt(opts.state, {
+        guildId: opts.guildId ?? null,
+        userId: opts.userId ?? opts.authorId,
+        name: opts.speaker ?? null, text: opts.text
+      });
+      if (['disagree', 'insultReply', 'accusationReply']
+        .includes(picked.category)) {
+        const receipt = receiptCallback(opts.state, {
+          guildId: opts.guildId ?? null,
+          userId: opts.userId ?? opts.authorId, text: opts.text,
+          rng: typeof opts.rng === 'function' ? opts.rng : Math.random
+        });
+        if (receipt) {
+          pickedOut = { ...pickedOut, text: receipt, parts: [receipt] };
+          logEvent('receipt-callback', { bot: rec.label, detail: receipt });
+        }
+      }
+    } catch { /* receipts never break replies */ }
   }
   const styled = styledParts(pickedOut, rich);
   // Engine already prepended the callback when it generated; only
@@ -783,6 +863,19 @@ export async function thinkWithMeta(rec, opts = {}) {
     return { text: clean, meta };
   };
 
+  // Religion help/debate: Quran.com API verse fetch (cached,
+  // timeout, embedded fallback) beats generic AI/local paths.
+  if (opts.state?.systems?.religionHelp !== false) {
+    const religion = await religionReply(text, {
+      fetchImpl: opts.fetchImpl
+    }).catch(() => null);
+    if (religion) {
+      return finish(religion, {
+        source: 'religion', category: 'religionHelp', style: null,
+        parts: [religion], archetype: null, memoryCallback: null
+      });
+    }
+  }
   if (!config.llm) {
     const { text: out, meta } = localThinkWithMeta(rec, opts);
     return finish(out, meta);

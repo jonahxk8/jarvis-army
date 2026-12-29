@@ -48,7 +48,7 @@ test('resolveReference + thread tracker continuity', () => {
     { speaker: 'sam', text: 'pineapple pizza is elite', bot: false },
     { speaker: 'jarvis', text: 'real', bot: true }
   ];
-  assert.deepEqual(resolveReference('what about that though', context), { topic: 'pineapple' });
+  assert.deepEqual(resolveReference('what about that though', context), { topic: 'pineapple pizza' });
   assert.equal(resolveReference('hello there', context), null);
 
   const threads = createThreadTracker({ ttlMs: 1000 });

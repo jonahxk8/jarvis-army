@@ -979,3 +979,33 @@ anti-corny audit (`test/corny.test.js`) over every bank plus
 sampled generated intervention/event/profile lines. All pure
 logic with seeded rng/clocks — fast and deterministic, and no
 live Discord test (see smoke-test limitations under Setup).
+
+
+## v3.3.0 — comprehension engine overhaul
+
+- Meaning-first intent layer (`src/intent.js` + `src/safety.js`): insult,
+  accusation, rhetorical, identity, stance/rating, appearance, farewell,
+  religion-identity and request reads beat keyword/topic templates.
+  Profanity, slurs (incl. leetspeak/elongated), insult and function words
+  never become topics/entities/callbacks/memory/slang; bots never output
+  slurs (hard filter at style, engine, brain and send boundaries).
+- Topic engagement: niche knowledge takes + follow-up questions, reasoning
+  takes, honest curiosity for unknown topics. Direct questions to a bot
+  answer the question; niche/trend injection banned there. Double-texts
+  stay on-thread.
+- Religion help/debate (`src/religion.js`, system toggle `religionHelp`,
+  default on): `jarvis quran 2:255`, `verse about patience`,
+  `what does islam say about women`, misconception defense with citations.
+  Verses come from the Quran.com public API (api.quran.com v4, free, no
+  key; Saheeh International translation id 20), cached + timeout-guarded,
+  with embedded well-known verses as offline fallback. No fatwa issuing
+  (scholar referral), no sectarian arguing, mockery disengages calmly,
+  no profanity in religion replies.
+- Channel blacklist: `!channels blacklist #chan` / `unblacklist` — bots
+  never talk/react/join VC there; beats allowlist/interact/name-call;
+  owner commands still work. Panel Channels page has blacklist toggles.
+- Autonomous VC join: bots notice humans in allowed VCs and pull up
+  staggered, scaled to room size, leader first, greeting by name.
+  `!vcjoin auto on|off`, `!vcjoin min <humans>`, `!vcjoin max <bots>`.
+- 200+ greeting replies and 200+ welcome lines (`src/greetings.js`),
+  incl. Jamaican patois variants (wagwan, big up, bless up, mi deh yah).

@@ -4,6 +4,8 @@
 // question, 1-2 other awake bots react or add a short line. Joins
 // are batched so a raid gets one group welcome, not fifty pings.
 
+import { WELCOME_LINES as GREETING_WELCOME_LINES } from './greetings.js';
+
 const pick = (rng, arr) => arr[Math.floor(rng() * arr.length) % arr.length];
 
 export const WELCOME_BATCH_MS = 8_000; // collect joins this long
@@ -15,7 +17,7 @@ export const REJOIN_MIN_GAP_MS = 60 * 60_000; // leave/rejoin spam guard
 
 // {name} = mention, {server} = guild name. Dry, short, names the
 // joiner and asks one thing. No welcome-committee energy.
-export const WELCOME_LINES = Object.freeze([
+const LOCAL_WELCOME_LINES = Object.freeze([
   'yo {name} welcome to {server}. ranked or casual',
   '{name} made it. what are u here for',
   '{name} welcome. vc person or just chat',
@@ -35,6 +37,11 @@ export const WELCOME_LINES = Object.freeze([
   '{name} welcome. what song u got on repeat rn',
   'yo {name}. introduce urself before chat makes stuff up'
 ]);
+
+// 200+ unique welcome lines: curated local bank + greetings pool
+// (incl. Jamaican patois variants), deduped.
+export const WELCOME_LINES = Object.freeze(
+  [...new Set([...LOCAL_WELCOME_LINES, ...GREETING_WELCOME_LINES])]);
 
 export const WELCOME_BACK_LINES = Object.freeze([
   'yo {name} is back. where were u',

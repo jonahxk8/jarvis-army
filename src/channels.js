@@ -1,7 +1,13 @@
 // Channel allowlist — pure logic, no I/O, no discord.js.
 //
 // Per-guild access shape (stored on the guild config by callers):
-//   { mode: 'all' | 'allowlist', text: [channelIds], voice: [channelIds] }
+//   { mode: 'all' | 'allowlist', text: [channelIds],
+//     voice: [channelIds], blacklist: [channelIds] }
+// Blacklist beats everything: a blacklisted channel (text or
+// voice) is never talked in, reacted in, or joined — regardless
+// of mode/allowlist/interact/continuity/name-call. Owner
+// commands still work there (enforced by callers exempting
+// command kinds). Default: all channels minus blacklist.
 // mode 'all' (default) = bots may act in every channel, lists are
 // ignored. mode 'allowlist' = bots may only act in listed channels,
 // separately for text and voice. DMs (null channelId) are never
@@ -72,15 +78,18 @@ export function normalizeChannelMode(raw) {
 // channels on purpose); no lists and no mode means 'all'.
 export function normalizeChannelAccess(raw) {
   if (Array.isArray(raw)) {
-    return { mode: 'allowlist', ...normalizeChannelLists(raw) };
+    return { mode: 'allowlist', ...normalizeChannelLists(raw), blacklist: [] };
   }
   if (!raw || typeof raw !== 'object') {
-    return { mode: 'all', text: [], voice: [] };
+    return { mode: 'all', text: [], voice: [], blacklist: [] };
   }
   const lists = normalizeChannelLists(raw);
   const mode = normalizeChannelMode(raw.mode)
     ?? ((lists.text.length || lists.voice.length) ? 'allowlist' : 'all');
-  return { mode, ...lists };
+  return {
+    mode, ...lists,
+    blacklist: normalizeChannelList(raw.blacklist ?? raw.blacklisted)
+  };
 }
 
 // 'text' | 'voice' | 'any' ('both'/'vc' accepted; unknown kinds
@@ -98,6 +107,7 @@ export function channelAllowed(access, channelId, kind = 'text') {
   const id = normalizeChannelId(channelId);
   if (!id) return true;
   const a = normalizeChannelAccess(access);
+  if (a.blacklist.includes(id)) return false;
   if (a.mode === 'all') return true;
   const k = normalizeKind(kind);
   if (k === 'any') return a.text.includes(id) || a.voice.includes(id);
@@ -119,6 +129,7 @@ function mutateAccess(access, fn) {
   target.mode = a.mode;
   target.text = a.text;
   target.voice = a.voice;
+  target.blacklist = a.blacklist;
   for (const legacy of ['channels', 'allowlist', 'allowed',
     'textChannels', 'voiceChannels']) delete target[legacy];
   return target;
@@ -159,6 +170,26 @@ export function denyChannel(access, channelId, kind = 'text') {
 // Empty both lists but KEEP the mode: clearing an allowlist means
 // "nothing allowed", not "everything allowed" — callers reopen a
 // guild explicitly with setChannelMode(access, 'all').
+export function blacklistChannel(access, channelId) {
+  const id = normalizeChannelId(channelId);
+  return mutateAccess(access, (a) => {
+    if (id && !a.blacklist.includes(id)) a.blacklist.push(id);
+  });
+}
+
+export function unblacklistChannel(access, channelId) {
+  const id = normalizeChannelId(channelId);
+  return mutateAccess(access, (a) => {
+    if (id) a.blacklist = a.blacklist.filter((x) => x !== id);
+  });
+}
+
+export const isBlacklisted = (access, channelId) => {
+  const id = normalizeChannelId(channelId);
+  return Boolean(id
+    && normalizeChannelAccess(access).blacklist.includes(id));
+};
+
 export function clearChannelAccess(access) {
   return mutateAccess(access, (a) => { a.text = []; a.voice = []; });
 }
@@ -199,8 +230,14 @@ const mentionList = (ids) => {
 // One-liner for doctor/commands/panel.
 export function describeChannelAccess(access) {
   const a = normalizeChannelAccess(access);
-  if (a.mode === 'all') return 'all channels allowed';
-  return `allowlist — text ${mentionList(a.text)} · voice ${mentionList(a.voice)}`;
+  const black = a.blacklist.length
+    ? ` · blacklisted ${mentionList(a.blacklist)}` : '';
+  if (a.mode === 'all') {
+    return a.blacklist.length
+      ? `all channels except blacklisted ${mentionList(a.blacklist)}`
+      : 'all channels allowed';
+  }
+  return `allowlist — text ${mentionList(a.text)} · voice ${mentionList(a.voice)}${black}`;
 }
 
 // Warnings when channels other features depend on fall outside
@@ -212,13 +249,15 @@ export function channelAccessConflicts(access, {
   homeChannelIds = [], homeChannelId = null
 } = {}) {
   const a = normalizeChannelAccess(access);
-  if (a.mode !== 'allowlist') return [];
+  if (a.mode !== 'allowlist' && !a.blacklist.length) return [];
   const warnings = [];
   const check = (rawId, kind, what) => {
     const id = normalizeChannelId(rawId);
     if (id && !channelAllowed(a, id, kind)) {
       warnings.push(
-        `${what} <#${id}> is not in the ${kind} allowlist — it will not work until allowed`);
+        a.blacklist.includes(id)
+          ? `${what} <#${id}> is blacklisted — it will not work until unblacklisted`
+          : `${what} <#${id}> is not in the ${kind} allowlist — it will not work until allowed`);
     }
   };
   check(jtcChannelId, 'voice', 'jtc lobby');

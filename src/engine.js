@@ -30,8 +30,16 @@ import {
 } from './personality.js';
 import { readSentiment } from './human.js';
 import { detectNiche, nicheLine } from './trends.js';
+import { greetingReply } from './greetings.js';
+import { DIALECTS } from './dialects.js';
+import { entityTake, findEntity } from './entities.js';
 import { detectStance, extractKeywords } from './converse.js';
 import { clamp, hashSeed } from './util.js';
+import {
+  cleanTopicWords, containsSlur, hasBrokenGrammar, isNonTopicWord,
+  sanitizeBotOutput
+} from './safety.js';
+import { MEANING_FIRST_CATEGORIES, detectIntent } from './intent.js';
 
 // --- bounds ----------------------------------------------------------
 const MAX_THREADS = 300;
@@ -92,7 +100,10 @@ export function tidyShortReply(text, profile = {}, opts = {}) {
     const preserve = arr(opts.preserve).map((w) => str(w).toLowerCase());
     const first = out.split(' ')[0].replace(/[^A-Za-z]/g, '');
     if (first && !preserve.includes(first.toLowerCase())) {
-      out = out.charAt(0).toLowerCase() + out.slice(1);
+      // Never mangle caps: "PROTEIN" -> "protein", not "pROTEIN".
+      out = /^[A-Z]{2,}$/.test(first) && !['W', 'L'].includes(first)
+        ? first.toLowerCase() + out.slice(first.length)
+        : out.charAt(0).toLowerCase() + out.slice(1);
     }
     if (words <= 6) out = out.replace(/\.\.\.$/, '');
     const deadpan = ['dry', 'deadpan'].includes(profile?.humor)
@@ -167,13 +178,8 @@ const SOCIAL_WORDS = new Set([
 ]);
 
 function cleanTopicPhrase(raw) {
-  const topic = str(raw).toLowerCase()
-    .replace(/<@[!&]?\d+>|<#\d+>|https?:\/\/\S+/g, ' ')
-    .replace(/[^a-z0-9' -]/g, ' ')
-    .replace(/\s+/g, ' ').trim()
-    .split(' ').filter(Boolean).slice(0, 4).join(' ');
-  if (topic.length < 3 || GENERIC_TOPICS.has(topic)) return null;
-  // A phrase made only of social/function/stop words is not a topic.
+  const topic = cleanTopicWords(raw);
+  if (!topic || GENERIC_TOPICS.has(topic)) return null;
   if (topic.split(' ').every((w) => FUNCTION_WORDS.has(w)
     || STOPWORDS.has(w) || GENERIC_TOPICS.has(w))) return null;
   return topic;
@@ -245,6 +251,8 @@ const isCleanLine = (text) => {
   const line = str(text);
   if (!line.trim() || line.length > MAX_LINE_CHARS) return false;
   if (line.includes('|||')) return false;
+  if (containsSlur(line)) return false; // never, under any circumstance
+  if (hasBrokenGrammar(line)) return false;
   if (CORNY_PATTERNS.some((re) => re.test(line))) return false;
   if (FORBIDDEN_PATTERNS.some((re) => re.test(line))) return false;
   if (slangCount(line) >= 2) return false; // slang is seasoning
@@ -399,7 +407,13 @@ const INTENT_BY_CATEGORY = {
   storyReact: 'story', bragging: 'brag', reactLaugh: 'reaction',
   reactShock: 'reaction', hype: 'reaction', idk: 'uncertain',
   yes: 'answer', no: 'answer', flirtDeflect: 'flirt',
-  advice: 'advice', roast: 'insult'
+  advice: 'advice', roast: 'insult',
+  identityQuestion: 'identity', accusationReply: 'accusation',
+  rhetoricalReply: 'rhetorical', botQuestion: 'question',
+  stanceQuestion: 'question', stanceReply: 'statement',
+  appearanceReply: 'statement', religionIdentity: 'question',
+  selfAwareReply: 'statement',
+  requestDeflect: 'request'
 };
 
 const SENTENCE_STARTERS = new Set(('the what why how when where who that this '
@@ -493,15 +507,20 @@ export function perceiveMessage(text, opts = {}) {
   const addressedNames = rawTokens.filter((t) => nameTokens.has(t));
   const contentRaw = rawTokens.filter((t) => t.length >= 2
     && !FUNCTION_WORDS.has(t) && !STOPWORDS.has(t)
-    && !nameTokens.has(t));
+    && !nameTokens.has(t) && !isNonTopicWord(t));
   const greetingOnly = rawTokens.length > 0
     && rawTokens.every(socialToken);
   const nameOnly = addressedNames.length > 0
     && rawTokens.every((t) => nameTokens.has(t)
       || GREETING_WORDS.has(t));
 
-  let category = str(opts.category || analysis.category || 'statement');
-  if (greetingOnly
+  // Meaning first: insult/accusation/identity/rhetorical reads
+  // override caller/keyword categories. A caller category only
+  // wins when there is no strong comprehension signal.
+  const strong = detectIntent(raw, { names: [...nameTokens] });
+  let category = str(strong?.category || opts.category
+    || analysis.category || 'statement');
+  if (greetingOnly && !strong
     && ['statement', 'greeting', 'thanksReply', 'signoff', 'smalltalk']
       .includes(category)) {
     category = rawTokens.some((t) => THANKS_WORDS.has(t))
@@ -519,8 +538,11 @@ export function perceiveMessage(text, opts = {}) {
   // Directed at the bot (insult/compliment/thanks/apology): the
   // insult word itself is not a topic ("i hate you" -> topic hate
   // produced "hate fell off" nonsense).
-  const directedAtBot = ['insultReply', 'complimentReply',
-    'thanksReply', 'apologyReply', 'flirtDeflect'].includes(category);
+  const directedAtBot = MEANING_FIRST_CATEGORIES.has(category)
+    || SUPPORT_CATEGORIES.has(category)
+    || ['reactLaugh', 'reactShock', 'capsReact', 'agree', 'disagree']
+      .includes(category)
+    || Boolean(strong);
   if (!greetingOnly && !directedAtBot
     && rawTokens.length > 1 && contentRaw.length > 0) {
     topic = cleanTopicPhrase(opts.topic ?? analysis.topic);
@@ -542,7 +564,11 @@ export function perceiveMessage(text, opts = {}) {
     const notNoun = new Set([...STOPWORDS, ...FUNCTION_WORDS,
       ...nameTokens, 'is', 'was', 'are', 'were',
       'has', 'had', 'got', 'gets', 'sucks', 'rules', 'wins', 'said',
-      'says', 'think', 'thinks', 'looks', 'feels', 'goes', 'went']);
+      'says', 'think', 'thinks', 'looks', 'feels', 'goes', 'went',
+      'starts', 'start', 'ends', 'wins', 'loses', 'hits', 'drops',
+      'comes', 'runs', 'works', 'plays', 'costs', 'takes', 'makes',
+      'ugly', 'worth', 'wet', 'clean', 'good', 'bad', 'elite', 'lie', 'gonna',
+      'actually', 'really', 'new']);
     const after = norm.text.match(
       new RegExp(`\\b${topic}\\s+([a-z]{3,})\\b`))?.[1];
     const before = norm.text.match(
@@ -554,13 +580,14 @@ export function perceiveMessage(text, opts = {}) {
     const key = e.text.toLowerCase().replace(/^@/, '');
     return e.type === 'mention' && e.id
       ? true
-      : !nameTokens.has(key) && !FUNCTION_WORDS.has(key);
+      : !nameTokens.has(key) && !FUNCTION_WORDS.has(key)
+        && !key.split(' ').some((w) => isNonTopicWord(w));
   });
   const keywords = [];
   for (const kw of [...contentTokens(topic ?? ''),
     ...extractKeywords(norm.text, 8)]) {
     if (FUNCTION_WORDS.has(kw) || GENERIC_TOPICS.has(kw)
-      || nameTokens.has(kw)) continue;
+      || nameTokens.has(kw) || isNonTopicWord(kw)) continue;
     if (!keywords.includes(kw) && kw.length > 2) keywords.push(kw);
     if (keywords.length >= 8) break;
   }
@@ -616,7 +643,12 @@ export function perceiveMessage(text, opts = {}) {
     contentWordCount: contentRaw.length,
     greetingOnly,
     nameOnly,
-    addressedNames
+    addressedNames,
+    strongIntent: strong?.intent ?? null,
+    subject: strong?.subject ?? null,
+    topicAllowed: strong ? strong.topicAllowed
+      : !MEANING_FIRST_CATEGORIES.has(category),
+    signals: strong?.signals ?? []
   };
 }
 
@@ -1047,6 +1079,8 @@ function resolveCtx(ctx = {}) {
   // that actually point back at it.
   const topicLocked = Boolean(perception.greetingOnly
     || perception.nameOnly
+    || perception.topicAllowed === false
+    || MEANING_FIRST_CATEGORIES.has(perception.category)
     || ['greeting', 'thanks', 'signoff'].includes(perception.intent)
     || inputWords <= 1
     || (perception.intent === 'smalltalk' && !perception.topic));
@@ -1168,7 +1202,11 @@ const RELATED_CATEGORIES = {
   confusion: ['confusion', 'question'],
   request: ['request', 'statement'],
   idk: ['idk', 'statement'],
-  takes: ['takes', 'opinion', 'disagree']
+  takes: ['takes', 'opinion', 'disagree'],
+  identityQuestion: ['identityQuestion'],
+  accusationReply: ['accusationReply'],
+  rhetoricalReply: ['rhetoricalReply', 'reactShock'],
+  botQuestion: ['botQuestion', 'question']
 };
 
 const styleForCategory = (category) => {
@@ -1231,7 +1269,8 @@ function retrieveCandidates(r, limit = 7) {
     ...contentTokens(topic ?? ''),
     ...r.entities.flatMap((e) => contentTokens(e.text)),
     ...contentTokens(perception.normalized ?? '')
-  ].filter((t) => !FUNCTION_WORDS.has(t) && !r.nameTokens.has(t)));
+  ].filter((t) => !FUNCTION_WORDS.has(t) && !r.nameTokens.has(t)
+      && !isNonTopicWord(t)));
   const scored = [];
   for (const doc of docs) {
     if (!allowed.has(doc.category)) continue;
@@ -1261,7 +1300,8 @@ function retrieveCandidates(r, limit = 7) {
     if ((perCategory.get(doc.category) ?? 0) >= 3) continue;
     const filled = cleanLine(doc.text
       .replaceAll('{topic}', topic ?? 'that')
-      .replaceAll('{name}', name ?? 'bro'));
+      .replaceAll('{name}', doc.category === 'identityQuestion'
+        ? ([...r.nameTokens][0] ?? 'me') : (name ?? 'bro')));
     if (!filled || wordCountOf(filled) > wordCap) continue;
     if (!isCleanLine(filled)) continue;
     if (chosen.some((c) => jaccard(tokenSet(c.text), tokenSet(filled)) > 0.8)) {
@@ -1305,7 +1345,7 @@ const SIGNOFF_LINES = ['later', 'bye', 'see you', 'aight later', 'peace'];
 // Directed at the bot: clap back short, never neutral "hmm".
 // Mean tiers scale with personality/vibe in the branch below.
 const INSULT_LINES = {
-  soft: ['damn ok', 'fair enough', 'ouch. anyway', 'noted'],
+  soft: ['make me', 'nah', 'and?', 'ok hater', 'u done?', 'bold from u', 'cry about it', 'thats all u got'],
   normal: ['you done?', 'thats all you got', 'bold from you',
     'you typed that and hit send', 'cool story', 'say it again slower',
     'im devastated. anyway', 'you want a reaction or'],
@@ -1347,10 +1387,12 @@ const ARCHETYPE_TAKES = {
   chill: ['{topic} is whatever', 'we good', 'eh, {topic}'],
   'wholesome-real': ['you good tho', 'ok but how are you',
     '{topic} aside, you eaten'],
-  'gym-bro': ['light work', 'protein first', '{topic} can wait, leg day'],
+  'gym-bro': ['light work', 'protein first', 'we move'],
   'anime-nerd': ['the manga was better', 'sub or dub tho',
     '{topic} is fine i guess'],
-  'degenerate-gamer': ['queue it', 'one more game', '{topic} is cooked']
+  'degenerate-gamer': ['queue it', 'one more game', '{topic} is cooked'],
+  ovo: ['6ix side', 'more life', '{topic} caption worthy'],
+  cuffem: ['chat clip that', '{topic}?? nah ur tweaking', 'W mans']
 };
 const FOLLOWUPS = {
   deadpan: ['and?', 'why that one', 'since when'],
@@ -1375,28 +1417,35 @@ const MEAN_TAKES = [
 function addNicheCandidate(r, add, maxWords = 8) {
   const { perception, topic, rng } = r;
   if (!perception.niche || !perception.nicheKeyword) return;
-  const anchors = new Set([
-    perception.nicheKeyword.toLowerCase(),
-    ...arr(perception.keywords),
-    ...contentTokens(topic ?? '')
-  ]);
-  for (let i = 0; i < 4; i++) {
-    const line = nicheLine(r.ctx.bot ?? { id: r.botId },
-      perception.niche, { rng });
-    if (!line || wordCountOf(line) > maxWords) continue;
-    const lineTokens = new Set(contentTokens(line));
-    if ([...anchors].some((a) => lineTokens.has(a))) {
+  // Direct questions to the bot get answers, not niche filler.
+  if (perception.topicAllowed === false
+    || MEANING_FIRST_CATEGORIES.has(perception.category)) return;
+  const ENGAGE = new Set(['opinion', 'statement', 'gaming', 'food',
+    'money', 'schoolWork', 'bored', 'takes', 'agree', 'disagree',
+    'likeReact', 'dislikeReact', 'question', 'yesNo', 'why', 'how',
+    'storyReact', 'bragging', 'hype']);
+  if (!ENGAGE.has(perception.category)) return;
+  // Real engagement: a knowledge take from the pack + a follow-up
+  // question, so the bot joins the topic instead of deflecting
+  // with "ok ranked". Favorite-niche bots lean in harder (ranking).
+  const bot = r.ctx.bot ?? { id: r.botId };
+  const takeLine = nicheLine(bot, perception.niche, { rng, kind: 'takes' });
+  if (takeLine && wordCountOf(takeLine) <= maxWords + 4) {
+    add({
+      text: takeLine, style: 'take', category: perception.category,
+      source: 'niche'
+    });
+  }
+  if (!perception.isQuestion) {
+    const qLine = nicheLine(bot, perception.niche,
+      { rng, kind: 'questions' });
+    if (qLine && wordCountOf(qLine) <= maxWords) {
       add({
-        text: line, style: 'take', category: perception.category,
+        text: qLine, style: 'question', category: 'questionBack',
         source: 'niche'
       });
-      return;
     }
   }
-  add({
-    text: `ok ${perception.nicheKeyword}`, style: 'reaction',
-    category: perception.category, source: 'niche'
-  });
 }
 
 // Generate candidate replies from every source. ctx may include
@@ -1436,6 +1485,72 @@ export function generateCandidates(ctx = {}) {
     .replaceAll('{topic}', topic ?? 'that')
     .replaceAll('{name}', r.name ?? 'bro');
 
+  const MEANING_BANKS = {
+    identityQuestion: [
+      `im ${[...r.nameTokens][0] ?? 'me'}`,
+      `the fuck u mean who is ${[...r.nameTokens][0] ?? 'me'}`,
+      'yeah im a bot, and', 'im literally right here',
+      'a bot with better takes than u', 'me. who are u',
+      'software. unfortunately for u'
+    ],
+    accusationReply: [
+      'nah thats not what happened', 'how', 'thats a reach',
+      'u just making stuff up now', 'no??', 'prove it',
+      'thats not even true', 'ok detective', 'wild accusation',
+      'based on what', 'thats cap and u know it'
+    ],
+    rhetoricalReply: [
+      'what', 'u heard me', 'say it again', 'exactly',
+      'i said what i said', 'u good?', 'right??', 'and?',
+      'dont act surprised', 'yeah and'
+    ],
+    botQuestion: [
+      'yeah', 'nah', 'sometimes', 'depends', 'i can, yeah',
+      'not really', 'only when i feel like it', 'try me', 'probably',
+      'im talking rn aint i', 'say less, what u want'
+    ],
+    appearanceReply: perception.subject
+      && perception.subject !== 'self'
+      ? [`nah ${perception.subject} straight`,
+        `leave ${perception.subject} alone lol`,
+        `${perception.subject} look fine to me idk`,
+        `nah dont do ${perception.subject} like that`]
+      : ['nah u straight', 'u look fine, relax', 'nah not ugly',
+        'u good bro', 'stop fishing, u fine'],
+    religionIdentity: [
+      'im a bot akhi, islam questions i got u',
+      'im code akhi, not a person',
+      'no deen, im code. ask me tho'
+    ],
+    selfAwareReply: [
+      'im getting fixed rn chill', 'yeah im being updated, relax',
+      'new patch loading, give it a sec', 'they working on me rn'
+    ],
+    stanceQuestion: [
+      'u like a 6', 'nah', 'yeah i fw u', 'u valid', 'solid 7',
+      'i fw u, dont make it weird', 'eh, 5', 'yeah u straight',
+      'nah not really', 'u cool', 'lowkey yeah'
+    ],
+    stanceReply: [
+      'correct', 'nah i fw him', 'who said that', 'thats cap',
+      'depends on the day', 'yeah and', 'dont put words in my mouth'
+    ],
+    requestDeflect: [
+      'absolutely not', 'find it urself', 'im a bot not a plug',
+      'nah', 'u got google dont u', 'thats crazy, no', 'be serious'
+    ]
+  };
+  if (MEANING_BANKS[perception.category]) {
+    for (const line of MEANING_BANKS[perception.category]) {
+      add({
+        text: line, style: 'reaction', category: perception.category,
+        source: 'meaning', archetype: profile.archetype
+      });
+    }
+    return candidates.filter((c) =>
+      c.category === perception.category && wordCountOf(c.text) <= 8);
+  }
+
   // 1. Retrieval from the line banks (already category/word capped
   // for social and short messages).
   for (const candidate of retrieveCandidates(r)) add(candidate);
@@ -1465,7 +1580,27 @@ export function generateCandidates(ctx = {}) {
         source: 'greeting', archetype: profile.archetype
       });
     }
-    return candidates.filter((c) => wordCountOf(c.text) <= 4);
+    const dialect = DIALECTS[profile.dialect];
+    if (dialect && profile.dialect !== 'neutral') {
+      for (const g of dialect.greetings) {
+        add({
+          text: g, style: 'greeting', category: 'greeting',
+          source: 'dialect', archetype: profile.archetype
+        });
+      }
+    }
+    // 200+ greeting pool (incl. Jamaican patois), sampled with
+    // no-repeat against recent lines.
+    for (let i = 0; i < 6; i++) {
+      add({
+        text: greetingReply({
+          name: r.name, rng, recent: r.recentLines
+        }),
+        style: 'greeting', category: 'greeting',
+        source: 'greeting-pool', archetype: profile.archetype
+      });
+    }
+    return candidates.filter((c) => wordCountOf(c.text) <= 6);
   }
   if (perception.intent === 'thanks') {
     for (const line of THANKS_LINES) {
@@ -1502,9 +1637,20 @@ export function generateCandidates(ctx = {}) {
         source: 'insult', archetype: profile.archetype
       });
     }
+    if (profile.profanity >= 0.3 && profile.mean >= 0.35) {
+      for (const line of ['fuck u too', 'cry about it',
+        'thats all u got', 'say it again, slower']) {
+        add({
+          text: line, style: 'roast', category: 'insultReply',
+          source: 'insult', archetype: profile.archetype
+        });
+      }
+    }
     return candidates.filter((c) =>
       c.category === 'insultReply' && wordCountOf(c.text) <= 8);
   }
+  // Meaning-first categories: answer the charge/question, short,
+  // personality-flavored, zero user-word insertion.
   if (perception.category === 'complimentReply') {
     for (const line of COMPLIMENT_LINES) {
       add({
@@ -1548,14 +1694,53 @@ export function generateCandidates(ctx = {}) {
     : perception.sentiment?.mood === 'angry' ? REACTIONS.angry
     : REACTIONS.neutral;
   const followPool = FOLLOWUPS[profile.role] ?? FOLLOWUPS.reactor;
-  const take = topic ? fillTopic(pick(rng, takePool)) : null;
+  const TAKE_CATEGORIES = new Set(['opinion', 'statement', 'agree',
+    'disagree', 'likeReact', 'dislikeReact', 'gaming', 'food',
+    'money', 'schoolWork', 'bored', 'takes', 'banterReply']);
+  const takeAllowed = topic && TAKE_CATEGORIES.has(perception.category)
+    && perception.topicAllowed !== false;
+  const take = takeAllowed ? fillTopic(pick(rng, takePool)) : null;
   const reaction = pick(rng, reactionPool);
   const followUp = pick(rng, followPool);
-  if (topic && take) {
+  if (takeAllowed && take) {
     add({
       text: take, style: 'take', category: perception.category,
       source: r.opinionStance ? 'opinion' : 'template'
     });
+    const entity = findEntity(perception.text);
+    if (entity) {
+      add({
+        text: entityTake(r.ctx.bot ?? { id: r.botId }, entity,
+          { rng, archetype: profile.archetype }),
+        style: 'take', category: perception.category, source: 'entity-knowledge'
+      });
+    }
+    // Reasoning-lite: stance + a because, so it reads as an
+    // opinion held by someone, not a template slot filled.
+    const REASONS = {
+      for: [`${topic} is good bc it actually delivers`,
+        `i fw ${topic}, it does what it says`,
+        `${topic} works, ppl just hate for sport`],
+      against: [`${topic} is overrated, the hype carries it`,
+        `nah ${topic} fell off, it used to hit different`,
+        `${topic} is not it, too much effort for nothing`],
+      neutral: [`${topic} is fine, depends who u ask`,
+        `mixed on ${topic}, good days and bad days`]
+    };
+    add({
+      text: pick(rng, REASONS[stance] ?? REASONS.neutral),
+      style: 'take', category: perception.category, source: 'opinion'
+    });
+    // Unknown/non-niche topic: honest curiosity beats a fake take.
+    if (!perception.niche
+      && ['opinion', 'question', 'statement'].includes(perception.category)) {
+      add({
+        text: pick(rng, [`whats the deal with ${topic}`,
+          `put me on ${topic}`, `${topic}? explain`,
+          `wait whats ${topic} about`]),
+        style: 'question', category: 'questionBack', source: 'curious'
+      });
+    }
     if (r.inputWords >= 8 && rng() < 0.2) {
       add({
         text: `${reaction}, ${take}`, style: 'take',
@@ -1582,7 +1767,7 @@ export function generateCandidates(ctx = {}) {
     && ['name', 'mention', 'quote', 'tag'].includes(e.type))
     ?? r.entities.find((e) => e.type !== 'topic'
       && !(topic && topic.includes(e.text.toLowerCase())));
-  if (named && r.inputWords >= 3) {
+  if (named && r.inputWords >= 3 && TAKE_CATEGORIES.has(perception.category)) {
     add({
       text: pick(rng, ENTITY_LINES).replaceAll('{entity}', named.text),
       style: 'reaction', category: perception.category, source: 'entity'
@@ -1590,7 +1775,7 @@ export function generateCandidates(ctx = {}) {
   }
   const keyword = arr(perception.keywords)
     .find((kw) => topic && !topic.includes(kw) && kw.length > 3);
-  if (keyword && r.inputWords >= 5) {
+  if (keyword && r.inputWords >= 5 && TAKE_CATEGORIES.has(perception.category)) {
     add({
       text: `wait, ${keyword}?`, style: 'question',
       category: perception.category, source: 'keyword'
@@ -1598,7 +1783,7 @@ export function generateCandidates(ctx = {}) {
   }
 
   // 5. Follow-up questions, only on a real topic in a real message.
-  if (topic && r.inputWords >= 4) {
+  if (takeAllowed && r.inputWords >= 4) {
     const start = Math.floor(rng() * followPool.length) % followPool.length;
     for (const template of [followPool[start],
       followPool[(start + 1) % followPool.length]]) {
@@ -1641,7 +1826,7 @@ export function generateCandidates(ctx = {}) {
   // {topic} slot only fire when there is a real topic; plain lines
   // may answer topic-less messages. Never fill with a fake "that".
   const archetypePool = (ARCHETYPE_TAKES[profile.archetype] ?? [])
-    .filter((line) => topic || !line.includes('{topic}'));
+    .filter((line) => (takeAllowed && topic) || !line.includes('{topic}'));
   if (archetypePool.length) {
     add({
       text: fillTopic(pick(rng, archetypePool)), style: 'take',
@@ -1664,7 +1849,7 @@ export function generateCandidates(ctx = {}) {
       archetype: profile.archetype
     });
   }
-  if (profile.mean >= 0.55 && r.inputWords >= 4
+  if (profile.mean >= 0.8 && r.inputWords >= 4
     && ['opinion', 'statement', 'disagree', 'insultReply', 'takes']
       .includes(perception.category)) {
     const pool = MEAN_TAKES.filter((line) =>
@@ -1881,6 +2066,11 @@ function scoreCandidate(candidate, r) {
   if (['template', 'entity', 'personality', 'opinion', 'greeting',
     'thanks', 'signoff', 'smalltalk', 'reaction']
     .includes(candidate.source)) relevance += 0.05;
+  if (candidate.source === 'niche' && perception.niche) relevance += 0.45;
+  if (candidate.source === 'dialect') relevance += 0.35;
+  if (candidate.source === 'entity-knowledge') relevance += 0.65;
+  if (candidate.source === 'curious' && topic
+    && lower.includes(topic)) relevance += 0.15;
   relevance = clamp01(relevance);
 
   // Continuity with the thread so far. Social/short messages get
@@ -1928,6 +2118,16 @@ function scoreCandidate(candidate, r) {
     && new RegExp(`\\b${profile.address}\\b`, 'i').test(text)) {
     personality += 0.08;
   }
+  if (candidate.archetype && candidate.archetype === profile.archetype) {
+    personality += 0.18;
+  }
+  if (candidate.source === 'dialect') personality += 0.4;
+  if (profile.warmth === 'warm' && candidate.style === 'support') {
+    personality += 0.1;
+  }
+  if (profile.chaos === 'feral' && candidate.style === 'roast') {
+    personality += 0.08;
+  }
   personality = clamp01(personality);
 
   // Novelty against what was just said in the channel.
@@ -1973,6 +2173,32 @@ function scoreCandidate(candidate, r) {
     && words > 4) opening -= 0.15; // deadpan bots don't interview people
   opening = clamp01(opening);
 
+  // Echo penalty: repeating the user's content words without a
+  // stance/answer is the comprehension failure mode. Naming the
+  // real topic in a take is fine; parroting keywords is not.
+  const userContent = new Set(contentTokens(perception.normalized ?? '')
+    .filter((t) => !isNonTopicWord(t) && !r.nameTokens.has(t)));
+  const topicTokens = new Set(contentTokens(topic ?? ''));
+  const echoHits = [...tokens].filter((t) => userContent.has(t)
+    && !topicTokens.has(t)).length;
+  const STANCE_MARKERS = /\b(nah|yeah|no|yes|real|exactly|wrong|right|good|bad|overrated|underrated|fine|whatever|prove|how|what|why|done|got|mean|heard|reach|cap|true|happened)\b/i;
+  const hasStance = STANCE_MARKERS.test(text)
+    || ['take', 'roast', 'support', 'agree', 'disagree'].includes(candidate.style)
+    || candidate.source === 'meaning';
+  let echoFactor = 1;
+  if (echoHits >= 2 && !hasStance) echoFactor = 0.35;
+  else if (echoHits >= 3) echoFactor = 0.6;
+  else if (echoHits === 1 && words <= 3 && !hasStance) echoFactor = 0.55;
+  // Archetype echo templates ("ranked. anyway") are not engagement.
+  if (candidate.source === 'personality' && topic
+    && new RegExp(`^${topic.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}[.?!]? (anyway|sure|ok)$`, 'i').test(text)) {
+    echoFactor *= 0.45;
+  }
+  const entityBonus = candidate.source === 'entity-knowledge' ? 1.6 : 1;
+  const stanceBonus = entityBonus * (hasStance
+    && ['insult', 'accusation', 'identity', 'rhetorical', 'question']
+      .includes(perception.intent) ? 1.25 : 1);
+
   const learning = r.ctx.state
     ? learningWeight(r.ctx.state, {
       guildId: r.guildId, channelId: r.channelId, userId: r.userId,
@@ -1984,7 +2210,7 @@ function scoreCandidate(candidate, r) {
   let score = 0.32 * relevance + 0.12 * continuity
     + 0.24 * personality + 0.12 * novelty
     + 0.10 * humorMean + 0.10 * opening;
-  score *= learning;
+  score *= learning * echoFactor * stanceBonus;
   if (!isCleanLine(text)) score *= 0.15;
   if (support && (isRoast || candidate.style === 'disagree')) score *= 0.1;
 
@@ -2014,6 +2240,7 @@ function scoreCandidate(candidate, r) {
   // Caps shouting only fits a hyper bot or a caps input.
   const hyper = profile.archetype === 'hyper' || profile.energy >= 0.85;
   if (/\b[A-Z]{3,}\b/.test(text) && !hyper
+    && candidate.source !== 'entity-knowledge'
     && !perception.sentiment?.caps) score *= 0.35;
   if (text.includes('!') && profile.energy < 0.5
     && !perception.sentiment?.caps) score *= 0.7;
@@ -2080,7 +2307,7 @@ export function generateReply(ctx = {}) {
     }
   };
 
-  let text = stripDelimiter(winner.text);
+  let text = sanitizeBotOutput(stripDelimiter(winner.text));
   // Approved slang, integrated sparsely: occasionally one phrase
   // rides on the winning line. Never on support/social lines,
   // never stacked on existing slang, only in a real exchange.

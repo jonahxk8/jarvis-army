@@ -3,6 +3,7 @@ import {
   SlashCommandBuilder
 } from 'discord.js';
 import { config, log, setStats, startHealth } from './core.js';
+import { initLogging, logEvent } from './logging.js';
 import { drainStoreRecoveryEvents, store } from './store.js';
 import {
   attachEars, detachEars, kill, killAll, live, refreshBotIdentity,
@@ -47,6 +48,8 @@ import {
   stopAlive, wakeBot
 } from './alive.js';
 
+initLogging({ dataDir: config.dataDir, level: process.env.LOG_LEVEL || 'info' });
+logEvent('boot', { detail: 'mother starting' });
 const mother = new Client({
   intents: [
     GatewayIntentBits.Guilds,
