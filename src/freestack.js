@@ -29,10 +29,20 @@ const budgetOf = (v, fallback) => {
 export function providersFromEnv(env = process.env) {
   const providers = [];
   if (env.GROQ_API_KEY) {
-    const models = list(env.GROQ_MODELS);
+    // Groq model ids carry a publisher prefix; the bare names
+    // 404. Normalize known bare ids too, so an old GROQ_MODELS
+    // override with unprefixed names heals itself.
+    const GROQ_PREFIX = {
+      'gpt-oss-120b': 'openai/gpt-oss-120b',
+      'gpt-oss-20b': 'openai/gpt-oss-20b',
+      'qwen3.8-27b': 'qwen/qwen3.8-27b'
+    };
+    const models = list(env.GROQ_MODELS)
+      .map((m) => GROQ_PREFIX[m] ?? m);
     providers.push({
       id: 'groq', baseUrl: 'https://api.groq.com/openai/v1', key: env.GROQ_API_KEY,
-      models: (models.length ? models : ['gpt-oss-120b', 'qwen3.8-27b', 'gpt-oss-20b'])
+      models: (models.length ? models
+        : ['openai/gpt-oss-120b', 'qwen/qwen3.8-27b', 'openai/gpt-oss-20b'])
         .map((model) => ({ model, budget: budgetOf(env.GROQ_DAILY_BUDGET, 100) }))
     });
   }
@@ -96,18 +106,35 @@ export function createFreeStack({
   const dayKey = () => new Date(now()).toISOString().slice(0, 10); // UTC day
   let state = store?.load() ?? null;
   if (!state || state.day !== dayKey() || typeof state.counts !== 'object') {
-    state = { day: dayKey(), counts: {}, exhausted: {} };
+    state = { day: dayKey(), counts: {}, attempts: {}, errors: {},
+      exhausted: {} };
+  }
+  // counts = successes, attempts = every call (quota burns on
+  // attempts, display must not call failures "used"). Pre-v3.6.1
+  // state counted attempts as counts: migrate those to attempts
+  // and restart the success count rather than claim wins that
+  // never happened.
+  if (typeof state.attempts !== 'object' || !state.attempts) {
+    state.attempts = { ...state.counts };
+    state.counts = {};
+  }
+  if (typeof state.errors !== 'object' || !state.errors) state.errors = {};
+  if (typeof state.exhausted !== 'object' || !state.exhausted) {
+    state.exhausted = {};
   }
   const persist = () => store?.save(state);
   const rollDay = () => {
     if (state.day === dayKey()) return;
-    state = { day: dayKey(), counts: {}, exhausted: {} };
+    state = { day: dayKey(), counts: {}, attempts: {}, errors: {},
+      exhausted: {} };
     persist();
   };
   const keyOf = (p, m) => `${p.id}:${m.model}`;
   const used = (p, m) => state.counts[keyOf(p, m)] ?? 0;
+  const attempts = (p, m) => state.attempts[keyOf(p, m)] ?? 0;
   const spent = (p, m) =>
-    Boolean(state.exhausted[keyOf(p, m)]) || (m.budget > 0 && used(p, m) >= m.budget);
+    Boolean(state.exhausted[keyOf(p, m)])
+    || (m.budget > 0 && attempts(p, m) >= m.budget);
 
   // Least-used (by fraction of daily budget) first, so volume spreads
   // across models instead of draining the first one by noon.
@@ -116,7 +143,7 @@ export function createFreeStack({
     const all = [];
     providers.forEach((p, pi) => p.models.forEach((m, mi) => {
       if (!spent(p, m)) {
-        all.push({ p, m, pi, mi, ratio: m.budget > 0 ? used(p, m) / m.budget : 0 });
+        all.push({ p, m, pi, mi, ratio: m.budget > 0 ? attempts(p, m) / m.budget : 0 });
       }
     }));
     return all.sort((a, b) => a.ratio - b.ratio || a.pi - b.pi || a.mi - b.mi);
@@ -126,16 +153,36 @@ export function createFreeStack({
     rollDay();
     return providers.flatMap((p) => p.models.map((m) => ({
       provider: p.id, model: m.model, used: used(p, m),
-      budget: m.budget, exhausted: spent(p, m)
+      attempts: attempts(p, m),
+      failed: Math.max(0, attempts(p, m) - used(p, m)),
+      budget: m.budget, exhausted: spent(p, m),
+      lastError: state.errors[keyOf(p, m)] ?? null
     })));
   }
 
   // One chat completion from whichever free model still has budget.
-  // Returns { text, provider, model } or null (caller falls back to
-  // the local slang brain — bots never go silent).
-  async function tryChat(messages, { temperature = 0.9, maxTokens = 120 } = {}) {
+  // tryChatDetailed also returns every per-provider failure
+  // ({provider, model, status, type, message}) so the dashboard
+  // test can show WHY (401 bad key / 404 bad model / 429 spent)
+  // instead of a generic "exhausted or down". tryChat is the
+  // plain wrapper chat uses. Null hit = local fallback.
+  async function tryChatDetailed(messages,
+    { temperature = 0.9, maxTokens = 120 } = {}) {
+    const errors = [];
+    const recordError = (p, m, entry) => {
+      const clean = {
+        provider: p.id, model: m.model,
+        status: entry.status ?? null, type: entry.type,
+        message: String(entry.message ?? '').slice(0, 200) || null,
+        at: new Date(now()).toISOString()
+      };
+      errors.push(clean);
+      state.errors[keyOf(p, m)] = clean;
+      onEvent?.({ ...clean, error: clean.message });
+    };
     for (const { p, m } of candidates()) {
       const k = keyOf(p, m);
+      state.attempts[k] = attempts(p, m) + 1; // quota burns per attempt
       try {
         const r = await fetchImpl(`${p.baseUrl}/chat/completions`, {
           method: 'POST',
@@ -143,41 +190,49 @@ export function createFreeStack({
           headers: { authorization: `Bearer ${p.key}`, 'content-type': 'application/json' },
           body: JSON.stringify({ model: m.model, temperature, max_tokens: maxTokens, messages })
         });
-        state.counts[k] = used(p, m) + 1; // attempts count against quota
-        if (r.status === 429) {
-          state.exhausted[k] = true; // done for today, rotate on
-          persist();
-          onEvent?.({ type: 'rate-limited', provider: p.id, model: m.model });
-          continue;
-        }
-        if (r.status === 401 || r.status === 403) {
-          // Bad/revoked key: retrying every message just burns the
-          // other models' turns. Park it for the day; !doctor's
-          // aiDoctorInfo tells the owner what to fix.
-          state.exhausted[k] = true;
-          persist();
-          onEvent?.({ type: 'auth', provider: p.id, model: m.model, status: r.status });
-          continue;
-        }
         if (!r.ok) {
+          const body = await r.json().catch(() => null);
+          const message = body?.error?.message ?? body?.message
+            ?? (typeof body?.error === 'string' ? body.error : null)
+            ?? `HTTP ${r.status}`;
+          const type = r.status === 429 ? 'rate-limited'
+            : r.status === 401 || r.status === 403 ? 'auth'
+            : r.status === 404 ? 'model-not-found' : 'error';
+          // 429 = spent today; 401/403 = bad key; 404 = bad model
+          // id. All three are config/quota facts that will not fix
+          // themselves by retrying every message: park for the day
+          // (status rows carry lastError so the owner sees why).
+          if ([429, 401, 403, 404].includes(r.status)) {
+            state.exhausted[k] = true;
+          }
+          recordError(p, m, { status: r.status, type, message });
           persist();
-          onEvent?.({ type: 'error', provider: p.id, model: m.model, status: r.status });
           continue;
         }
         const data = await r.json().catch(() => null);
         const text = data?.choices?.[0]?.message?.content;
-        persist();
         if (typeof text === 'string' && text.trim()) {
-          return { text, provider: p.id, model: m.model };
+          state.counts[k] = used(p, m) + 1; // successes only
+          delete state.errors[k];
+          persist();
+          return {
+            hit: { text, provider: p.id, model: m.model }, errors
+          };
         }
-        onEvent?.({ type: 'empty', provider: p.id, model: m.model });
-      } catch (e) {
-        state.counts[k] = used(p, m) + 1;
+        recordError(p, m, { status: r.status, type: 'empty',
+          message: 'provider returned no text' });
         persist();
-        onEvent?.({ type: 'error', provider: p.id, model: m.model, error: e.message });
+      } catch (e) {
+        recordError(p, m, { type: 'network', message: e.message });
+        persist();
       }
     }
-    return null;
+    return { hit: null, errors };
+  }
+
+  async function tryChat(messages, opts = {}) {
+    const { hit } = await tryChatDetailed(messages, opts);
+    return hit;
   }
 
   // Requests left today across the stack (Infinity if any model is
@@ -189,14 +244,14 @@ export function createFreeStack({
       for (const m of p.models) {
         if (spent(p, m)) continue;
         if (!m.budget) return Infinity;
-        total += Math.max(0, m.budget - used(p, m));
+        total += Math.max(0, m.budget - attempts(p, m));
       }
     }
     return total;
   }
 
   return {
-    tryChat, status, remaining,
+    tryChat, tryChatDetailed, status, remaining,
     candidates: () => candidates().length,
     available: () => candidates().length > 0
   };
@@ -279,7 +334,7 @@ export function aiDoctorInfo({ env = null, mode = null, providers = null, status
   }
   const left = rows.length
     ? rows.reduce((n, r) => n + (r.exhausted || !r.budget
-      ? 0 : Math.max(0, r.budget - r.used)), 0)
+      ? 0 : Math.max(0, r.budget - (r.attempts ?? r.used))), 0)
     : null;
   return {
     ok: true, mode: 'free', auto: Boolean(resolved?.auto), missing: [],

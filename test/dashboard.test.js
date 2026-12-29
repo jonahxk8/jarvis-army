@@ -77,7 +77,7 @@ test('auth required: no token and wrong token both 401', async () => {
   const body = await ok.json();
   assert.equal(body.settings.global.sleepEnabled, true);
   assert.ok(body.csrfToken);
-  assert.equal(body.settings.categories.length, 11); // + Free AI page (v3.5.1)
+  assert.equal(body.settings.categories.length, 12); // + Takeover page (v3.6.1)
 });
 
 test('token fields never appear in any response', async () => {
@@ -253,7 +253,7 @@ test('v3.4 snapshot: names, users, features sanitized; no secret leak', () => {
     features: { ragebait: { enabled: true, rate: 1.5 }, religionHelp: true,
       receipts: { people: 2, entries: 7 },
       ai: { mode: 'free', auto: true, configured: true, remaining: 250,
-        providers: [{ provider: 'groq', model: 'gpt-oss-120b',
+        providers: [{ provider: 'groq', model: 'openai/gpt-oss-120b',
           used: 3, budget: 100, exhausted: false, key: SECRET }],
         lines: ['free ai ready'] } },
     stats: { repliesToday: 42, crashoutsToday: 1, vcJoinsToday: 3, errorsToday: 0 },

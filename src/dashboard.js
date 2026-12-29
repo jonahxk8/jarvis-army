@@ -128,6 +128,7 @@ export const DASHBOARD_CATEGORIES = Object.freeze([
   ['bots', 'Bots', 'the pool: enable, ears, schedules, voices'],
   ['users', 'Users', 'people the army knows: controls + leaderboards'],
   ['chat', 'Chat', 'per-channel behavior, by channel name'],
+  ['takeover', 'Takeover', 'drive a bot by hand in a channel'],
   ['voice', 'Voice', 'auto-join voice + ears per bot'],
   ['personalities', 'Personalities', 'archetype + dialect per bot'],
   ['groups', 'Groups', 'squads and who is in them'],
@@ -298,7 +299,7 @@ const WRITABLE_SECTIONS = new Set([
 const READONLY_SECTIONS = new Set([
   'groups', 'presets', 'status', 'categories', 'meta', 'servers',
   'stats', 'options', 'backups', 'alerts', 'doctor', 'trends',
-  'slangCandidates', 'quiet'
+  'slangCandidates', 'quiet', 'takeover'
 ]);
 
 // Validate a settings patch against the allowlist. Returns
@@ -501,11 +502,11 @@ function sanitizePrimitives(value, depth = 0) {
   return undefined;
 }
 // Defined below with the log sanitizer; hoisted function decl.
-function redactSafe(v) {
+function redactSafe(v, max = 1000) {
   return String(v)
     .replace(/[\w-]{24,}\.[\w-]{6,}\.[\w-]{27,}/g, '[redacted]')
     .replace(/\b(sk|gsk|AIza|ghp|xox[bap])[-_][\w-]{10,}/g, '[redacted]')
-    .slice(0, 1000);
+    .slice(0, max);
 }
 
 function sanitizeSection(schema, value) {
@@ -583,6 +584,7 @@ export function sanitizeSettings(raw) {
     trends: [],
     slangCandidates: [],
     quiet: false,
+    takeover: [],
     features: {
       ragebait: { enabled: true, rate: 1 },
       religionHelp: null,
@@ -799,6 +801,22 @@ export function sanitizeSettings(raw) {
   out.trends = cleanStringList(src.trends, 50, 120);
   out.slangCandidates = cleanStringList(src.slangCandidates, 100, 80);
   out.quiet = src.quiet === true;
+  if (Array.isArray(src.takeover)) {
+    for (const session of src.takeover.slice(0, 50)) {
+      if (!isObj(session)
+        || !BOT_ID_RE.test(String(session.botId ?? ''))
+        || !DISCORD_ID_RE.test(String(session.channelId ?? ''))) continue;
+      out.takeover.push({
+        botId: String(session.botId),
+        channelId: String(session.channelId),
+        guildId: DISCORD_ID_RE.test(String(session.guildId ?? ''))
+          ? String(session.guildId) : null,
+        startedAt: cleanCount(session.startedAt, 4_102_444_800_000),
+        expiresAt: cleanCount(session.expiresAt, 4_102_444_800_000),
+        sends: cleanCount(session.sends) ?? 0
+      });
+    }
+  }
   if (isObj(src.features)) {
     const f = src.features;
     if (isObj(f.ragebait)) {
@@ -825,8 +843,16 @@ export function sanitizeSettings(raw) {
             provider: cleanString(r.provider, 40) ?? 'provider',
             model: cleanString(r.model, 80) ?? 'model',
             used: cleanCount(r.used) ?? 0,
+            attempts: cleanCount(r.attempts) ?? cleanCount(r.used) ?? 0,
+            failed: cleanCount(r.failed) ?? 0,
             budget: cleanCount(r.budget) ?? 0,
-            exhausted: r.exhausted === true
+            exhausted: r.exhausted === true,
+            lastError: isObj(r.lastError) ? {
+              status: cleanCount(r.lastError.status, 999),
+              type: cleanString(r.lastError.type, 40),
+              message: typeof r.lastError.message === 'string'
+                ? redactSafe(r.lastError.message).slice(0, 200) : null
+            } : null
           })),
         lines: (Array.isArray(f.ai.lines) ? f.ai.lines : [])
           .map((l) => (typeof l === 'string'
@@ -922,7 +948,18 @@ const ACTION_PARAMS = {
   slangReject: { phrase: 'phrase' },
   memoryView: { userId: 'id' },
   receiptsView: { userId: 'id' },
-  forgetUser: { userId: 'id' }
+  forgetUser: { userId: 'id' },
+  takeoverStart: { botId: 'bot', channelId: 'id' },
+  takeoverRelease: { botId: 'bot', channelId: 'id' },
+  takeoverFeed: { botId: 'bot', channelId: 'id' },
+  takeoverSend: {
+    botId: 'bot', channelId: 'id', text: 'longtext', replyToId: 'id?'
+  },
+  takeoverTyping: { botId: 'bot', channelId: 'id' },
+  takeoverReact: {
+    botId: 'bot', channelId: 'id', messageId: 'id', emoji: 'emoji'
+  },
+  takeoverDelete: { botId: 'bot', channelId: 'id', messageId: 'id' }
 };
 export const DASHBOARD_ACTIONS = Object.freeze(Object.keys(ACTION_PARAMS));
 
@@ -958,6 +995,27 @@ const paramValidators = {
   phrase: (v) => {
     const clean = typeof v === 'string' ? v.trim().slice(0, 120) : '';
     return clean ? { ok: true, value: clean } : { ok: false };
+  },
+  // Takeover compose box: Discord's 2000-char message limit,
+  // rejected whole over the limit (never silently truncated).
+  longtext: (v) => {
+    if (typeof v !== 'string') return { ok: false };
+    const clean = v.trim();
+    return clean && clean.length <= 2000
+      ? { ok: true, value: clean } : { ok: false };
+  },
+  // Unicode emoji (incl. ZWJ sequences) or a custom Discord
+  // emoji reference; plain words are not reactions.
+  emoji: (v) => {
+    if (typeof v !== 'string') return { ok: false };
+    const clean = v.trim();
+    if (/^<a?:[A-Za-z0-9_]{2,32}:\d{5,25}>$/.test(clean)) {
+      return { ok: true, value: clean };
+    }
+    return clean.length >= 1 && clean.length <= 16
+      && /\p{Extended_Pictographic}/u.test(clean)
+      && !/[A-Za-z0-9<@#]/.test(clean)
+      ? { ok: true, value: clean } : { ok: false };
   },
   url: (v) => {
     if (typeof v !== 'string' || v.length > 1000) return { ok: false };
@@ -1017,6 +1075,59 @@ export function sanitizeActionData(value) {
   if (clean === undefined) return null;
   const json = JSON.stringify(clean);
   return json.length > 64 * 1024 ? { truncated: true } : clean;
+}
+
+// Takeover feed rows get a dedicated sanitizer: message content
+// may legitimately run to Discord's 2000 chars (the generic
+// action sanitizer caps strings at 1000), avatars stay CDN-only,
+// attachment links https-only, secret keys never survive.
+export function sanitizeTakeoverFeed(value) {
+  const src = isObj(value) ? value : {};
+  const messages = [];
+  for (const m of (Array.isArray(src.messages) ? src.messages : [])
+    .slice(0, 60)) {
+    if (!isObj(m) || !DISCORD_ID_RE.test(String(m.id ?? ''))) continue;
+    messages.push({
+      id: String(m.id),
+      authorId: DISCORD_ID_RE.test(String(m.authorId ?? ''))
+        ? String(m.authorId) : null,
+      authorName: cleanString(m.authorName, 80) ?? 'someone',
+      avatarUrl: cleanCdnUrl(m.avatarUrl),
+      bot: m.bot === true,
+      own: m.own === true,
+      content: typeof m.content === 'string'
+        ? redactSafe(m.content, 2000) : '',
+      at: cleanString(m.at, 40),
+      replyToId: DISCORD_ID_RE.test(String(m.replyToId ?? ''))
+        ? String(m.replyToId) : null,
+      edited: m.edited === true,
+      attachments: (Array.isArray(m.attachments) ? m.attachments : [])
+        .slice(0, 5).filter(isObj).map((a) => ({
+          name: cleanString(a.name, 80) ?? 'attachment',
+          url: typeof a.url === 'string' && a.url.startsWith('https://')
+            && a.url.length <= 1000 ? a.url : null
+        })),
+      reactions: (Array.isArray(m.reactions) ? m.reactions : [])
+        .slice(0, 10).filter(isObj).map((r) => ({
+          emoji: cleanString(r.emoji, 16) ?? '?',
+          count: cleanCount(r.count) ?? 0
+        }))
+    });
+  }
+  return {
+    botId: BOT_ID_RE.test(String(src.botId ?? ''))
+      ? String(src.botId) : null,
+    channelId: DISCORD_ID_RE.test(String(src.channelId ?? ''))
+      ? String(src.channelId) : null,
+    channelName: cleanString(src.channelName, 100),
+    guildId: DISCORD_ID_RE.test(String(src.guildId ?? ''))
+      ? String(src.guildId) : null,
+    guildName: cleanString(src.guildName, 100),
+    blacklisted: src.blacklisted === true,
+    active: src.active === true,
+    expiresAt: cleanCount(src.expiresAt, 4_102_444_800_000),
+    messages
+  };
 }
 
 // In-memory adapter: tests + coordinator smoke checks. Deep-merges
@@ -1425,6 +1536,26 @@ background:var(--panel3);border:1px solid var(--line);border-radius:12px;padding
 .search-hit:hover{border-color:var(--line2)}
 .search-hit .where{margin-left:auto;font-size:11.5px;color:var(--faint);
 text-transform:uppercase;letter-spacing:.06em;font-weight:700;flex:none}
+.tk-feed{max-height:52dvh;overflow:auto;display:flex;flex-direction:column;gap:4px;
+padding:6px 2px;margin-bottom:12px}
+.tk-msg{display:flex;gap:10px;padding:8px;border-radius:12px}
+.tk-msg:hover{background:var(--panel3)}
+.tk-msg.own{background:var(--red-soft)}
+.tk-body{flex:1;min-width:0}
+.tk-head{display:flex;align-items:center;gap:7px;flex-wrap:wrap}
+.tk-author{font-weight:700;font-size:14px}
+.tk-time{color:var(--faint);font-size:11.5px}
+.tk-text{white-space:pre-wrap;word-break:break-word;font-size:14.5px;margin-top:2px}
+.tk-reply-ref{color:var(--muted);font-size:12.5px;border-left:2px solid var(--line2);
+padding-left:8px;margin-top:3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tk-att,.tk-reactions{color:var(--muted);font-size:12.5px;margin-top:3px}
+.tk-actions{display:flex;gap:4px;margin-top:5px;flex-wrap:wrap}
+.tk-emoji{padding:2px 7px}
+.tk-reply-banner{display:flex;align-items:center;gap:10px;background:var(--panel3);
+border:1px solid var(--line);border-radius:12px;padding:8px 12px;margin-bottom:10px;
+font-size:13px;color:var(--muted)}
+.tk-reply-banner .grow{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#tk-compose{width:100%;min-height:56px}
 @media(min-width:901px){.modal-backdrop{place-items:center;padding:24px}
 .modal{border-radius:22px}}
 @media(max-width:900px){
@@ -1516,6 +1647,7 @@ var ICONS = {
   overview: ['M3 3h7v7H3z', 'M14 3h7v7h-7z', 'M14 14h7v7h-7z', 'M3 14h7v7H3z'],
   bots: ['M5 5h14v14H5z', 'M9.5 9.5h5v5h-5z', 'M9 2v3M15 2v3M9 19v3M15 19v3M2 9h3M2 15h3M19 9h3M19 15h3'],
   users: ['M17 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2', 'M23 21v-2a4 4 0 0 0-3-3.87', 'M16 3.13a4 4 0 0 1 0 7.75'],
+  takeover: ['M12 2a7 7 0 0 1 7 7c0 2.4-1.2 4.2-2.6 5.6L12 22l-4.4-7.4C6.2 13.2 5 11.4 5 9a7 7 0 0 1 7-7z', 'M9 9h.01M15 9h.01'],
   chat: ['M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z'],
   voice: ['M12 2a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3z', 'M19 10v1a7 7 0 0 1-14 0v-1', 'M12 18v4'],
   personalities: ['M12 3l1.9 4.6L18.5 9l-4.6 1.9L12 15.5l-1.9-4.6L5.5 9l4.6-1.4z', 'M19 15l.8 2 2 .8-2 .8-.8 2-.8-2-2-.8 2-.8z'],
@@ -1642,8 +1774,13 @@ function act(action, params, opts) {
       return r;
     }
     if (r.status !== 200) {
-      toast('Failed: ' + ((r.body.errors
-        || [r.body.error || 'error ' + r.status]).join(', ')), true);
+      var failText = (r.body.errors
+        || [r.body.error || 'error ' + r.status]).join('\n');
+      if (failText.length > 140) {
+        showDataModal('That failed', failText);
+      } else {
+        toast('Failed: ' + failText, true);
+      }
       return r;
     }
     if (opts.showData) showDataModal(opts.showData, r.body.data);
@@ -2070,6 +2207,7 @@ var PAGE_TITLES = {
   bots: ['Bots', 'The pool: enable, ears, schedules and voices'],
   users: ['Users', 'People the army knows'],
   chat: ['Chat', 'Per-channel behavior, by channel name'],
+  takeover: ['Takeover', 'Drive a bot by hand in a channel'],
   voice: ['Voice', 'Auto-join voice, join-to-create and ears'],
   personalities: ['Personalities', 'Archetype and dialect per bot'],
   groups: ['Groups', 'Squads, leaders and presets'],
@@ -2079,6 +2217,7 @@ var PAGE_TITLES = {
   settings: ['Settings', 'Global switches, systems and safety nets']
 };
 function goPage(page, anchor) {
+  if (page !== 'takeover' && typeof tkStopPoll === 'function') tkStopPoll();
   PAGE = page;
   PENDING_ANCHOR = anchor || null;
   render();
@@ -2165,7 +2304,7 @@ function render() {
   main.textContent = '';
   var builders = {
     overview: pageOverview, bots: pageBots, users: pageUsers,
-    chat: pageChat, voice: pageVoice,
+    chat: pageChat, takeover: pageTakeover, voice: pageVoice,
     personalities: pagePersonalities, groups: pageGroups,
     religion: pageReligion, ai: pageAi, logs: pageLogs, settings: pageSettings
   };
@@ -3556,9 +3695,15 @@ function pageAi(main) {
     var line = el('div', 'toggle-row');
     var g = el('div', 'grow');
     g.appendChild(el('div', 'row-label', r.provider + ' · ' + r.model));
-    g.appendChild(el('div', 'row-desc',
-      r.used + ' / ' + (r.budget || '∞') + ' today'
-      + (r.exhausted ? ' · spent, local engine covering' : '')));
+    var desc = r.used + ' ok · ' + (r.attempts != null ? r.attempts : r.used)
+      + ' attempts / ' + (r.budget || '∞') + ' today'
+      + (r.failed ? ' · ' + r.failed + ' failed' : '')
+      + (r.exhausted ? ' · spent/parked, local engine covering' : '');
+    if (r.lastError) {
+      desc += ' · last error ' + (r.lastError.status || r.lastError.type || '')
+        + (r.lastError.message ? ': ' + r.lastError.message : '');
+    }
+    g.appendChild(el('div', 'row-desc', desc));
     line.appendChild(g);
     prov.appendChild(line);
   });
@@ -3618,6 +3763,328 @@ function pageLogs(main) {
   main.appendChild(box);
 }
 
+// --- takeover ---------------------------------------------------------
+// Owner drives one bot in one channel by hand: live feed (polled),
+// compose/reply/react/delete as that bot. While active, that bot's
+// auto replies in the channel pause server-side; 30m idle expiry.
+var TK_BOT = null, TK_CHAN = null, TK_FEED = null, TK_REPLY = null;
+var TK_DRAFT = '', TK_POLL = null, TK_TYPING_AT = 0, TK_LOADING = false;
+
+function tkSession() {
+  return (S.takeover || []).filter(function (t) {
+    return t.botId === TK_BOT && t.channelId === TK_CHAN;
+  })[0] || null;
+}
+function tkActive() {
+  return Boolean(tkSession() || (TK_FEED && TK_FEED.active
+    && TK_FEED.botId === TK_BOT && TK_FEED.channelId === TK_CHAN));
+}
+function tkStopPoll() {
+  if (TK_POLL) { clearInterval(TK_POLL); TK_POLL = null; }
+}
+function tkAct(action, params) {
+  return api('/api/action', {
+    method: 'POST',
+    body: JSON.stringify({ action: action, params: params })
+  }).then(function (r) {
+    if (r.status !== 200) {
+      var failText = (r.body.errors
+        || [r.body.error || 'error ' + r.status]).join('\n');
+      toast(failText, true);
+      return null;
+    }
+    return r.body.data;
+  });
+}
+function tkLoadFeed() {
+  if (!TK_BOT || !TK_CHAN || TK_LOADING) return Promise.resolve();
+  TK_LOADING = true;
+  var bot = TK_BOT, chan = TK_CHAN;
+  return tkAct('takeoverFeed', { botId: bot, channelId: chan })
+    .then(function (data) {
+      TK_LOADING = false;
+      if (!data || bot !== TK_BOT || chan !== TK_CHAN) return;
+      TK_FEED = data;
+      tkRenderFeed();
+      tkRenderStatus();
+    });
+}
+function tkRenderStatus() {
+  var box = document.getElementById('tk-status');
+  if (!box) return;
+  box.textContent = '';
+  var bot = botById(TK_BOT);
+  var chan = channelList().filter(function (c) {
+    return c.id === TK_CHAN;
+  })[0] || null;
+  var blacklisted = Boolean((TK_FEED && TK_FEED.blacklisted)
+    || (chan && chan.blacklisted));
+  if (bot) box.appendChild(botAvatar(bot, 38));
+  var grow = el('div', 'grow'); grow.style.flex = '1';
+  grow.appendChild(el('div', 'row-label',
+    bot ? botName(bot) + ' · ' + botStatus(bot).label : 'Pick a bot'));
+  var session = tkSession();
+  var desc = chan
+    ? '#' + chan.name + (chan.guildName ? ' · ' + chan.guildName : '')
+    : 'Pick a channel';
+  if (tkActive()) {
+    var exp = (session && session.expiresAt)
+      || (TK_FEED && TK_FEED.expiresAt);
+    var mins = exp ? Math.max(1, Math.round((exp - Date.now()) / 60000)) : 30;
+    desc += ' · TAKEN OVER — auto replies paused here, expires in ~'
+      + mins + 'm idle';
+  } else {
+    desc += ' · not taken over';
+  }
+  if (blacklisted) desc += ' · BLACKLISTED channel (owner override)';
+  grow.appendChild(el('div', 'row-desc', desc));
+  box.appendChild(grow);
+  if (tkActive()) {
+    box.appendChild(badge('taken over', 'amber'));
+    box.appendChild(btn('Release', 'danger small', function () {
+      tkAct('takeoverRelease', { botId: TK_BOT, channelId: TK_CHAN })
+        .then(function (data) {
+          if (!data) return;
+          toast('Released — auto replies back on');
+          if (TK_FEED) TK_FEED.active = false;
+          refreshSettings();
+        });
+    }));
+  } else {
+    box.appendChild(btn('Take over', 'primary small', function () {
+      if (!TK_BOT || !TK_CHAN) {
+        toast('Pick a bot and channel first', true); return;
+      }
+      if (blacklisted && !confirm('#' + (chan ? chan.name : 'channel')
+        + ' is blacklisted. Take over anyway? Bots normally never '
+        + 'act there; your sends will still post.')) return;
+      tkAct('takeoverStart', { botId: TK_BOT, channelId: TK_CHAN })
+        .then(function (data) {
+          if (!data) return;
+          toast('You are driving ' + data.bot + ' in #' + data.channel);
+          refreshSettings().then(tkLoadFeed);
+        });
+    }, 'zap'));
+  }
+}
+function tkMsgTime(iso) {
+  if (!iso) return '';
+  var d = new Date(iso);
+  if (!isFinite(d.getTime())) return '';
+  return d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+}
+function tkRenderFeed() {
+  var feed = document.getElementById('tk-feed');
+  if (!feed) return;
+  var nearBottom = feed.scrollHeight - feed.scrollTop
+    - feed.clientHeight < 140;
+  var first = !feed.dataset.loaded;
+  feed.textContent = '';
+  var messages = (TK_FEED && TK_FEED.messages) || [];
+  if (!messages.length) {
+    feed.appendChild(emptyState('chat', 'No messages yet',
+      'Recent messages in this channel will show here.'));
+  }
+  messages.forEach(function (m) {
+    var row = el('div', 'tk-msg' + (m.own ? ' own' : ''));
+    row.appendChild(avatarEl(m.authorName, m.avatarUrl, 34));
+    var body = el('div', 'tk-body');
+    var head = el('div', 'tk-head');
+    head.appendChild(el('span', 'tk-author', m.authorName));
+    if (m.bot) head.appendChild(badge('bot', ''));
+    if (m.own) head.appendChild(badge('you, as bot', 'amber'));
+    head.appendChild(el('span', 'tk-time', tkMsgTime(m.at)
+      + (m.edited ? ' · edited' : '')));
+    body.appendChild(head);
+    if (m.replyToId) {
+      var target = messages.filter(function (x) {
+        return x.id === m.replyToId;
+      })[0];
+      body.appendChild(el('div', 'tk-reply-ref',
+        'replying to ' + (target
+          ? target.authorName + ': ' + target.content.slice(0, 80)
+          : 'an earlier message')));
+    }
+    if (m.content) body.appendChild(el('div', 'tk-text', m.content));
+    (m.attachments || []).forEach(function (a) {
+      var att = el('div', 'tk-att', 'attachment: ' + a.name);
+      body.appendChild(att);
+    });
+    if (m.reactions && m.reactions.length) {
+      body.appendChild(el('div', 'tk-reactions',
+        m.reactions.map(function (r) {
+          return r.emoji + ' ' + r.count;
+        }).join('  ')));
+    }
+    var actions = el('div', 'tk-actions');
+    actions.appendChild(btn('Reply', 'small ghost', function () {
+      TK_REPLY = m;
+      render();
+      var box = document.getElementById('tk-compose');
+      if (box) box.focus();
+    }));
+    ['🔥', '💀', '❤️', '😂', '👍'].forEach(function (emoji) {
+      var rb = el('button', 'btn small ghost tk-emoji', emoji);
+      rb.setAttribute('aria-label', 'React ' + emoji);
+      rb.onclick = function () {
+        if (!tkActive()) { toast('Take over first', true); return; }
+        tkAct('takeoverReact', {
+          botId: TK_BOT, channelId: TK_CHAN,
+          messageId: m.id, emoji: emoji
+        }).then(function (data) { if (data) tkLoadFeed(); });
+      };
+      actions.appendChild(rb);
+    });
+    if (m.own) {
+      actions.appendChild(btn('Delete', 'small danger', function () {
+        if (!confirm('Delete this bot message?')) return;
+        tkAct('takeoverDelete', {
+          botId: TK_BOT, channelId: TK_CHAN, messageId: m.id
+        }).then(function (data) { if (data) tkLoadFeed(); });
+      }, 'trash'));
+    }
+    body.appendChild(actions);
+    row.appendChild(body);
+    feed.appendChild(row);
+  });
+  feed.dataset.loaded = '1';
+  if (first || nearBottom) feed.scrollTop = feed.scrollHeight;
+}
+function pageTakeover(main) {
+  var textChans = visibleChannels('text');
+  if (!TK_BOT || !botById(TK_BOT)) {
+    var firstOnline = bots().filter(function (b) { return b.online; })[0]
+      || bots()[0];
+    TK_BOT = firstOnline ? firstOnline.id : null;
+  }
+  if (!TK_CHAN || !textChans.some(function (c) { return c.id === TK_CHAN; })) {
+    TK_CHAN = textChans.length ? textChans[0].id : null;
+    TK_FEED = null;
+  }
+  var box = card('takeover-main');
+  box.appendChild(cardHead('Takeover',
+    'Drive a bot by hand. Its auto replies pause in this channel '
+    + 'while you are in control (30m idle expiry). Only you see '
+    + 'the taken-over state — nothing public changes.'));
+  var form = el('div', 'form-grid');
+  var botSel = botSelect(TK_BOT, null);
+  botSel.onchange = function () {
+    TK_BOT = botSel.value; TK_FEED = null; TK_REPLY = null;
+    render();
+  };
+  var chanSel = channelSelect('text', TK_CHAN, 'Takeover channel');
+  chanSel.onchange = function () {
+    TK_CHAN = chanSel.value; TK_FEED = null; TK_REPLY = null;
+    render();
+  };
+  form.appendChild(field('Bot', botSel));
+  form.appendChild(field('Server + channel', chanSel));
+  box.appendChild(form);
+  var status = el('div', 'select-row');
+  status.id = 'tk-status';
+  status.style.marginTop = '12px';
+  box.appendChild(status);
+  var sessions = S.takeover || [];
+  if (sessions.length) {
+    var list = el('div', 'btn-row');
+    list.style.marginTop = '10px';
+    sessions.forEach(function (t) {
+      var b = botById(t.botId);
+      var c = channelList().filter(function (x) {
+        return x.id === t.channelId;
+      })[0];
+      list.appendChild(badge('taken over: '
+        + (b ? botName(b) : t.botId)
+        + ' in #' + (c ? c.name : 'channel'), 'amber'));
+    });
+    box.appendChild(list);
+  }
+  main.appendChild(box);
+
+  var feedCard = card('takeover-feed');
+  feedCard.appendChild(cardHead('Live channel',
+    'Auto-refreshes. Reply, react, or delete the bot\u2019s own '
+    + 'messages from here.'));
+  var feed = el('div', 'tk-feed');
+  feed.id = 'tk-feed';
+  feedCard.appendChild(feed);
+  if (TK_REPLY) {
+    var banner = el('div', 'tk-reply-banner');
+    banner.appendChild(el('span', 'grow',
+      'Replying to ' + TK_REPLY.authorName + ': '
+      + TK_REPLY.content.slice(0, 100)));
+    banner.appendChild(btn('Cancel', 'small ghost', function () {
+      TK_REPLY = null; render();
+    }, 'x'));
+    feedCard.appendChild(banner);
+  }
+  var compose = document.createElement('textarea');
+  compose.id = 'tk-compose';
+  compose.placeholder = tkActive()
+    ? 'Message as ' + (botById(TK_BOT) ? botName(botById(TK_BOT)) : 'bot')
+      + '\u2026 (Enter to send, Shift+Enter for a new line)'
+    : 'Take over first, then type here\u2026';
+  compose.value = TK_DRAFT;
+  compose.maxLength = 2000;
+  var counter = el('span', 'note', TK_DRAFT.length + ' / 2000');
+  compose.oninput = function () {
+    TK_DRAFT = compose.value;
+    counter.textContent = TK_DRAFT.length + ' / 2000';
+    if (tkActive() && TK_DRAFT.trim()
+      && Date.now() - TK_TYPING_AT > 4000) {
+      TK_TYPING_AT = Date.now();
+      tkAct('takeoverTyping', { botId: TK_BOT, channelId: TK_CHAN });
+    }
+  };
+  var sendNow = function () {
+    var text = TK_DRAFT.trim();
+    if (!text) return;
+    if (!tkActive()) { toast('Take over first', true); return; }
+    var params = { botId: TK_BOT, channelId: TK_CHAN, text: text };
+    if (TK_REPLY) params.replyToId = TK_REPLY.id;
+    tkAct('takeoverSend', params).then(function (data) {
+      if (!data) return;
+      TK_DRAFT = '';
+      TK_REPLY = null;
+      if (data.neutralized) {
+        toast('Sent (role/@everyone ping neutralized — people only)');
+      }
+      render();
+      tkLoadFeed();
+    });
+  };
+  compose.onkeydown = function (e) {
+    if (e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault();
+      sendNow();
+    }
+  };
+  feedCard.appendChild(compose);
+  var row = el('div', 'btn-row');
+  row.style.marginTop = '10px';
+  row.appendChild(btn('Send as bot', 'primary', sendNow, 'send'));
+  row.appendChild(btn('Refresh feed', 'ghost', function () {
+    tkLoadFeed();
+  }, 'refresh'));
+  var spacer = el('div', 'spacer');
+  row.appendChild(spacer);
+  row.appendChild(counter);
+  feedCard.appendChild(row);
+  feedCard.appendChild(el('p', 'note',
+    'People-only pings: @everyone, @here and role mentions are '
+    + 'neutralized. Sends are audit-logged (Logs page).'));
+  main.appendChild(feedCard);
+
+  tkRenderStatus();
+  tkRenderFeed();
+  tkLoadFeed();
+  tkStopPoll();
+  TK_POLL = setInterval(function () {
+    if (PAGE !== 'takeover') { tkStopPoll(); return; }
+    tkLoadFeed();
+  }, 4000);
+}
+
 // --- settings -----------------------------------------------------------
 var SYSTEM_INFO = {
   activity: ['Activity', 'Interventions, events and chaos moments'],
@@ -3645,6 +4112,7 @@ var SEARCH_INDEX = [
   ['Leaderboard', 'most roasted, crashouts caused', 'users', 'users-leaderboard'],
   ['Start a convo', 'topic, stop convo', 'chat', 'chat-actions'],
   ['Say as a bot', 'send a message as a bot', 'chat', 'chat-actions'],
+  ['Takeover', 'drive a bot, reply as bot, live channel', 'takeover', 'takeover-main'],
   ['Summon a bot', 'call a bot to a channel', 'chat', 'chat-actions'],
   ['Channel access and blacklist', 'allowlist, welcome squad', 'chat', null],
   ['Auto-join voice', 'vc auto, minimum people', 'voice', null],
@@ -4288,7 +4756,7 @@ export function createDashboard({
         if (applied && applied.ok === false) {
           return sendJson(res, 400, {
             error: 'adapter rejected patch',
-            errors: [redactSafe(applied.error ?? 'rejected').slice(0, 200)]
+            errors: [redactSafe(applied.error ?? 'rejected', 1000)]
           });
         }
         const settings = sanitizeSettings(await adapter.getSettings());
@@ -4344,14 +4812,16 @@ export function createDashboard({
       if (applied && applied.ok === false) {
         return sendJson(res, 400, {
           error: 'action rejected',
-          errors: [redactSafe(applied.error ?? 'rejected').slice(0, 200)]
+          errors: [redactSafe(applied.error ?? 'rejected', 1000)]
         });
       }
       const data = applied && typeof applied === 'object'
         && 'data' in applied ? applied.data : applied;
       return sendJson(res, 200, {
         ok: true, action: result.action,
-        data: sanitizeActionData(data ?? null)
+        data: result.action === 'takeoverFeed'
+          ? sanitizeTakeoverFeed(data)
+          : sanitizeActionData(data ?? null)
       });
     }
 

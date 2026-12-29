@@ -104,6 +104,8 @@ export function createDashboardAdapter({
   // () -> { status: aiStackStatus rows } live free-AI usage
   // (index.js injects brain's; default resolves env only).
   aiStatus = null,
+  // () -> live takeover sessions (index.js injects the registry)
+  takeoverSessions = () => [],
   // Runtime action hooks from index.js, keyed by action name:
   // (params) -> {ok,data?,error?} | value | Promise<...>.
   // Optional onForgetUser(userId) extra wipe (brain contexts).
@@ -413,7 +415,7 @@ export function createDashboardAdapter({
     }
     const remaining = rows.length
       ? rows.reduce((n, r) => n + (r.exhausted || !r.budget
-        ? 0 : Math.max(0, r.budget - r.used)), 0)
+        ? 0 : Math.max(0, r.budget - (r.attempts ?? r.used))), 0)
       : null;
     return {
       mode, auto: resolved.auto, configured,
@@ -512,7 +514,7 @@ export function createDashboardAdapter({
     const stats = statsToday();
     return {
       meta: {
-        version: process.env.npm_package_version || '3.6.0',
+        version: process.env.npm_package_version || '3.6.1',
         uptimeSec: Math.floor(process.uptime())
       },
       servers: serverList,
@@ -596,6 +598,12 @@ export function createDashboardAdapter({
         .filter((t) => typeof t === 'string').slice(0, 50),
       slangCandidates: slangList(),
       quiet: quietState(),
+      takeover: (() => {
+        try {
+          const list = takeoverSessions();
+          return Array.isArray(list) ? list : [];
+        } catch { return []; }
+      })(),
       status: {
         online: live.size,
         total: store.all().length,
@@ -796,7 +804,9 @@ export function createDashboardAdapter({
     'wakeAll', 'convo', 'stopConvo', 'summon', 'say', 'pack',
     'userDebate', 'userHype', 'userCompliment', 'backupNow',
     'restoreBackup', 'alertsTest', 'aiTest', 'renameBot', 'pfpBot',
-    'addBot', 'removeBot'
+    'addBot', 'removeBot', 'takeoverStart', 'takeoverRelease',
+    'takeoverFeed', 'takeoverSend', 'takeoverTyping',
+    'takeoverReact', 'takeoverDelete'
   ]);
 
   function normalizeActionResult(result, action) {

@@ -109,6 +109,7 @@ import {
 import { shouldBypassSchedule } from './schedule.js';
 import { bumpUserStat, userControlsFor } from './ragebait.js';
 import { qualityGate, reasonTurn } from './reasoning.js';
+import { isTakeoverPaused, takeovers } from './takeover.js';
 
 // --- send-boundary delimiter + light-touch (greeting) guards --------
 // `|||` is an internal split marker (brain parts, absence/callback
@@ -2674,6 +2675,9 @@ async function driveHumanMessage({ source, client, rec, msg, limited = false }) 
 const pingLimiter = createPingLimiter({});
 async function tryDiscordAction(entry, msg, actingChannel, plan) {
   if (!msg.guildId || !actingChannel) return null;
+  if (isTakeoverPaused(takeovers, entry.rec.id, msg.channelId, 'reply')) {
+    return null;
+  }
   const text = plan.text ?? msg.content ?? '';
   const action = parseDiscordAction(text, {
     botNames: [entry.rec.label, entry.rec.displayName].filter(Boolean)
@@ -3505,6 +3509,11 @@ export async function line(client, rec, msg, text,
   const isDM = !msg.guildId;
   if (!isDM && kind !== 'forget'
     && !gateAllows(msg.guildId, msg.channelId)) return null;
+  // Dashboard takeover: owner is driving this bot in this channel
+  // by hand, so its auto replies pause (others unaffected).
+  if (!isDM && isTakeoverPaused(takeovers, rec.id, msg.channelId, kind)) {
+    return null;
+  }
   // The acting bot sends through its OWN client/channel. On the
   // mother-driven path msg is mother's view; posting through
   // msg.channel would post as mother. No own channel, no post.
@@ -3824,7 +3833,8 @@ export async function runConvo(channel, recA, recB, turns,
   const guildId = channel.guildId ?? null;
   if (guildId && !allowDisallowed
     && !gateAllows(guildId, channel.id)) return 0;
-  let members = (cast?.length ? cast : [recA, recB]).filter(Boolean);
+  let members = (cast?.length ? cast : [recA, recB]).filter(Boolean)
+    .filter((m) => !isTakeoverPaused(takeovers, m.id, channel.id, 'convo'));
   if (wakeSleeping) wakeBots(members);
   else members = awakeRecords(members);
   members = members.slice(0, 4);
@@ -3990,6 +4000,9 @@ export async function sendAsBot(client, rec, channel, text, kind = 'reply',
     const exempt = opts.allowDisallowed
       || ['forget', 'owner', 'command', 'group'].includes(kind);
     if (guildId && !exempt && !gateAllows(guildId, channel.id)) {
+      return null;
+    }
+    if (guildId && isTakeoverPaused(takeovers, rec.id, channel.id, kind)) {
       return null;
     }
     let body = sanitizeBotOutput(String(text ?? ''), '');

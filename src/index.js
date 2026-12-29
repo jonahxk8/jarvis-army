@@ -50,6 +50,10 @@ import { recoverOnBoot } from './recovery.js';
 import { startDashboard } from './dashboard.js';
 import { createDashboardAdapter } from './dashboard-adapter.js';
 import {
+  createSendRateLimiter, shapeFeedMessage, takeovers,
+  validateTakeoverText
+} from './takeover.js';
+import {
   noteMemberJoined, refresh, start as startAutopilot, stop as stopAutopilot
 } from './autopilot.js';
 import {
@@ -184,6 +188,37 @@ async function dashSendLines(channel, cast, lines, kind) {
   }
   return sent;
 }
+
+
+// --- dashboard takeover -------------------------------------------
+// Owner drives one bot in one channel by hand. Sends go through
+// the bot's OWN client (never mother), people-only mentions,
+// rate-limited, audit-logged. Blacklisted channels are an
+// explicit owner override: allowed, but flagged in every result
+// so the UI can warn. Auto replies pause via chat.js gates.
+const takeoverSendLimiter = createSendRateLimiter({});
+const takeoverTypingAt = new Map();
+
+async function takeoverResolve(botId, channelId) {
+  const rec = store.byId(botId);
+  if (!rec) return { error: `unknown bot ${botId}` };
+  const client = live.get(rec.id);
+  if (!client) return { error: `${rec.label} is offline` };
+  const channel = client.channels.cache.get(String(channelId))
+    ?? await client.channels.fetch(String(channelId)).catch(() => null);
+  if (!channel?.isTextBased?.() || !channel.guildId) {
+    return { error: `${rec.label} cannot see that text channel` };
+  }
+  return {
+    rec, client, channel,
+    blacklisted: !textGate(state, channel.guildId, channel.id)
+  };
+}
+
+const takeoverAudit = (kind, rec, channel, detail) => logEvent(kind, {
+  bot: rec.label,
+  detail: `#${channel.name ?? channel.id} ${detail ?? ''}`.trim()
+});
 
 const dashboardActions = {
   // Full !quiet (minus VC-pack sessions, which live in commands.js;
@@ -519,6 +554,160 @@ const dashboardActions = {
     store.remove(rec.id);
     return { ok: true, data: { removed: rec.label } };
   },
+  takeoverStart: async ({ botId, channelId } = {}) => {
+    const r = await takeoverResolve(botId, channelId);
+    if (r.error) return dashFail(r.error);
+    wakeBot(r.rec);
+    const session = takeovers.start({
+      botId: r.rec.id, channelId: r.channel.id,
+      guildId: r.channel.guildId
+    });
+    takeoverAudit('takeover-start', r.rec, r.channel,
+      r.blacklisted ? '(blacklisted channel, owner override)' : '');
+    return {
+      ok: true,
+      data: {
+        active: true, bot: r.rec.label, channel: r.channel.name,
+        blacklisted: r.blacklisted, expiresAt: session.expiresAt
+      }
+    };
+  },
+  takeoverRelease: async ({ botId, channelId } = {}) => {
+    const rec = store.byId(botId);
+    const released = takeovers.release(botId, channelId);
+    if (rec) {
+      logEvent('takeover-release', { bot: rec.label,
+        detail: released ? 'released from dashboard' : 'was not active' });
+    }
+    return { ok: true, data: { active: false, released } };
+  },
+  takeoverFeed: async ({ botId, channelId } = {}) => {
+    const r = await takeoverResolve(botId, channelId);
+    if (r.error) return dashFail(r.error);
+    // Polling the feed counts as activity: expiry only bites
+    // when the owner actually walks away.
+    takeovers.touch(r.rec.id, r.channel.id);
+    const fetched = await r.channel.messages.fetch({ limit: 50 })
+      .catch(() => null);
+    if (!fetched) return dashFail('could not read that channel history');
+    const messages = [...fetched.values()]
+      .sort((a, b) => a.createdTimestamp - b.createdTimestamp)
+      .map((m) => shapeFeedMessage(m,
+        { botDiscordId: r.client.user?.id }))
+      .filter(Boolean);
+    const session = takeovers.get(r.rec.id, r.channel.id);
+    return {
+      ok: true,
+      data: {
+        botId: r.rec.id, channelId: r.channel.id,
+        channelName: r.channel.name, guildId: r.channel.guildId,
+        guildName: r.channel.guild?.name ?? null,
+        blacklisted: r.blacklisted,
+        active: Boolean(session),
+        expiresAt: session?.expiresAt ?? null,
+        messages
+      }
+    };
+  },
+  takeoverSend: async ({ botId, channelId, text, replyToId } = {}) => {
+    const r = await takeoverResolve(botId, channelId);
+    if (r.error) return dashFail(r.error);
+    if (!takeovers.isActive(r.rec.id, r.channel.id)) {
+      return dashFail('takeover is not active (expired?) — start it again');
+    }
+    const valid = validateTakeoverText(text);
+    if (!valid.ok) return dashFail(valid.error);
+    const limitKey = `${r.rec.id}:${r.channel.id}`;
+    if (!takeoverSendLimiter.allow(limitKey)) {
+      const wait = Math.ceil(
+        takeoverSendLimiter.retryAfterMs(limitKey) / 1000);
+      return dashFail(`slow down — try again in ${wait}s`);
+    }
+    let sent;
+    try {
+      sent = await r.channel.send({
+        content: valid.content,
+        ...(replyToId ? {
+          reply: { messageReference: String(replyToId),
+            failIfNotExists: false }
+        } : {}),
+        allowedMentions: {
+          users: valid.userIds, roles: [], repliedUser: Boolean(replyToId)
+        }
+      });
+    } catch (e) {
+      return dashFail(`send failed: ${e.message}`.slice(0, 200));
+    }
+    takeovers.noteSend(r.rec.id, r.channel.id);
+    takeoverAudit('takeover-send', r.rec, r.channel,
+      valid.content.slice(0, 300));
+    return {
+      ok: true,
+      data: {
+        sent: true, messageId: sent.id, bot: r.rec.label,
+        blacklisted: r.blacklisted,
+        neutralized: valid.neutralized,
+        message: shapeFeedMessage(sent,
+          { botDiscordId: r.client.user?.id })
+      }
+    };
+  },
+  takeoverTyping: async ({ botId, channelId } = {}) => {
+    const r = await takeoverResolve(botId, channelId);
+    if (r.error) return dashFail(r.error);
+    if (!takeovers.isActive(r.rec.id, r.channel.id)) {
+      return { ok: true, data: { typing: false, active: false } };
+    }
+    takeovers.touch(r.rec.id, r.channel.id);
+    const key = `${r.rec.id}:${r.channel.id}`;
+    const last = takeoverTypingAt.get(key) ?? 0;
+    if (Date.now() - last < 5000) {
+      return { ok: true, data: { typing: true, throttled: true } };
+    }
+    takeoverTypingAt.set(key, Date.now());
+    await r.channel.sendTyping().catch(() => {});
+    return { ok: true, data: { typing: true } };
+  },
+  takeoverReact: async ({ botId, channelId, messageId, emoji } = {}) => {
+    const r = await takeoverResolve(botId, channelId);
+    if (r.error) return dashFail(r.error);
+    if (!takeovers.isActive(r.rec.id, r.channel.id)) {
+      return dashFail('takeover is not active (expired?) — start it again');
+    }
+    const msg = await r.channel.messages.fetch(String(messageId))
+      .catch(() => null);
+    if (!msg) return dashFail('message not found (deleted?)');
+    try {
+      await msg.react(emoji);
+    } catch (e) {
+      return dashFail(`react failed: ${e.message}`.slice(0, 200));
+    }
+    takeovers.touch(r.rec.id, r.channel.id);
+    takeoverAudit('takeover-react', r.rec, r.channel, emoji);
+    return { ok: true, data: { reacted: true, emoji } };
+  },
+  takeoverDelete: async ({ botId, channelId, messageId } = {}) => {
+    const r = await takeoverResolve(botId, channelId);
+    if (r.error) return dashFail(r.error);
+    if (!takeovers.isActive(r.rec.id, r.channel.id)) {
+      return dashFail('takeover is not active (expired?) — start it again');
+    }
+    const msg = await r.channel.messages.fetch(String(messageId))
+      .catch(() => null);
+    if (!msg) return dashFail('message not found (already deleted?)');
+    if (String(msg.author?.id) !== String(r.client.user?.id)) {
+      return dashFail('can only delete this bot\'s own messages');
+    }
+    try {
+      await msg.delete();
+    } catch (e) {
+      return dashFail(`delete failed: ${e.message}`.slice(0, 200));
+    }
+    takeovers.touch(r.rec.id, r.channel.id);
+    takeoverAudit('takeover-delete', r.rec, r.channel,
+      String(msg.content ?? '').slice(0, 200));
+    return { ok: true, data: { deleted: true, messageId: String(messageId) } };
+  },
   onForgetUser: (userId) => {
     forgetBrainUser({ userId, allGuilds: true, state });
   }
@@ -573,6 +762,7 @@ const dashboardAdapter = createDashboardAdapter({
     })),
   listBackups: () => listBackups({ dataDir: config.dataDir }),
   aiStatus: () => ({ status: aiStackStatus() }),
+  takeoverSessions: () => takeovers.list(),
   actions: dashboardActions,
   botAvatar: (rec) => live.get(rec.id)?.user
     ?.displayAvatarURL({ size: 128 }) ?? rec.customAvatarUrl ?? null,

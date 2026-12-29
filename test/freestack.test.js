@@ -26,7 +26,7 @@ test('providersFromEnv: paste a key, get sensible free defaults', () => {
   const groq = providersFromEnv({ GROQ_API_KEY: 'g' });
   assert.equal(groq[0].id, 'groq');
   assert.deepEqual(groq[0].models.map((m) => m.model),
-    ['gpt-oss-120b', 'qwen3.8-27b', 'gpt-oss-20b']);
+    ['openai/gpt-oss-120b', 'qwen/qwen3.8-27b', 'openai/gpt-oss-20b']);
   assert.ok(groq[0].models.every((m) => m.budget === 100));
   const both = providersFromEnv({ GROQ_API_KEY: 'g', GEMINI_API_KEY: 'm' });
   assert.deepEqual(both.map((p) => p.id), ['groq', 'gemini']);
@@ -62,12 +62,12 @@ test('429 marks model spent for the day and rotates to next', async () => {
     providers: providersFromEnv({ GROQ_API_KEY: 'g', GEMINI_API_KEY: 'm' }),
     fetchImpl: async (url, opts) => {
       const model = JSON.parse(opts.body).model;
-      return model === 'gpt-oss-120b' ? fail(429) : ok(`from ${model}`);
+      return model === 'openai/gpt-oss-120b' ? fail(429) : ok(`from ${model}`);
     }
   });
   const hit = await stack.tryChat([{ role: 'user', content: 'hi' }]);
-  assert.ok(hit && hit.model !== 'gpt-oss-120b', 'fell through to another model');
-  const spent = stack.status().find((s) => s.model === 'gpt-oss-120b');
+  assert.ok(hit && hit.model !== 'openai/gpt-oss-120b', 'fell through to another model');
+  const spent = stack.status().find((s) => s.model === 'openai/gpt-oss-120b');
   assert.equal(spent.exhausted, true);
 });
 
@@ -442,4 +442,64 @@ test('rankAiVsLocal: ai must earn chat, wins factual ties', () => {
     kind: 'chat', input: 'ranked is trash and ur wrong about it'
   });
   assert.equal(echo.winner, 'local', 'echo loses to personality');
+});
+
+test('bare Groq model ids in GROQ_MODELS heal to prefixed ids', () => {
+  const groq = providersFromEnv({
+    GROQ_API_KEY: 'g', GROQ_MODELS: 'gpt-oss-120b,qwen3.8-27b,custom-x'
+  });
+  assert.deepEqual(groq[0].models.map((m) => m.model),
+    ['openai/gpt-oss-120b', 'qwen/qwen3.8-27b', 'custom-x']);
+});
+
+test('failures: attempts counted, successes not, per-provider errors', async () => {
+  const stack = createFreeStack({
+    providers: [
+      { id: 'groq', baseUrl: 'https://g.test', key: 'k',
+        models: [{ model: 'openai/gpt-oss-120b', budget: 100 }] },
+      { id: 'custom', baseUrl: 'https://c.test', key: 'k',
+        models: [{ model: 'whatever', budget: 100 }] }
+    ],
+    fetchImpl: async (url) => url.includes('g.test')
+      ? { status: 404, ok: false,
+          json: async () => ({ error: { message: 'model not found' } }) }
+      : { status: 401, ok: false,
+          json: async () => ({ error: { message: 'bad key' } }) }
+  });
+  const { hit, errors } = await stack.tryChatDetailed([]);
+  assert.equal(hit, null);
+  assert.deepEqual(errors.map((e) => [e.provider, e.status, e.type]), [
+    ['groq', 404, 'model-not-found'], ['custom', 401, 'auth']
+  ]);
+  assert.match(errors[0].message, /model not found/);
+  for (const row of stack.status()) {
+    assert.equal(row.used, 0, 'failures are not "used"');
+    assert.equal(row.attempts, 1);
+    assert.equal(row.failed, 1);
+    assert.equal(row.exhausted, true, '404/401 park for the day');
+    assert.ok(row.lastError?.status, 'last error surfaced on row');
+  }
+  // Parked: a second call attempts nothing, errors empty.
+  const again = await stack.tryChatDetailed([]);
+  assert.equal(again.hit, null);
+  assert.deepEqual(again.errors, []);
+});
+
+test('old budget state migrates attempts, restarts success count', async () => {
+  const today = new Date().toISOString().slice(0, 10);
+  let saved = { day: today, counts: { 'groq:m1': 17 }, exhausted: {} };
+  const store = { load: () => saved, save: (s) => { saved = structuredClone(s); } };
+  const stack = createFreeStack({
+    providers: [{ id: 'groq', baseUrl: 'https://g.test', key: 'k',
+      models: [{ model: 'm1', budget: 100 }] }],
+    store, fetchImpl: async () => ok('yo')
+  });
+  let row = stack.status()[0];
+  assert.equal(row.attempts, 17, 'old count was attempts');
+  assert.equal(row.used, 0, 'not 17 successes');
+  assert.ok(await stack.tryChat([]));
+  row = stack.status()[0];
+  assert.equal(row.used, 1);
+  assert.equal(row.attempts, 18);
+  assert.equal(row.failed, 17);
 });

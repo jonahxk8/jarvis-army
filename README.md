@@ -359,7 +359,7 @@ GEMINI_API_KEY=...    # gemini-2.5-flash-lite (~500/day), gemma-3-27b-it (~14,40
 
 | Provider | Env | Default free models | Approx free limit* |
 | --- | --- | --- | --- |
-| Groq | `GROQ_API_KEY` | `gpt-oss-120b`, `qwen3.8-27b`, `gpt-oss-20b` + Whisper ears | 100 req/day per model |
+| Groq | `GROQ_API_KEY` | `openai/gpt-oss-120b`, `qwen/qwen3.8-27b`, `openai/gpt-oss-20b` + Whisper ears | 100 req/day per model |
 | Google Gemini | `GEMINI_API_KEY` | `gemini-2.5-flash-lite`, `gemma-3-27b-it`, `gemini-2.5-flash` | 500 / 14,400 / 20 req/day |
 | OpenRouter | `OPENROUTER_API_KEY` | `meta-llama/llama-3.3-70b-instruct:free` | 50 req/day |
 | Custom | `LLM_BASE_URL`/`LLM_API_KEY`/`LLM_MODEL` | yours (comma-separate models to rotate) | 100/day default budget |
@@ -368,7 +368,11 @@ GEMINI_API_KEY=...    # gemini-2.5-flash-lite (~500/day), gemma-3-27b-it (~14,40
 change. Override models with `GROQ_MODELS=a,b`, `GEMINI_MODELS=`,
 `OPENROUTER_MODELS=` and budgets with `GROQ_DAILY_BUDGET=` etc.
 No paid anything, no card, never required. No key = local engine
-only. `AI_MODE=off` = no AI calls at all, even with keys set. ElevenLabs/OpenAI TTS keys
+only. `AI_MODE=off` = no AI calls at all, even with keys set.
+Provider rows show successes vs attempts (failures never count as
+"used") plus the last error per model; the dashboard **Test free
+AI** button reports the actual per-provider status (401 bad key,
+404 bad model id, 429 budget spent) instead of a generic failure. ElevenLabs/OpenAI TTS keys
 are paid/optional and only used if you deliberately set them;
 default TTS is free.
 
@@ -407,6 +411,18 @@ Setup:
 No token (or a too-short one) = dashboard off, plain `/health`
 server on `PORT` as before. `!doctor` and the boot log say which
 mode you're in (never the token itself).
+
+**Takeover page**: pick a bot + server/channel, hit **Take over**,
+and drive that bot by hand — live message feed (auto-refresh),
+compose/reply as the bot (Enter sends, 2000-char counter, typing
+indicator while you type), quick reactions, delete the bot's own
+messages. While a takeover is active that bot's auto replies pause
+in that channel only (other bots/channels unaffected); it
+auto-expires after 30 minutes idle, or hit **Release**. Sends go
+through the bot's own client, people-only pings (@everyone/@here/
+role mentions neutralized), rate-limited, and audit-logged on the
+Logs page. Blacklisted channels warn first — owner override only.
+The taken-over state is dashboard-only; nothing public changes.
 
 ## Backups, alerts, schedules, memory, ears
 

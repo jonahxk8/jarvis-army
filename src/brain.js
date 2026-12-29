@@ -186,11 +186,25 @@ export async function testFreeAi(state = null) {
   if (state?.systems?.freeAi === false) {
     return { ok: false, error: 'free ai toggled off in dashboard' };
   }
-  const hit = await freeStack().tryChat([
+  const { hit, errors } = await freeStack().tryChatDetailed([
     { role: 'system', content: 'Reply with exactly: ok' },
     { role: 'user', content: 'ping' }
-  ], { temperature: 0, maxTokens: 5 }).catch(() => null);
-  if (!hit) return { ok: false, error: 'free stack exhausted or down — local engine covering' };
+  ], { temperature: 0, maxTokens: 5 })
+    .catch((e) => ({ hit: null, errors: [{ type: 'network', message: e.message }] }));
+  if (!hit) {
+    // Actual per-provider status, never a generic shrug: 401 =
+    // bad key, 404 = bad model id, 429 = daily budget spent.
+    const detail = errors.length
+      ? errors.map((e) => `${e.provider}/${e.model} -> `
+        + `${e.status ?? e.type}${e.message ? `: ${e.message}` : ''}`)
+        .join(' | ')
+      : 'no provider had budget left today (all spent/parked)';
+    return {
+      ok: false,
+      error: `free ai test failed: ${detail} — local engine covering`,
+      data: { errors, status: freeStack().status() }
+    };
+  }
   return {
     ok: true, provider: hit.provider, model: hit.model,
     reply: String(hit.text).trim().slice(0, 80),
