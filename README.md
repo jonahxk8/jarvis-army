@@ -1,6 +1,6 @@
 # jarvis-army
 
-**v3.7.7** — one "mother" Discord bot that commands a pool of other
+**v3.7.8** — one "mother" Discord bot that commands a pool of other
 bots: the army. Every army bot runs the JARVIS persona
 (`persona/jarvis.md`) — normal group-chat voice, not a butler — with
 its own label, voice pitch, and a real personality (one of 12
@@ -29,6 +29,23 @@ Voice rule, hard: dry, short, lowercase-ish, a little mean, funny
 because understated and specific. No brand-account energy, no
 motivational poster lines, no forced meme-speak, no emoji spam.
 `test/corny.test.js` audits every line bank against that rule.
+
+## What's new in v3.7.8 — join-to-create + stay after move + Live mobile
+
+- **Bots stay when moved:** drag a bot to another VC (or a
+  join-to-create temp) and it stays there — tracked channel,
+  ears, TTS and dashboard occupants follow the move, no
+  leave/rejoin loop. Only an explicit disconnect, explicit
+  leave, empty-channel rules, blacklist/allowlist, unapproved
+  server, or sleep ends the stay.
+- **Join-to-create, per server:** lobby, squad size and squad
+  (leader first, followers staggered) are set per server in
+  the dashboard Voice page or `!jtc`; temp channels clean up
+  when the last human leaves, and cleanup never yanks a bot a
+  mod already moved elsewhere.
+- **Live Chat mobile decluttered:** action bars appear on hover
+  (desktop) or tap of one message (touch), never on every
+  message; compose hint stays on one line.
 
 ## What's new in v3.7.7 — dashboard voice control
 

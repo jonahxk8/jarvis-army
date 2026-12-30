@@ -12,6 +12,12 @@
 // member is acting leader and still lands first.
 
 export const JTC_MAX_TEMPS_PER_GUILD = 5;
+
+// Live temp channels: channelId -> {channelId, guildId, ownerId,
+// botIds}. Shared registry (commands.js runtime owns writes) so
+// autopilot/dashboard can tell a temp VC from a random channel
+// without a circular import.
+export const jtcTemps = new Map();
 export const JTC_DEFAULT_MIN = 3;
 export const JTC_DEFAULT_MAX = 5;
 

@@ -3,7 +3,8 @@ import {
   attachEars, detachEars, joinAll, kill, live, spawn
 } from './army.js';
 import {
-  connections, describeEars, join, leave,
+  connections, currentVoiceChannel, describeEars, join, leave,
+  noteExternalVoiceMove,
   listenerCount, parseListenArg, setListenerState, speak,
   voiceProfileForBot
 } from './voice.js';
@@ -87,7 +88,7 @@ import {
 import { normalizeWelcomeConfig, parseWelcomeArgs } from './welcome.js';
 import { parseRepeatArgs, resolveRepeatMode } from './repeat.js';
 import {
-  jtcDecision, normalizeJtc, parseJtcArgs, selectGroup,
+  jtcDecision, jtcTemps, normalizeJtc, parseJtcArgs, selectGroup,
   staggerDelays, tempChannelName
 } from './jtc.js';
 import {
@@ -4052,7 +4053,7 @@ export async function route(msg) {
 // Mother client only (index.js wires VoiceStateUpdate on mother),
 // so army clients never double-create temps. temps: channelId ->
 // {channelId, guildId, ownerId, botIds}
-export const jtcTemps = new Map();
+export { jtcTemps }; // shared registry from jtc.js
 const jtcBusy = new Set(); // userIds mid-creation (dedupe rapid joins)
 
 // Bring a group of n bots into a voice channel, staggered.
@@ -4156,7 +4157,9 @@ async function handleJtc(oldS, newS) {
     jtcTemps.delete(temp.channelId);
     for (const botId of temp.botIds ?? []) {
       const c = live.get(botId);
-      if (c) leave(c);
+      // A bot a mod moved out of the temp stays where it was put;
+      // cleanup only collects bots still sitting in the temp.
+      if (c && currentVoiceChannel(c) === temp.channelId) leave(c);
     }
     const ch = guild.channels.cache.get(temp.channelId);
     await ch?.delete('join-to-create: empty').catch(() => {});
@@ -4252,8 +4255,44 @@ async function handleJtc(oldS, newS) {
   }
 }
 
+// An army bot was moved/disconnected by someone else (mod drag,
+// temp-channel shuffle). Staying is the default: retarget tracked
+// voice state so ears/TTS/dashboard follow, never leave/rejoin.
+// Only unapproved servers and disallowed (blacklisted / not
+// allowlisted) destinations — or an explicit disconnect — end it.
+function handleBotVoiceMove(oldS, newS) {
+  const guild = newS.guild ?? oldS.guild;
+  if (!guild || !newS.member?.user?.bot) return null;
+  const entry = [...live.entries()]
+    .find(([, c]) => c.user?.id === newS.id);
+  if (!entry) return null;
+  const [recId, client] = entry;
+  if (!connections.has(client.user.id)) return null;
+  const decision = noteExternalVoiceMove(client, {
+    guildId: guild.id,
+    oldChannelId: oldS.channelId ?? null,
+    newChannelId: newS.channelId ?? null,
+    approved: guildApproved(state, guild.id),
+    allowed: !newS.channelId
+      || voiceAllowedHere(guild.id, newS.channelId)
+  });
+  if (decision.action === 'stay') {
+    // Keep JTC temp membership truthful for cleanup.
+    for (const temp of jtcTemps.values()) {
+      if (temp.guildId !== guild.id) continue;
+      temp.botIds = (temp.botIds ?? []).filter((id) => id !== recId);
+      if (temp.channelId === newS.channelId) temp.botIds.push(recId);
+    }
+    log.info('voice',
+      `${store.byId(recId)?.label ?? recId} moved to <#${newS.channelId}> in ${guild.name ?? guild.id} — staying`);
+  }
+  return decision;
+}
+
 export async function onVoiceState(oldS, newS) {
-  // Join-to-create first (any human), then owner vcfollow.
+  // Bot moves first (stay + retarget), then join-to-create for
+  // humans, then owner vcfollow.
+  try { handleBotVoiceMove(oldS, newS); } catch { /* never crash VC */ }
   await handleJtc(oldS, newS).catch(() => {});
   if (newS.id !== config.ownerId || !newS.channelId) return;
   const guildId = newS.guild?.id ?? oldS.guild?.id ?? null;

@@ -34,6 +34,11 @@ const voiceStates = new Map(); // clientId -> {muted, deafened}
 const players = new Map();
 const queues = new Map();
 const listening = new Map(); // clientId -> { conn, onStart }
+// Where Discord actually has each bot right now. A mod dragging a
+// bot to another VC does not update the @discordjs/voice
+// joinConfig, so tracked state (updated on VoiceStateUpdate via
+// noteExternalVoiceMove) wins over joinConfig everywhere.
+const trackedVoice = new Map(); // clientId -> { guildId, channelId }
 
 const MAX_QUEUE = 5;
 const MAX_TTS_CHARS = 300;
@@ -312,8 +317,8 @@ export function speak(client, text, pitchOrProfile = 1, opts = {}) {
         Number.isFinite(opts.maxChars) ? opts.maxChars : MAX_TTS_CHARS),
       profile,
       priority: priorityValue(opts),
-      channelId: opts.channelId ?? conn?.joinConfig.channelId ?? null,
-      guildId: opts.guildId ?? conn?.joinConfig.guildId ?? null,
+      channelId: opts.channelId ?? currentVoiceChannel(client),
+      guildId: opts.guildId ?? currentVoiceGuild(client),
       at: Date.now()
     };
     // Leader/owner lines jump this bot's own queue too.
@@ -385,10 +390,12 @@ export async function join(client, channelId) {
 
   const existing = connections.get(client.user.id);
   if (existing) {
-    if (existing.joinConfig.channelId === channelId) return existing;
+    if (currentVoiceChannel(client) === channelId
+      && currentVoiceGuild(client) === guild.id) return existing;
     unlisten(client);
     existing.destroy();
     connections.delete(client.user.id);
+    trackedVoice.delete(client.user.id);
   }
 
   const conn = joinVoiceChannel({
@@ -405,26 +412,117 @@ export async function join(client, channelId) {
         entersState(conn, VoiceConnectionStatus.Connecting, 5000)
       ]);
     } catch {
+      // Only tear down if this connection is still the live one —
+      // a move/rejoin may have replaced it while we waited.
+      if (connections.get(client.user.id) !== conn) return;
       unlisten(client);
       conn.destroy();
       connections.delete(client.user.id);
+      trackedVoice.delete(client.user.id);
     }
   });
 
   conn.subscribe(getPlayer(client.user.id));
   connections.set(client.user.id, conn);
+  trackedVoice.set(client.user.id, { guildId: guild.id, channelId });
   return conn;
 }
 
 // The voice channel this bot is currently connected to, or null.
+// Tracked state wins: it follows external moves (a mod dragging
+// the bot), which joinConfig never hears about.
 export const currentVoiceChannel = (client) =>
   client?.user?.id
-    ? connections.get(client.user.id)?.joinConfig.channelId ?? null
+    ? trackedVoice.get(client.user.id)?.channelId
+      ?? connections.get(client.user.id)?.joinConfig.channelId ?? null
     : null;
 export const currentVoiceGuild = (client) =>
   client?.user?.id
-    ? connections.get(client.user.id)?.joinConfig.guildId ?? null
+    ? trackedVoice.get(client.user.id)?.guildId
+      ?? connections.get(client.user.id)?.joinConfig.guildId ?? null
     : null;
+
+// Pure decision for a bot VoiceStateUpdate. Staying is the
+// default: a move is not a leave. Only an explicit disconnect
+// (newChannelId null), an unapproved server, or a disallowed
+// (blacklisted / not allowlisted) destination ends the stay.
+export function voiceMoveDecision({
+  trackedGuildId = null, trackedChannelId = null,
+  guildId = null, oldChannelId = null, newChannelId = null,
+  approved = true, allowed = true
+} = {}) {
+  if (!newChannelId) {
+    return trackedChannelId || oldChannelId
+      ? { action: 'disconnected', reason: 'removed-from-voice' }
+      : { action: 'none', reason: 'not-in-voice' };
+  }
+  if (!approved) return { action: 'leave', reason: 'unapproved-server' };
+  if (!allowed) return { action: 'leave', reason: 'channel-not-allowed' };
+  if (trackedChannelId === newChannelId
+    && (!guildId || !trackedGuildId || trackedGuildId === guildId)) {
+    return { action: 'none', reason: 'already-tracked' };
+  }
+  return {
+    action: 'stay',
+    reason: oldChannelId && oldChannelId !== newChannelId
+      ? 'moved' : 'joined'
+  };
+}
+
+// A bot was moved (or disconnected) by someone else. Update
+// tracked state + joinConfig + ears so TTS, ears, dashboard
+// occupants and empty-channel rules all see the NEW channel —
+// no leave/rejoin loop. conn.rejoin points the audio connection
+// at the new channel when the library still thinks it is in the
+// old one. Returns the decision.
+export function noteExternalVoiceMove(client, {
+  guildId = null, oldChannelId = null, newChannelId = null,
+  approved = true, allowed = true
+} = {}) {
+  const id = client?.user?.id;
+  if (!id) return { action: 'none', reason: 'no-client' };
+  const conn = connections.get(id);
+  const decision = voiceMoveDecision({
+    trackedGuildId: currentVoiceGuild(client),
+    trackedChannelId: currentVoiceChannel(client),
+    guildId, oldChannelId, newChannelId, approved, allowed
+  });
+  if (!conn) return { ...decision, action: 'none', reason: 'no-connection' };
+  if (decision.action === 'disconnected' || decision.action === 'leave') {
+    leave(client);
+    return decision;
+  }
+  if (decision.action !== 'stay') return decision;
+  const fromChannelId = currentVoiceChannel(client);
+  trackedVoice.set(id, {
+    guildId: guildId ?? currentVoiceGuild(client),
+    channelId: newChannelId
+  });
+  try {
+    if (conn.joinConfig) {
+      conn.joinConfig.channelId = newChannelId;
+      if (guildId) conn.joinConfig.guildId = guildId;
+    }
+  } catch { /* joinConfig frozen: tracked state still wins */ }
+  const ears = listening.get(id);
+  if (ears) {
+    ears.channelId = newChannelId;
+    if (guildId) ears.guildId = guildId;
+  }
+  try {
+    conn.rejoin?.({
+      channelId: newChannelId,
+      selfMute: voiceStates.get(id)?.muted ?? false,
+      selfDeaf: voiceStates.get(id)?.deafened ?? false
+    });
+  } catch (e) { log.warn('voice move rejoin', e.message); }
+  log.info('voice', `${id} moved ${fromChannelId ?? '?'} -> ${newChannelId}, staying`);
+  return { ...decision, fromChannelId, channelId: newChannelId };
+}
+
+// Where a bot's ears are attached right now (follows moves).
+export const listeningChannelOf = (client) =>
+  client?.user?.id ? listening.get(client.user.id)?.channelId ?? null : null;
 
 export const voiceStateOf = (client) => ({
   muted: voiceStates.get(client?.user?.id)?.muted ?? false,
@@ -458,6 +556,7 @@ export function leave(client) {
   unlisten(client);
   connections.get(client.user.id)?.destroy();
   connections.delete(client.user.id);
+  trackedVoice.delete(client.user.id);
   voiceStates.delete(client.user.id);
 }
 
@@ -1034,6 +1133,8 @@ export function listen(client, onUtterance, opts = {}) {
   if (!conn) return false;
   const existing = listening.get(client.user.id);
   if (existing?.conn === conn) {
+    existing.channelId = currentVoiceChannel(client) ?? existing.channelId;
+    existing.guildId = currentVoiceGuild(client) ?? existing.guildId;
     existing.onUtterance = onUtterance;
     existing.opts = opts;
     existing.bot = opts.bot ?? existing.bot;
@@ -1043,14 +1144,21 @@ export function listen(client, onUtterance, opts = {}) {
 
   const entry = {
     conn, onUtterance, opts,
+    channelId: conn.joinConfig.channelId,
+    guildId: conn.joinConfig.guildId,
     bot: opts.bot ?? client.jarvis ?? null,
     clientId: String(client.user.id),
     active: new Set(), onStart: null
   };
-  const channelId = conn.joinConfig.channelId;
-  const guildId = conn.joinConfig.guildId;
+  // entry.channelId/guildId are mutable: noteExternalVoiceMove
+  // retargets them when a mod drags the bot, so ears follow.
   const drop = (reason, userId) => {
-    try { opts.onDrop?.({ reason, userId, channelId, guildId }); } catch { /* hook */ }
+    try {
+      opts.onDrop?.({
+        reason, userId,
+        channelId: entry.channelId, guildId: entry.guildId
+      });
+    } catch { /* hook */ }
   };
 
   entry.onStart = (userId) => {
@@ -1067,10 +1175,10 @@ export function listen(client, onUtterance, opts = {}) {
       // Echo: a human "starting" while an army bot is speaking in
       // this channel is almost always TTS mic bleed.
       if (echoDecision({
-        channelId, startedAt, endedAt: startedAt
+        channelId: entry.channelId, startedAt, endedAt: startedAt
       }).echo) return drop('echo', userId);
       // One transcriber per utterance across all listening bots.
-      const claimKey = `${channelId}:${userId}`;
+      const claimKey = `${entry.channelId}:${userId}`;
       if (!utteranceClaim.claim(claimKey, entry.clientId, startedAt)) {
         return drop('claimed-by-other-bot', userId);
       }
@@ -1116,7 +1224,8 @@ export function listen(client, onUtterance, opts = {}) {
         try {
           await processVoiceUtterance({
             entry, client, member, userId, pcm,
-            startedAt, endedAt, channelId, guildId, drop
+            startedAt, endedAt,
+            channelId: entry.channelId, guildId: entry.guildId, drop
           });
         } catch (e) { log.error('stt', e.message); }
       });
@@ -1163,7 +1272,7 @@ export async function processVoiceUtterance({
   if (!text) return drop('empty-transcript', userId);
 
   const bots = opts.getBots?.() ?? [...listening.values()]
-    .filter((e) => e.conn.joinConfig.channelId === channelId && e.bot)
+    .filter((e) => (e.channelId ?? e.conn.joinConfig.channelId) === channelId && e.bot)
     .map((e) => ({ listener: true, inChannel: true, ...e.bot }));
   const route = routeVoiceUtterance({
     text, bots, listenerBotId: entry.bot?.id ?? null, guildId
@@ -1182,7 +1291,7 @@ export async function processVoiceUtterance({
   // in its own TTS voice. Otherwise the transcriber's handler runs
   // (route.targetIds tells army/coordinator who should speak).
   const targetEntry = [...listening.values()].find((e) =>
-    e.conn.joinConfig.channelId === channelId
+    (e.channelId ?? e.conn.joinConfig.channelId) === channelId
     && e.bot && String(e.bot.id) === String(targetId));
   const handler = targetEntry?.onUtterance ?? entry.onUtterance;
   const queued = await utteranceQueue.enqueue(

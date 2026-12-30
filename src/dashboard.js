@@ -2119,10 +2119,16 @@ align-items:center;max-width:96vw}
 border-radius:8px;padding:2px 8px;font-size:13px;color:#dbdee1}
 .dc-hover{position:absolute;right:14px;top:-15px;display:none;gap:2px;background:#313338;
 border:1px solid rgba(0,0,0,.45);border-radius:8px;padding:2px;z-index:5;box-shadow:0 4px 14px rgba(0,0,0,.35)}
-.dc-msg:hover .dc-hover,.dc-msg:focus-within .dc-hover{display:flex}
+.dc-msg:focus-within .dc-hover,.dc-msg.actions-open .dc-hover{display:flex}
 .dc-hover button{padding:4px 8px;border-radius:6px;font-size:14px;color:#b5bac1}
 .dc-hover button:hover{background:rgba(78,80,88,.6);color:#fff}
-@media(hover:none){.dc-hover{display:flex;top:-12px;opacity:.92}.dc-gutter{opacity:.7}}
+/* Desktop: actions on hover only. Touch: hidden until the message
+   is tapped (.actions-open, one at a time) — never every message. */
+@media(hover:hover) and (pointer:fine){.dc-msg:hover .dc-hover{display:flex}}
+@media(hover:none){.dc-gutter{opacity:.55}
+.dc-msg.actions-open{background:rgba(4,4,5,.12)}
+.dc-hover{top:-13px;right:8px;padding:1px}
+.dc-hover button{padding:5px 7px;font-size:13px;min-width:32px;min-height:32px}}
 .dc-divider{display:flex;align-items:center;gap:10px;margin:14px 16px 2px;color:#f23f43;
 font-size:11px;font-weight:800;text-transform:uppercase;letter-spacing:.05em}
 .dc-divider::before,.dc-divider::after{content:"";flex:1;height:1px;background:#f23f43}
@@ -2141,7 +2147,8 @@ padding:5px 0;resize:none;font-size:15.5px}
 .dc-send{width:38px;height:38px;flex:none;display:grid;place-items:center;border-radius:8px;color:#b5bac1}
 .dc-send:hover{color:#fff;background:rgba(88,101,242,.5)}
 .dc-send svg{width:19px;height:19px}
-.dc-compose-meta{display:flex;gap:12px;align-items:center;color:#949ba4;font-size:11.5px;padding:6px 3px 0}
+.dc-compose-meta{display:flex;gap:10px;align-items:center;color:#949ba4;font-size:11.5px;padding:6px 3px 0;flex-wrap:nowrap;white-space:nowrap}
+.dc-compose-hint{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis}
 .dc-compose-meta .spacer{flex:1}
 /* compose @/# mention autocomplete */
 .mention-wrap{position:relative;flex:1;min-width:0}
@@ -6289,6 +6296,12 @@ function lvJumpTakeover(m) {
   lvExitFull();
   goPage('takeover');
 }
+function lvCloseActions(except) {
+  document.querySelectorAll('.dc-msg.actions-open').forEach(
+    function (row) {
+      if (row !== except) row.classList.remove('actions-open');
+    });
+}
 function lvBuildMsg(m, groupStart, byId) {
   var row = el('div', 'dc-msg' + (groupStart ? ' group-start' : ''));
   row.dataset.mid = m.id;
@@ -6354,6 +6367,21 @@ function lvBuildMsg(m, groupStart, byId) {
   tkBtn.onclick = function () { lvJumpTakeover(m); };
   hover.appendChild(tkBtn);
   row.appendChild(hover);
+  // Touch: tap a message to show its actions (one at a time),
+  // tap again / another message / scroll to dismiss. Desktop
+  // keeps hover; clicks on buttons/links/media never toggle.
+  row.onclick = function (e) {
+    if (window.matchMedia
+      && !window.matchMedia('(hover: none)').matches) return;
+    var t = e && e.target;
+    if (t && t.closest && t.closest(
+      'button,a,input,textarea,select,video,audio,.md-img,.md-sticker')) {
+      return;
+    }
+    var wasOpen = row.classList.contains('actions-open');
+    lvCloseActions();
+    if (!wasOpen) row.classList.add('actions-open');
+  };
   return row;
 }
 function lvRenderFeed(stick) {
@@ -6712,6 +6740,7 @@ function pageLive(main) {
   var feed = el('div', 'dc-feed');
   feed.id = 'lv-feed';
   feed.onscroll = function () {
+    lvCloseActions();
     if (feed.scrollHeight - feed.scrollTop - feed.clientHeight < 80
       && LV_UNREAD) {
       LV_UNREAD = 0;
@@ -6810,7 +6839,7 @@ function pageLive(main) {
   var status = el('span', '', LV_PAUSED ? 'paused' : 'live');
   status.id = 'lv-status';
   meta.appendChild(status);
-  meta.appendChild(el('span', '',
+  meta.appendChild(el('span', 'dc-compose-hint',
     'Enter sends - @ pings a person, # mentions a channel'));
   meta.appendChild(el('span', 'spacer'));
   var counter = el('span', '',

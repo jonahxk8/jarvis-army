@@ -179,3 +179,25 @@ test('live chat: discord shell + grouping/image helpers', async () => {
   assert.equal(sandbox.lvIsImage(
     { url: 'https://cdn.discordapp.com/x.zip', name: 'x.zip' }), false);
 });
+
+test('live chat mobile: action bars not on every message', () => {
+  // Screenshot regression: @media(hover:none) forced .dc-hover
+  // visible on EVERY message, overlapping text on mobile.
+  const html = dashboardPageHtml('testnonce');
+  assert.ok(!/@media\(hover:none\)\{\.dc-hover\{display:flex/.test(html),
+    'touch CSS must not force all action bars visible');
+  assert.match(html,
+    /@media\(hover:hover\) and \(pointer:fine\)\{\.dc-msg:hover \.dc-hover\{display:flex\}\}/,
+    'desktop hover-only actions');
+  assert.match(html, /\.dc-msg\.actions-open \.dc-hover\{display:flex\}/,
+    'tapped message shows its actions');
+  const code = clientScript();
+  assert.match(code, /function lvCloseActions\b/, 'close helper defined');
+  assert.match(code, /matchMedia\('\(hover: none\)'\)/,
+    'tap toggle is touch-only');
+  assert.match(code, /feed\.onscroll = function \(\) \{\s*lvCloseActions\(\)/,
+    'scroll dismisses actions');
+  assert.match(html, /\.dc-compose-hint\{[^}]*text-overflow:ellipsis/,
+    'compose hint truncates instead of wrapping');
+  assert.match(code, /'dc-compose-hint'/, 'hint uses truncating class');
+});

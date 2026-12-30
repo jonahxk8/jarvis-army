@@ -20,8 +20,10 @@ import {
 import { store } from './store.js';
 import { attachEars, live } from './army.js';
 import {
-  connections, join, leave, speak, voiceProfileForBot
+  connections, currentVoiceChannel, currentVoiceGuild, join, leave,
+  speak, voiceProfileForBot
 } from './voice.js';
+import { jtcTemps, normalizeJtc } from './jtc.js';
 import {
   contextStore, greetingRecentlyAnswered, humanActive, isBusy,
   isLightTouchText, lastHumanTopic, revivalTick, runConvo, sendAsBot,
@@ -1334,11 +1336,19 @@ async function vcSocialTick() {
   for (const entry of allEntries) {
     const conn = connections.get(entry.client.user.id);
     if (!conn) continue;
-    const { channelId, guildId } = conn.joinConfig;
+    // Tracked state follows external moves; joinConfig may lag.
+    const channelId = currentVoiceChannel(entry.client);
+    const guildId = currentVoiceGuild(entry.client);
+    if (!channelId || !guildId) continue;
     const guild = mother.guilds.cache.get(guildId);
     const channel = guild?.channels.cache.get(channelId);
     const key = `${entry.id}:${channelId}`;
-    if (guild && !voiceGate(state, guildId, channelId)) {
+    // JTC temps inherit their lobby's allowance.
+    const tempLobbyId = jtcTemps.has(channelId)
+      ? normalizeJtc(guildCfg(guildId).jtc)?.channelId : null;
+    const allowedHere = voiceGate(state, guildId, channelId)
+      || (tempLobbyId && voiceGate(state, guildId, tempLobbyId));
+    if (guild && !allowedHere) {
       leave(entry.client);
       emptyVcSince.delete(key);
       continue;

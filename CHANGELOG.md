@@ -6,6 +6,28 @@ summarized from the README release sections (the historical record);
 Nothing here claims live verification — see
 `docs/AUDIT-ENTERPRISE.md` for what is and is not verified.
 
+## 3.7.8 — join-to-create + stay after move + Live mobile actions
+
+- External voice moves (mod drag, temp-channel shuffle) retarget
+  tracked voice state, joinConfig and ears via
+  `noteExternalVoiceMove` (pure `voiceMoveDecision`): the bot
+  stays in the new channel, audio rejoins there, dashboard
+  occupants/TTS follow. Only explicit disconnect/leave,
+  empty-channel rules, blacklist/allowlist, unapproved server,
+  or sleep ends the stay; duplicate move events are no-ops.
+- JTC temp registry shared (`jtcTemps` in jtc.js): autopilot's
+  disallowed-VC sweep now honors temp-inherits-lobby allowance
+  and tracked (post-move) channels; temp cleanup only collects
+  bots still inside the temp, never bots moved elsewhere.
+  Per-server JTC settings (lobby/min/max/squad) already live on
+  the dashboard Voice page; leader-first staggered joins and
+  empty-temp cleanup unchanged.
+- Live Chat mobile: message action bars no longer show on every
+  message (touch CSS forced them visible, overlapping text).
+  Desktop hover-only; touch tap shows one compact bar for that
+  message, dismiss on scroll/other tap. Compose footer hint
+  truncates on one line instead of wrapping.
+
 ## 3.7.7 — dashboard voice control
 
 - Voice page: per-server voice channels + occupants, bot picker
