@@ -247,6 +247,16 @@ const clampNum = (v, lo, hi, fallback) => {
   return Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : fallback;
 };
 
+// Speaking rate: default a touch slower than Piper's native
+// pace (0.92x = length_scale ~1.09) — native rate read as
+// rushed in VC. Per-bot rate is clamped to a human band no
+// matter what a stored profile/dashboard slider says.
+export const DEFAULT_SPEECH_RATE = 0.92;
+export const SPEECH_RATE_RANGE = Object.freeze([0.7, 1.25]);
+export const clampSpeechRate = (v) =>
+  clampNum(v, SPEECH_RATE_RANGE[0], SPEECH_RATE_RANGE[1],
+    DEFAULT_SPEECH_RATE);
+
 // Normalize a pitch number or profile object into a full profile.
 // Uses voice-profile.js when present; local clamps otherwise.
 export function normalizeSpeechProfile(pitchOrProfile) {
@@ -264,7 +274,7 @@ export function normalizeSpeechProfile(pitchOrProfile) {
       ? variant : 'en-US');
   return {
     pitch: clampNum(normalized.pitch ?? raw.pitch, 0.5, 2, 1),
-    rate: clampNum(normalized.rate ?? raw.rate, 0.5, 2, 1),
+    rate: clampSpeechRate(normalized.rate ?? raw.rate),
     lang: String(lang || 'en-US').slice(0, 12),
     variant: variant ?? null,
     energy: normalized.energy === undefined && raw.energy === undefined
@@ -276,12 +286,24 @@ export function normalizeSpeechProfile(pitchOrProfile) {
 // The speaking profile for a bot record (voice-profile.js owns the
 // per-bot derivation; rec.pitch stays the legacy fallback).
 export function voiceProfileForBot(rec) {
+  let profile = null;
   try {
-    const profile = voiceProfileModule?.voiceProfileFor?.(rec);
-    if (profile) return normalizeSpeechProfile(profile);
+    profile = voiceProfileModule?.voiceProfileFor?.(rec) ?? null;
   } catch { /* fall through to record fields */ }
-  return normalizeSpeechProfile(
-    rec?.voiceProfile ?? rec?.voice ?? { pitch: rec?.pitch ?? 1 });
+  profile ??= rec?.voiceProfile ?? rec?.voice ?? { pitch: rec?.pitch ?? 1 };
+  const normalized = normalizeSpeechProfile(profile);
+  // Dashboard Voice rate slider (rec.voiceRate) is an absolute
+  // owner choice; a stored voice.rate override likewise. Seeded
+  // rates get the slower default pace folded in (relative
+  // personality preserved: hyper still fastest, chill slowest).
+  if (Number.isFinite(Number(rec?.voiceRate)) && rec?.voiceRate != null) {
+    normalized.rate = clampSpeechRate(rec.voiceRate);
+  } else if (profile?.rate != null
+    && rec?.voice?.rate == null && rec?.voiceProfile?.rate == null) {
+    normalized.rate = clampSpeechRate(
+      normalized.rate * DEFAULT_SPEECH_RATE);
+  }
+  return normalized;
 }
 
 // Text a TTS voice should actually say: no links, mentions, emoji,
@@ -431,13 +453,22 @@ export function destroyPlayer(clientId, guildId = null) {
 // Pitch deviation is clamped tighter in pristine so formants
 // stay natural. Mastering failure falls back to raw audio.
 export function masteringFilters(quality, { pitch = 1, rate = 1, energy = null } = {}) {
-  const filters = [];
+  // Normalize to 48kHz FIRST. Piper/eSpeak wav is 22050Hz mono
+  // and Google/OpenAI mp3 is 24kHz; asetrate reinterprets the
+  // sample stream at the given rate without resampling, so
+  // `asetrate=48000*p` on 22050Hz input played every line
+  // 48000/22050 = 2.18x too fast (measured: 4.00s Piper wav ->
+  // 1.84s out) at 2.18x pitch, for every bot whose pitch
+  // deviated from 1 — i.e. essentially all of them. After
+  // aresample=48000 the asetrate pitch shift is exactly p and
+  // atempo=rate/p nets duration factor 1/rate, as intended.
+  const filters = ['aresample=48000'];
   const pitchClamp = quality === 'pristine' ? [0.92, 1.08] : [0.7, 1.4];
   const p = clampNum(pitch, pitchClamp[0], pitchClamp[1], 1);
   if (Math.abs(p - 1) > 0.005) {
     filters.push(`asetrate=48000*${p.toFixed(4)}`, 'aresample=48000');
   }
-  const tempo = rate / p;
+  const tempo = clampSpeechRate(rate) / p;
   if (Math.abs(tempo - 1) > 0.01) {
     filters.push(`atempo=${clampNum(tempo, 0.5, 2, 1).toFixed(4)}`);
   }
@@ -464,6 +495,35 @@ export function masteringFilters(quality, { pitch = 1, rate = 1, energy = null }
   }
   return filters;
 }
+// Duration of a RIFF/WAVE buffer from its header (data chunk
+// bytes / byteRate), or null for non-wav. Used to sanity-check
+// mastered output against the synth input: a sample-rate
+// mixup anywhere in the chain shows up as a wild duration
+// ratio and the raw (correct-speed) audio wins instead.
+export function parseWavDurationMs(buf) {
+  if (!Buffer.isBuffer(buf) || buf.length < 44
+    || buf.subarray(0, 4).toString() !== 'RIFF'
+    || buf.subarray(8, 12).toString() !== 'WAVE') return null;
+  let byteRate = null;
+  let dataBytes = null;
+  let off = 12;
+  while (off + 8 <= buf.length) {
+    const id = buf.subarray(off, off + 4).toString();
+    const size = buf.readUInt32LE(off + 4);
+    if (id === 'fmt ' && size >= 16 && off + 8 + 16 <= buf.length) {
+      byteRate = buf.readUInt32LE(off + 8 + 8);
+    } else if (id === 'data') {
+      // Streaming writers leave 0xFFFFFFFF; trust actual bytes.
+      dataBytes = Math.min(size, buf.length - (off + 8));
+      if (size === 0xffffffff) dataBytes = buf.length - (off + 8);
+      break;
+    }
+    off += 8 + size + (size % 2);
+  }
+  if (!byteRate || !dataBytes) return null;
+  return Math.round((dataBytes / byteRate) * 1000);
+}
+
 function shapeAudio(buf, { pitch = 1, rate = 1, energy = null } = {}) {
   const quality = speakQuality();
   const filters = masteringFilters(quality, { pitch, rate, energy });
@@ -482,7 +542,25 @@ function shapeAudio(buf, { pitch = 1, rate = 1, energy = null } = {}) {
     ff.on('error', () => resolve(buf));
     ff.on('close', (c) => {
       const shaped = Buffer.concat(out);
-      resolve(c === 0 && shaped.length > 100 ? shaped : buf);
+      if (c !== 0 || shaped.length <= 100) { resolve(buf); return; }
+      // Speed guard: mastered duration must be ~input/rate.
+      // Anything wild means a rate/format mismatch in the
+      // chain; raw synth audio at correct speed beats
+      // mastered chipmunk audio every time.
+      const inMs = parseWavDurationMs(buf);
+      const outMs = parseWavDurationMs(shaped);
+      if (inMs && outMs) {
+        const expected = inMs / clampSpeechRate(rate);
+        const ratio = outMs / expected;
+        if (ratio < 0.6 || ratio > 1.67) {
+          log.warn('tts', `mastering duration guard: in ${inMs}ms `
+            + `out ${outMs}ms expected ~${Math.round(expected)}ms `
+            + '— using raw audio');
+          resolve(buf);
+          return;
+        }
+      }
+      resolve(shaped);
     });
     ff.stdin.end(buf);
   });
@@ -545,7 +623,7 @@ async function synth(rawText, profile, { botId = null } = {}) {
       headers: { authorization: `Bearer ${config.openai}`, 'content-type': 'application/json' },
       body: JSON.stringify({
         model: 'tts-1', voice: 'onyx', input: text,
-        speed: clampNum(profile.rate, 0.25, 4, 1)
+        speed: clampSpeechRate(profile.rate)
       })
     });
     if (!r.ok) throw new Error(`openai tts ${r.status}`);
@@ -618,6 +696,9 @@ export function speak(client, text, pitchOrProfile = 1, opts = {}) {
       ? voiceProfileForBot(client.jarvis)
       : normalizeSpeechProfile(pitchOrProfile);
     const item = {
+      // Kept so drain() can fresh-join once if the connection
+      // turns out not-ready at playback time (speakTracked).
+      client,
       text: truncate(spoken,
         Number.isFinite(opts.maxChars) ? opts.maxChars : MAX_TTS_CHARS),
       profile,
@@ -798,14 +879,36 @@ async function drain(key) {
         // to nobody and goes idle — the silent speak test.
         // Wait for Ready (DAVE handshake included), re-subscribe
         // this guild's player, and only then play.
-        const conn = connections.get(key);
-        if (!conn) throw new Error('voice connection gone before playback');
-        if (VoiceConnectionStatus && conn.state?.status !== VoiceConnectionStatus.Ready) {
-          await entersState(conn, VoiceConnectionStatus.Ready, 15_000)
-            .catch(() => {
-              throw new Error(`voice connection not ready (state ${conn.state?.status ?? 'unknown'}) — DAVE handshake or permissions?`);
-            });
+        let conn = connections.get(key);
+        if (VoiceConnectionStatus
+          && conn?.state?.status !== VoiceConnectionStatus.Ready) {
+          // Not ready at playback: wait briefly for a join
+          // still in flight, then ONE fresh join (destroy +
+          // rejoin, with join()'s own signalling retry)
+          // before giving up — a stuck-signalling connection
+          // never recovers by waiting on it.
+          if (conn) {
+            await entersState(conn, VoiceConnectionStatus.Ready, 10_000)
+              .catch(() => {});
+          }
+          // Only retry a connection that exists but is stuck;
+          // a gone connection means leave/kick — never fight it.
+          if (conn
+            && conn.state?.status !== VoiceConnectionStatus.Ready
+            && item.client && item.channelId) {
+            stage('connection-retry',
+              `state ${conn?.state?.status ?? 'gone'} — fresh join`);
+            conn = await join(item.client, item.channelId)
+              .catch((e) => { throw new Error(
+                `voice rejoin failed: ${e.message}`); });
+          }
+          if (conn?.state?.status !== VoiceConnectionStatus.Ready) {
+            throw new Error('voice connection not ready (state '
+              + `${conn?.state?.status ?? 'gone'}) after fresh-join `
+              + 'retry — DAVE handshake or permissions?');
+          }
         }
+        if (!conn) throw new Error('voice connection gone before playback');
         stage('connection-ready', conn.state?.status ?? 'ready');
         conn.subscribe(q.player);
         currentSpeech.set(key, {
@@ -853,9 +956,11 @@ async function drain(key) {
           if (nextSynth) {
             current = await nextSynth;
             // Natural breath between sentences, scaled by the
-            // bot's pause profile but never a dead gap.
-            const gap = Math.min(220,
-              Math.max(40, (item.profile.pauseMs ?? 120) / 3));
+            // bot's pause profile but never a dead gap. Longer
+            // than before: rushed sentence joins read as one
+            // sped-up run-on even at correct sample rate.
+            const gap = Math.min(500,
+              Math.max(140, (item.profile.pauseMs ?? 180) * 0.75));
             await new Promise((r) => setTimeout(r, gap));
           }
         }
@@ -885,6 +990,102 @@ async function drain(key) {
   }
 }
 
+// --- voice connection readiness -----------------------------------
+// A connection stuck in `signalling` means the gateway never
+// delivered VOICE_SERVER_UPDATE (or the DAVE handshake never
+// started): missing Connect permission, a stale voice session,
+// or an adapter bound to the wrong client all present exactly
+// like this, and waiting longer on the SAME connection never
+// fixes it. Policy: give Ready a long window (30s — DAVE +
+// slow gateways), but if it is still signalling after 8s,
+// destroy and rejoin fresh ONCE. `connecting` is progress and
+// gets the full window.
+export const VOICE_READY_TIMEOUT_MS = 30_000;
+export const VOICE_SIGNALLING_STUCK_MS = 8_000;
+
+// Pure: which of ViewChannel/Connect/Speak a permission set
+// lacks. Accepts discord.js PermissionsBitField (.has(name)),
+// a Set, or an array of names. Null/unknown -> [] (never block
+// a join on a cache miss; Discord decides).
+export function missingVoicePermissions(perms) {
+  if (!perms) return [];
+  const has = typeof perms.has === 'function'
+    ? (name) => { try { return perms.has(name); } catch { return true; } }
+    : Array.isArray(perms)
+      ? (name) => perms.includes(name)
+      : null;
+  if (!has) return [];
+  return ['ViewChannel', 'Connect', 'Speak'].filter((n) => !has(n));
+}
+
+// Wait for Ready with one destroy+fresh-rejoin if stuck in
+// signalling. Injectable entersState/statuses for tests.
+// Returns { conn, ready, retried, state } — never throws for a
+// merely-unready connection; rejoin() may throw (propagated).
+export async function waitReadyOrRetry(conn, {
+  rejoin,
+  entersStateImpl = entersState,
+  readyStatus = VoiceConnectionStatus?.Ready ?? 'ready',
+  signallingStatus = VoiceConnectionStatus?.Signalling ?? 'signalling',
+  readyMs = VOICE_READY_TIMEOUT_MS,
+  signallingMs = VOICE_SIGNALLING_STUCK_MS,
+  pollMs = 200,
+  onRetry = null
+} = {}) {
+  let current = conn;
+  let retried = false;
+  for (;;) {
+    if (current?.state?.status === readyStatus) {
+      return { conn: current, ready: true, retried, state: readyStatus };
+    }
+    const startedAt = Date.now();
+    const outcome = await new Promise((resolve) => {
+      let settled = false;
+      const done = (v) => {
+        if (settled) return;
+        settled = true;
+        clearInterval(timer);
+        resolve(v);
+      };
+      const timer = setInterval(() => {
+        const status = current?.state?.status;
+        if (status === readyStatus) { done('ready'); return; }
+        if (status === 'destroyed') { done('destroyed'); return; }
+        if (!retried && status === signallingStatus
+          && Date.now() - startedAt >= signallingMs) {
+          done('stuck-signalling');
+        }
+      }, pollMs);
+      timer.unref?.();
+      if (entersStateImpl) {
+        entersStateImpl(current, readyStatus, readyMs)
+          .then(() => done('ready'))
+          .catch(() => done(
+            current?.state?.status === readyStatus
+              ? 'ready' : 'timeout'));
+      } else {
+        setTimeout(() => done('timeout'), readyMs).unref?.();
+      }
+    });
+    if (outcome === 'ready'
+      || current?.state?.status === readyStatus) {
+      return { conn: current, ready: true, retried, state: readyStatus };
+    }
+    if (outcome === 'stuck-signalling' && !retried
+      && typeof rejoin === 'function') {
+      retried = true;
+      try { onRetry?.(current); } catch { /* logging only */ }
+      try { current.destroy(); } catch { /* already gone */ }
+      current = await rejoin();
+      continue;
+    }
+    return {
+      conn: current, ready: false, retried,
+      state: current?.state?.status ?? 'unknown'
+    };
+  }
+}
+
 export async function join(client, channelId, { summonedByOwner = false } = {}) {
   if (!joinVoiceChannel) throw new Error('@discordjs/voice not installed');
   // The channel may live in any guild this bot is in — not
@@ -894,20 +1095,60 @@ export async function join(client, channelId, { summonedByOwner = false } = {}) 
   if (!guild) {
     throw new Error('bot is not in that channel\'s server (or the channel is not cached)');
   }
+  // The adapter MUST come from this bot's own client: a guild
+  // object borrowed from another bot's cache sends the voice
+  // state update as THAT bot, the server update lands on the
+  // other gateway, and this connection sits in signalling
+  // forever. The cache search above guarantees it; assert so a
+  // future refactor fails loudly instead of hanging.
+  if (guild.client && guild.client !== client) {
+    throw new Error('voice adapter guild belongs to a different bot client');
+  }
+  // Permission pre-check: without Connect, Discord never sends
+  // the voice server update and the connection hangs in
+  // signalling with no error. Fail fast and say which perm.
+  const channel = guild.channels.cache.get(channelId);
+  const me = guild.members?.me
+    ?? guild.members?.cache?.get?.(client.user.id) ?? null;
+  let perms = null;
+  try { perms = channel?.permissionsFor?.(me) ?? null; } catch { perms = null; }
+  const missing = missingVoicePermissions(perms);
+  if (missing.length) {
+    const detail = `missing ${missing.join('/')} permission in `
+      + `#${channel?.name ?? channelId} — grant it or pick another channel`;
+    log.warn('voice', `${client.user.id} cannot join ${channelId}: ${detail}`);
+    try {
+      logEvent('voice-error', {
+        bot: client.jarvis?.label ?? client.user.id,
+        guildId: guild.id, detail: `join blocked: ${detail}`.slice(0, 200)
+      });
+    } catch { /* logging only */ }
+    throw new Error(detail);
+  }
 
   // Only THIS guild's slot is replaced. A connection in another
   // server is never touched by joining here.
   const key = voiceKey(client.user.id, guild.id);
   const existing = connections.get(key);
+  if (existing
+    && currentVoiceChannel(client, guild.id) === channelId
+    && existing.state?.status === VoiceConnectionStatus?.Ready) {
+    if (summonedByOwner) {
+      noteSummoned(client, { guildId: guild.id, channelId, byOwner: true });
+    }
+    return existing;
+  }
   if (existing) {
+    // Same channel but NOT ready (stuck signalling/connecting)
+    // or a different channel: never hand back a half-open
+    // connection — destroy and join fresh below.
     if (currentVoiceChannel(client, guild.id) === channelId) {
-      if (summonedByOwner) {
-        noteSummoned(client, { guildId: guild.id, channelId, byOwner: true });
-      }
-      return existing;
+      log.warn('voice', `${client.user.id} existing connection to `
+        + `${channelId} not ready (state ${existing.state?.status ?? 'unknown'})`
+        + ' — destroying for a fresh join');
     }
     unlisten(client, guild.id);
-    existing.destroy();
+    try { existing.destroy(); } catch { /* already gone */ }
     connections.delete(key);
     trackedVoice.delete(key);
   }
@@ -917,67 +1158,110 @@ export async function join(client, channelId, { summonedByOwner = false } = {}) 
       + 'support — Discord rejects/silences pre-DAVE voice since '
       + '2026-03-01. Update to ^0.19.2 on Node >= 22.12.');
   }
-  const conn = joinVoiceChannel({
-    channelId, guildId: guild.id, adapterCreator: guild.voiceAdapterCreator,
-    selfMute: voiceStates.get(key)?.muted ?? false,
-    selfDeaf: voiceStates.get(key)?.deafened ?? false,
-    // DAVE E2EE is mandatory; never opt out (max_dave_protocol_
-    // version 0 makes the gateway refuse the handshake).
-    daveEncryption: true,
-    group: key
+  // Fresh joins always land unmuted (a remembered dashboard
+  // mute must not make a summoned bot silently unable to
+  // speak); deafened state is kept so ears-off stays off.
+  voiceStates.set(key, {
+    muted: false,
+    deafened: voiceStates.get(key)?.deafened ?? false
   });
-  // A VoiceConnection with no 'error' listener crashes the
-  // process on gateway/DAVE errors; state changes are the
-  // diagnostic trail for "joined but silent".
-  conn.on('error', (e) => {
-    log.warn('voice-connection', `${client.user.id} ${e.message}`);
-    try {
-      logEvent('voice-error', {
-        bot: client.jarvis?.label ?? client.user.id,
-        guildId: guild.id, detail: String(e.message).slice(0, 200)
-      });
-    } catch { /* logging only */ }
-  });
-  conn.on('stateChange', (oldState, newState) => {
-    log.info('voice-state',
-      `${client.user.id} ${oldState.status} -> ${newState.status}`
-      + (newState.reason ? ` (${newState.reason})` : ''));
-  });
-
-  conn.on(VoiceConnectionStatus.Disconnected, async () => {
-    try {
-      await Promise.race([
-        entersState(conn, VoiceConnectionStatus.Signalling, 5000),
-        entersState(conn, VoiceConnectionStatus.Connecting, 5000)
-      ]);
-    } catch {
-      // Only tear down if this connection is still the live one —
-      // a move/rejoin may have replaced it while we waited.
-      if (connections.get(key) !== conn) return;
-      // External disconnect (temp lock/limit kick, mod, network):
-      // logged with reason; owner-summoned rejoin is decided by
-      // the VoiceStateUpdate handler in commands.js. Scoped to
-      // this guild — other servers' VCs stay connected.
-      leave(client, 'connection-disconnected', guild.id);
-    }
-  });
-
-  conn.subscribe(getPlayer(client.user.id, guild.id));
-  connections.set(key, conn);
-  trackedVoice.set(key, {
-    guildId: guild.id, channelId, joinedAt: Date.now()
-  });
+  const createConn = () => {
+    const conn = joinVoiceChannel({
+      channelId, guildId: guild.id,
+      adapterCreator: guild.voiceAdapterCreator,
+      selfMute: false,
+      selfDeaf: voiceStates.get(key)?.deafened ?? false,
+      // DAVE E2EE is mandatory; never opt out (max_dave_protocol_
+      // version 0 makes the gateway refuse the handshake).
+      daveEncryption: true,
+      debug: true,
+      group: key
+    });
+    // A VoiceConnection with no 'error' listener crashes the
+    // process on gateway/DAVE errors; state changes + close
+    // codes are the diagnostic trail for "joined but silent".
+    conn.on('error', (e) => {
+      log.warn('voice-connection', `${client.user.id} ${e.message}`);
+      try {
+        logEvent('voice-error', {
+          bot: client.jarvis?.label ?? client.user.id,
+          guildId: guild.id, detail: String(e.message).slice(0, 200)
+        });
+      } catch { /* logging only */ }
+    });
+    conn.on('debug', (msg) => {
+      log.info('voice-debug',
+        `${client.user.id} ${String(msg).slice(0, 200)}`);
+    });
+    conn.on('stateChange', (oldState, newState) => {
+      log.info('voice-state',
+        `${client.user.id} ${oldState.status} -> ${newState.status}`
+        + (newState.reason !== undefined
+          ? ` (reason ${newState.reason})` : '')
+        + (newState.closeCode !== undefined
+          ? ` (close ${newState.closeCode})` : ''));
+      if (newState.closeCode !== undefined) {
+        try {
+          logEvent('voice-error', {
+            bot: client.jarvis?.label ?? client.user.id,
+            guildId: guild.id,
+            detail: `voice ${oldState.status} -> ${newState.status} `
+              + `close ${newState.closeCode}`
+              + (newState.reason !== undefined
+                ? ` reason ${newState.reason}` : '')
+          });
+        } catch { /* logging only */ }
+      }
+    });
+    conn.on(VoiceConnectionStatus.Disconnected, async (oldState, newState) => {
+      log.warn('voice', `${client.user.id} disconnected from ${channelId}`
+        + (newState?.closeCode !== undefined
+          ? ` (close ${newState.closeCode})` : '')
+        + (newState?.reason !== undefined
+          ? ` (reason ${newState.reason})` : ''));
+      try {
+        await Promise.race([
+          entersState(conn, VoiceConnectionStatus.Signalling, 5000),
+          entersState(conn, VoiceConnectionStatus.Connecting, 5000)
+        ]);
+      } catch {
+        // Only tear down if this connection is still the live one —
+        // a move/rejoin may have replaced it while we waited.
+        if (connections.get(key) !== conn) return;
+        // External disconnect (temp lock/limit kick, mod, network):
+        // logged with reason; owner-summoned rejoin is decided by
+        // the VoiceStateUpdate handler in commands.js. Scoped to
+        // this guild — other servers' VCs stay connected.
+        leave(client, 'connection-disconnected', guild.id);
+      }
+    });
+    conn.subscribe(getPlayer(client.user.id, guild.id));
+    connections.set(key, conn);
+    trackedVoice.set(key, {
+      guildId: guild.id, channelId, joinedAt: Date.now()
+    });
+    return conn;
+  };
   if (summonedByOwner) {
     noteSummoned(client, { guildId: guild.id, channelId, byOwner: true });
   }
   // Joining the channel list is not being able to speak: wait
   // for the voice gateway + DAVE handshake (Ready) so callers
   // (speak test, !voicetest, greetings) never play into a
-  // half-open connection. Timeout keeps the connection (it may
-  // still come up) but tells the caller plainly.
-  try {
-    await entersState(conn, VoiceConnectionStatus.Ready, 20_000);
-    log.info('voice', `${client.user.id} ready in ${channelId} (DAVE ${daveCapable() ? 'on' : 'MISSING'})`);
+  // half-open connection. Stuck in signalling >8s = destroy +
+  // fresh rejoin once (see waitReadyOrRetry). Still not ready
+  // after that: keep the connection (it may still come up)
+  // but tell the caller plainly via logs/events.
+  const { conn, ready, retried, state } = await waitReadyOrRetry(
+    createConn(), {
+      rejoin: async () => createConn(),
+      onRetry: () => log.warn('voice',
+        `${client.user.id} stuck in signalling joining ${channelId} `
+        + `for ${VOICE_SIGNALLING_STUCK_MS / 1000}s — destroying and `
+        + 'rejoining fresh once')
+    });
+  if (ready) {
+    log.info('voice', `${client.user.id} ready in ${channelId} (DAVE ${daveCapable() ? 'on' : 'MISSING'}${retried ? ', after signalling retry' : ''})`);
     // Warm backchannel/filler synthesis for this bot's voice so
     // "mm"/"yeah" land instantly mid-conversation. Local engine
     // only; fire-and-forget, never blocks the join.
@@ -985,14 +1269,14 @@ export async function join(client, channelId, { summonedByOwner = false } = {}) 
       prewarmSpeech(voiceProfileForBot(client.jarvis),
         { botId: client.user.id }).catch(() => {});
     }
-  } catch {
+  } else {
     log.warn('voice', `${client.user.id} join to ${channelId} not ready `
-      + `after 20s (state ${conn.state?.status ?? 'unknown'}) — `
+      + `(state ${state}${retried ? ', signalling retry already used' : ''}) — `
       + 'check Connect/Speak permissions and DAVE lib version');
     try {
       logEvent('voice-error', {
         bot: client.jarvis?.label ?? client.user.id, guildId: guild.id,
-        detail: `join not ready (state ${conn.state?.status ?? 'unknown'})`
+        detail: `join not ready (state ${state})`
       });
     } catch { /* logging only */ }
   }

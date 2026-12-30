@@ -140,6 +140,7 @@ export const DASHBOARD_CATEGORIES = Object.freeze([
   ['personalities', 'Personalities', 'archetype + dialect per bot'],
   ['groups', 'Groups', 'squads and who is in them'],
   ['servers', 'Servers', 'server access: approve, deny, auto-leave'],
+  ['migration', 'Migration', 'invite-DM campaign: DM members the new server invite'],
   ['invite', 'Invite', 'invite links for mother + the whole army'],
   ['religion', 'Religion', 'sourced, respectful religion answers'],
   ['ai', 'Free AI', 'free-tier ai mode, providers, daily budget'],
@@ -323,7 +324,8 @@ export const SETTINGS_SCHEMA = Object.freeze({
   }),
   bot: Object.freeze({
     enabled: vBool, listener: vBool, schedule: vSchedule,
-    pitch: vNum(0.5, 2), personality: vPersonalityPatch
+    pitch: vNum(0.5, 2), voiceRate: vNum(0.7, 1.25),
+    personality: vPersonalityPatch
   })
 });
 
@@ -334,7 +336,8 @@ const WRITABLE_SECTIONS = new Set([
 const READONLY_SECTIONS = new Set([
   'groups', 'presets', 'status', 'categories', 'meta', 'servers',
   'stats', 'options', 'backups', 'alerts', 'doctor', 'trends',
-  'slangCandidates', 'quiet', 'takeover', 'invites', 'whitelist'
+  'slangCandidates', 'quiet', 'takeover', 'invites', 'whitelist',
+  'migration'
 ]);
 
 // Validate a settings patch against the allowlist. Returns
@@ -667,6 +670,8 @@ export function sanitizeSettings(raw) {
       summary: { approved: 0, pending: 0, denied: 0 },
       servers: [], audit: []
     },
+    migration: { configs: [], jobs: [], defaultMessage: null,
+      dmIntervalMs: 1200 },
     features: {
       ragebait: { enabled: true, rate: 1 },
       religionHelp: null,
@@ -789,6 +794,9 @@ export function sanitizeSettings(raw) {
           : formatSchedule(bot.schedule),
         pitch: Number.isFinite(Number(bot.pitch))
           ? Math.min(2, Math.max(0.5, Number(bot.pitch))) : null,
+        voiceRate: bot.voiceRate != null
+          && Number.isFinite(Number(bot.voiceRate))
+          ? Math.min(1.25, Math.max(0.7, Number(bot.voiceRate))) : null,
         online: Boolean(bot.online),
         guildIds: (Array.isArray(bot.guildIds) ? bot.guildIds : [])
           .map((g) => String(g))
@@ -1046,6 +1054,88 @@ export function sanitizeSettings(raw) {
         name: cleanString(e.name, 100)
       }));
   }
+  if (isObj(src.migration)) {
+    const mig = src.migration;
+    out.migration.defaultMessage = typeof mig.defaultMessage
+      === 'string' ? redactSafe(mig.defaultMessage, 500) : null;
+    out.migration.dmIntervalMs = cleanCount(mig.dmIntervalMs,
+      60_000) ?? 1200;
+    const inviteOf = (v) => (typeof v === 'string'
+      && /^https:\/\/discord\.gg\/[A-Za-z0-9-]{2,64}$/.test(v)
+      ? v : null);
+    out.migration.configs = (Array.isArray(mig.configs)
+      ? mig.configs : []).slice(0, 50).filter(isObj)
+      .filter((c) => DISCORD_ID_RE.test(String(c.guildId ?? '')))
+      .map((c) => ({
+        guildId: String(c.guildId),
+        guildName: cleanString(c.guildName, 100),
+        inviteUrl: inviteOf(c.inviteUrl),
+        targetGuildId: DISCORD_ID_RE.test(
+          String(c.targetGuildId ?? ''))
+          ? String(c.targetGuildId) : null,
+        targetGuildName: cleanString(c.targetGuildName, 100),
+        message: typeof c.message === 'string'
+          ? redactSafe(c.message, 500) : null,
+        updatedAt: cleanCount(c.updatedAt, 4_102_444_800_000)
+      }));
+    const countKeys = ['total', 'humans', 'bots', 'admins', 'owner',
+      'dmTargets', 'sent', 'failed', 'skipped', 'pending',
+      'wouldDm', 'processed', 'percent'];
+    out.migration.jobs = (Array.isArray(mig.jobs) ? mig.jobs : [])
+      .slice(0, 12).filter(isObj)
+      .filter((j) => /^[A-Za-z0-9_-]{1,64}$/.test(String(j.id ?? ''))
+        && DISCORD_ID_RE.test(String(j.oldGuildId ?? '')))
+      .map((j) => ({
+        id: String(j.id),
+        status: ['running', 'paused', 'stopped', 'done',
+          'dry-run', 'failed'].includes(j.status)
+          ? j.status : 'paused',
+        dryRun: j.dryRun === true,
+        oldGuildId: String(j.oldGuildId),
+        oldGuildName: cleanString(j.oldGuildName, 100),
+        inviteUrl: inviteOf(j.inviteUrl),
+        targetGuildId: DISCORD_ID_RE.test(
+          String(j.targetGuildId ?? ''))
+          ? String(j.targetGuildId) : null,
+        targetGuildName: cleanString(j.targetGuildName, 100),
+        targetApprovedAt: cleanCount(j.targetApprovedAt,
+          4_102_444_800_000),
+        targetApprovedGuildId: DISCORD_ID_RE.test(
+          String(j.targetApprovedGuildId ?? ''))
+          ? String(j.targetApprovedGuildId) : null,
+        targetPending: j.targetPending === true,
+        message: typeof j.message === 'string'
+          ? redactSafe(j.message, 500) : null,
+        workerCount: cleanCount(j.workerCount) ?? 0,
+        etaSec: cleanCount(j.etaSec) ?? 0,
+        createdAt: cleanCount(j.createdAt, 4_102_444_800_000),
+        updatedAt: cleanCount(j.updatedAt, 4_102_444_800_000),
+        finishedAt: cleanCount(j.finishedAt, 4_102_444_800_000),
+        counts: Object.fromEntries(countKeys.map((k) => [
+          k, cleanCount(isObj(j.counts) ? j.counts[k] : null) ?? 0
+        ])),
+        log: (Array.isArray(j.log) ? j.log : []).slice(-60)
+          .filter(isObj).map((l) => ({
+            at: cleanCount(l.at, 4_102_444_800_000),
+            kind: cleanString(l.kind, 40) ?? 'info',
+            detail: typeof l.detail === 'string'
+              ? redactSafe(l.detail, 300) : ''
+          })),
+        dmLog: (Array.isArray(j.dmLog) ? j.dmLog : [])
+          .slice(0, 200).filter(isObj).map((e) => ({
+            name: cleanString(e.name, 80) ?? 'member',
+            bot: e.bot === true, admin: e.admin === true,
+            owner: e.owner === true,
+            dmStatus: ['sent', 'skipped', 'failed', 'would-dm']
+              .includes(e.dmStatus) ? e.dmStatus : 'skipped',
+            skipReason: cleanString(e.skipReason, 40),
+            workerLabel: cleanString(e.workerLabel, 64),
+            dmError: typeof e.dmError === 'string'
+              ? redactSafe(e.dmError, 200) : null,
+            dmAt: cleanCount(e.dmAt, 4_102_444_800_000)
+          }))
+      }));
+  }
   if (isObj(src.features)) {
     const f = src.features;
     if (isObj(f.ragebait)) {
@@ -1198,6 +1288,24 @@ const ACTION_PARAMS = {
   whitelistApprove: { guildId: 'id' },
   whitelistDeny: { guildId: 'id' },
   whitelistRemove: { guildId: 'id' },
+  // Server migration (invite-DM campaign, no kicks):
+  // setinvite/setmessage persist per-guild config; preview and
+  // dry-run start send nothing; a real start needs confirmName
+  // = exact old server name (verified server-side).
+  migrationSetInvite: { guildId: 'id', invite: 'invite' },
+  migrationSetMessage: { guildId: 'id', message: 'longtext' },
+  migrationPreview: {
+    guildId: 'id', invite: 'invite?', message: 'longtext?'
+  },
+  migrationStart: {
+    guildId: 'id', invite: 'invite?', message: 'longtext?',
+    dryRun: 'bool?', confirmName: 'guildname?'
+  },
+  migrationPause: { jobId: 'bot' },
+  migrationResume: { jobId: 'bot' },
+  migrationStop: { jobId: 'bot' },
+  migrationStatus: { jobId: 'bot?' },
+  migrationApproveTarget: { jobId: 'bot', guildId: 'id' },
   takeoverStart: { botId: 'bot', channelId: 'id' },
   takeoverRelease: { botId: 'bot', channelId: 'id' },
   takeoverFeed: { botId: 'bot', channelId: 'id' },
@@ -1316,6 +1424,22 @@ const paramValidators = {
   },
   bool: (v) => (typeof v === 'boolean'
     ? { ok: true, value: v } : { ok: false }),
+  int: (v) => (Number.isInteger(v) && v >= 0 && v <= 3600
+    ? { ok: true, value: v } : { ok: false }),
+  // Discord invite link/code: single token, shape-checked for
+  // real in migration.js parseDiscordInvite.
+  invite: (v) => {
+    const clean = typeof v === 'string' ? v.trim() : '';
+    return clean && clean.length <= 300 && !/\s/.test(clean)
+      ? { ok: true, value: clean } : { ok: false };
+  },
+  // Exact guild name for the migration hard confirm: outer
+  // whitespace trimmed, inner text preserved byte-for-byte.
+  guildname: (v) => {
+    const clean = typeof v === 'string' ? v.trim() : '';
+    return clean && clean.length <= 100 && !/[\r\n]/.test(clean)
+      ? { ok: true, value: clean } : { ok: false };
+  },
   backup: (v) => (BACKUP_ID_RE.test(String(v ?? ''))
     && !String(v).includes('..')
     ? { ok: true, value: String(v) } : { ok: false })
@@ -2412,6 +2536,7 @@ var ICONS = {
   personalities: ['M12 3l1.9 4.6L18.5 9l-4.6 1.9L12 15.5l-1.9-4.6L5.5 9l4.6-1.4z', 'M19 15l.8 2 2 .8-2 .8-.8 2-.8-2-2-.8 2-.8z'],
   groups: ['M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2', 'M23 21v-2a4 4 0 0 0-3-3.87', 'M16 3.13a4 4 0 0 1 0 7.75'],
   servers: ['M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z', 'M9 11.5l2 2 4-4.5'],
+  migration: ['M5 12h14', 'M13 6l6 6-6 6', 'M5 5v14'],
   invite: ['M22 2L11 13', 'M22 2l-7 20-4-9-9-4z'],
   religion: ['M2 4h6a4 4 0 0 1 4 4v12a3 3 0 0 0-3-3H2z', 'M22 4h-6a4 4 0 0 0-4 4v12a3 3 0 0 1 3-3h7z'],
   logs: ['M4 6h16', 'M4 12h16', 'M4 18h10'],
@@ -3349,6 +3474,7 @@ var PAGE_TITLES = {
   personalities: ['Personalities', 'Archetype and dialect per bot'],
   groups: ['Groups', 'Squads, leaders and presets'],
   servers: ['Servers', 'Server access — pending servers stay silent'],
+  migration: ['Migration', 'Invite-DM campaign — no kicks, dry-run first'],
   invite: ['Invite', 'Add mother first, then the army'],
   religion: ['Religion', 'Sourced, respectful religion answers'],
   ai: ['Free AI', 'Free-tier AI for complex turns, local engine for casual'],
@@ -3359,6 +3485,7 @@ function goPage(page, anchor) {
   if (page !== 'takeover' && typeof tkStopPoll === 'function') tkStopPoll();
   if (page !== 'live' && typeof lvStopPoll === 'function') lvStopPoll();
   if (page !== 'live' && typeof lvExitFull === 'function') lvExitFull();
+  if (page !== 'migration' && typeof migStopPoll === 'function') migStopPoll();
   PAGE = page;
   persistUi();
   PENDING_ANCHOR = anchor || null;
@@ -3455,7 +3582,8 @@ function render() {
     overview: pageOverview, bots: pageBots, users: pageUsers,
     chat: pageChat, takeover: pageTakeover, live: pageLive, voice: pageVoice,
     personalities: pagePersonalities, groups: pageGroups,
-    servers: pageServers, invite: pageInvite,
+    servers: pageServers, migration: pageMigration,
+    invite: pageInvite,
     religion: pageReligion, ai: pageAi, logs: pageLogs,
     commands: pageCommands, settings: pageSettings
   };
@@ -3494,7 +3622,9 @@ var CMD_RESULT = null, CMD_RUNNING = false, CMD_ADVANCED = false;
 var CMD_DANGER = [/^!quiet\\b/, /^!reset\\b/, /^!token\\s+(remove|nuke)\\b/,
   /^!backup\\s+(restore|confirm)\\b/, /^!whitelist\\s+(deny|remove)\\b/,
   /^!group\\s+delete\\b/, /^!preset\\s+(delete|remove)\\b/,
-  /^!mybot\\s+remove\\b/, /^!channels\\s+clear\\b/];
+  /^!mybot\\s+remove\\b/, /^!channels\\s+clear\\b/,
+  /^!migrate\\s+(startdm|execute|start|run)\\b.*--confirm\\b/,
+  /^!startdm\\b.*--confirm\\b/];
 var CMD_GROUP_ICONS = { Pool: 'bots', Chat: 'chat', Voice: 'voice',
   Bots: 'personalities', Config: 'settings', People: 'users',
   Server: 'servers', Access: 'shield', System: 'activity' };
@@ -4643,6 +4773,11 @@ function botCard(bot) {
     0.5, 2, 0.05, bot.pitch == null ? 1 : bot.pitch,
     function (v) { return v.toFixed(2) + 'x'; },
     function (v) { patchBot(bot.id, { pitch: v }); }));
+  box.appendChild(sliderRow('Voice rate',
+    'How fast this bot speaks (0.92 is natural)',
+    0.7, 1.25, 0.01, bot.voiceRate == null ? 0.92 : bot.voiceRate,
+    function (v) { return v.toFixed(2) + 'x'; },
+    function (v) { patchBot(bot.id, { voiceRate: v }); }));
 
   var manage = el('div');
   manage.appendChild(el('div', 'field-label', 'Manage'));
@@ -6100,6 +6235,384 @@ function permList(perms) {
     list.appendChild(el('li', '', p.name + (p.why ? ' — ' + p.why : '')));
   });
   return list;
+}
+// --- migration (invite-DM campaign, no kicks) -------------------------
+var MIG = { guildId: '', invite: '', message: '', dryRun: true,
+  preview: null, logFilter: 'all', poll: null, touched: false };
+function migStopPoll() {
+  if (MIG.poll) { clearInterval(MIG.poll); MIG.poll = null; }
+}
+function migConfigOf(guildId) {
+  var rows = (S.migration && S.migration.configs) || [];
+  for (var i = 0; i < rows.length; i++) {
+    if (rows[i].guildId === guildId) return rows[i];
+  }
+  return null;
+}
+function migEta(sec) {
+  if (!sec) return '';
+  return sec >= 60 ? '~' + Math.ceil(sec / 60) + 'm left'
+    : '~' + sec + 's left';
+}
+function migRendered() {
+  var srv = serverById(MIG.guildId);
+  var text = String(MIG.message || '');
+  var invite = String(MIG.invite || '').trim();
+  var out = text.split('{invite}').join(invite || 'discord.gg/...')
+    .split('{server}').join(srv ? srv.name : 'this server')
+    .split('{user}').join('@member')
+    .split('{newServer}').join('the new server');
+  if (text.indexOf('{invite}') < 0 && invite) out += '\\n' + invite;
+  return out;
+}
+function migJobCard(job) {
+  var c = job.counts || {};
+  var box = card();
+  var row = el('div', 'select-row');
+  var grow = el('div', 'grow');
+  grow.style.flex = '1';
+  var title = el('div', 'row-label',
+    (job.oldGuildName || job.oldGuildId) + ' ');
+  title.appendChild(badge(job.status + (job.dryRun ? ' · dry run' : ''),
+    job.status === 'running' ? 'amber'
+      : job.status === 'done' ? 'green'
+      : job.status === 'stopped' || job.status === 'failed'
+        ? 'red' : ''));
+  grow.appendChild(title);
+  grow.appendChild(el('div', 'row-desc',
+    job.id + ' · ' + (job.inviteUrl || '')
+    + (job.targetApprovedAt
+      ? ' · new server approved'
+      : job.targetPending ? ' · new server approval pending' : '')));
+  row.appendChild(grow);
+  box.appendChild(row);
+  var barOuter = el('div');
+  barOuter.style.cssText = 'height:10px;border-radius:6px;'
+    + 'background:var(--panel3);margin:12px 0 8px;overflow:hidden';
+  var barInner = el('div');
+  barInner.style.cssText = 'height:100%;border-radius:6px;'
+    + 'background:var(--red);width:' + (c.percent || 0) + '%';
+  barOuter.appendChild(barInner);
+  box.appendChild(barOuter);
+  box.appendChild(el('div', 'row-desc',
+    (c.percent || 0) + '% · sent ' + (c.sent || 0)
+    + ' · skipped ' + (c.skipped || 0)
+    + ' · failed ' + (c.failed || 0)
+    + ' · pending ' + (c.pending || 0)
+    + (c.wouldDm ? ' · would DM ' + c.wouldDm : '')
+    + ' · workers ' + (job.workerCount || 0)
+    + (job.etaSec ? ' · ETA ' + migEta(job.etaSec) : '')));
+  var actions = el('div', 'btn-row');
+  actions.style.marginTop = '10px';
+  if (job.status === 'running') {
+    actions.appendChild(btn('Pause', 'small', function () {
+      act('migrationPause', { jobId: job.id },
+        { successMsg: 'Paused' });
+    }, 'pause'));
+  }
+  if (job.status === 'paused') {
+    actions.appendChild(btn('Resume', 'primary small', function () {
+      act('migrationResume', { jobId: job.id },
+        { successMsg: 'Resumed' });
+    }, 'send'));
+  }
+  if (job.status === 'running' || job.status === 'paused') {
+    actions.appendChild(btn('Stop DM', 'danger small', function () {
+      act('migrationStop', { jobId: job.id }, {
+        successMsg: 'Stopped — no further DMs',
+        confirmMsg: 'Stop this campaign now? Members already '
+          + 'DMed keep the invite; nobody else gets one.'
+      });
+    }, 'x'));
+  }
+  if (actions.children.length) box.appendChild(actions);
+  if (job.targetPending) {
+    var approveRow = el('div', 'btn-row');
+    approveRow.style.marginTop = '10px';
+    var gidInput = textInput('New server ID to approve manually');
+    gidInput.inputMode = 'numeric';
+    approveRow.appendChild(gidInput);
+    approveRow.appendChild(btn('Approve new server',
+      'primary small', function () {
+        var gid = String(gidInput.value || '').trim();
+        if (!/^\\d{5,25}$/.test(gid)) {
+          toast('Enter a valid server ID', true);
+          return;
+        }
+        act('migrationApproveTarget',
+          { jobId: job.id, guildId: gid },
+          { successMsg: 'New server approved' });
+      }, 'shield'));
+    box.appendChild(approveRow);
+  }
+  var dmLog = job.dmLog || [];
+  if (dmLog.length) {
+    var filterRow = el('div', 'btn-row');
+    filterRow.style.marginTop = '12px';
+    filterRow.appendChild(segmented([
+      { value: 'all', label: 'All log' },
+      { value: 'sent', label: 'Sent' },
+      { value: 'skipped', label: 'Skipped' },
+      { value: 'failed', label: 'Failed' }
+    ], MIG.logFilter, function (v) {
+      MIG.logFilter = v; render();
+    }));
+    box.appendChild(filterRow);
+    var rows = dmLog.filter(function (e) {
+      return MIG.logFilter === 'all'
+        || e.dmStatus === MIG.logFilter;
+    }).slice(0, 50);
+    var list = el('ul', 'plain');
+    rows.forEach(function (e) {
+      list.appendChild(el('li', '',
+        e.dmStatus + ' — ' + e.name
+        + (e.workerLabel ? ' via ' + e.workerLabel : '')
+        + (e.skipReason ? ' (' + e.skipReason + ')' : '')
+        + (e.dmError ? ' — ' + e.dmError : '')));
+    });
+    if (!rows.length) {
+      list.appendChild(el('li', '', 'nothing in this filter yet'));
+    }
+    box.appendChild(list);
+  }
+  var events = job.log || [];
+  if (events.length) {
+    box.appendChild(groupHead('Campaign log', null));
+    var evList = el('ul', 'plain');
+    events.slice(-12).forEach(function (l) {
+      evList.appendChild(el('li', '', l.kind + ': ' + l.detail));
+    });
+    box.appendChild(evList);
+  }
+  return box;
+}
+function renderMigJobs(container) {
+  container.textContent = '';
+  var jobs = (S.migration && S.migration.jobs) || [];
+  container.appendChild(groupHead('Campaigns', jobs.length));
+  if (!jobs.length) {
+    container.appendChild(emptyState('migration',
+      'No campaigns yet',
+      'Set the invite and message above, preview, dry-run, '
+      + 'then start DM.'));
+    return;
+  }
+  jobs.forEach(function (job) {
+    container.appendChild(migJobCard(job));
+  });
+}
+function migPoll() {
+  if (MIG.poll) return;
+  MIG.poll = setInterval(function () {
+    if (PAGE !== 'migration') { migStopPoll(); return; }
+    api('/api/action', {
+      method: 'POST',
+      body: JSON.stringify({ action: 'migrationStatus', params: {} })
+    }).then(function (r) {
+      if (r.status === 200 && r.body.data) {
+        S.migration = r.body.data;
+        var box = document.getElementById('migration-jobs');
+        if (box) renderMigJobs(box);
+        var active = (S.migration.jobs || []).some(function (j) {
+          return j.status === 'running' || j.status === 'paused';
+        });
+        if (!active) { migStopPoll(); refreshSettings(); }
+      }
+    });
+  }, 3000);
+}
+function pageMigration(main) {
+  var mig = S.migration || {};
+  var servers = serversList().filter(function (srv) {
+    return srv.motherPresent !== false
+      || (srv.botsPresent && srv.botsPresent.length);
+  });
+  if (!servers.some(function (s) { return s.id === MIG.guildId; })) {
+    MIG.guildId = servers.length ? servers[0].id : '';
+    MIG.touched = false;
+    MIG.preview = null;
+  }
+  var cfg = migConfigOf(MIG.guildId);
+  if (!MIG.touched) {
+    MIG.invite = (cfg && cfg.inviteUrl) || '';
+    MIG.message = (cfg && cfg.message) || mig.defaultMessage || '';
+  }
+  var head = card('migration-head');
+  head.appendChild(cardHead('Server migration',
+    'Invite-DM campaign: army bots DM every human in the old '
+    + 'server the new server invite, chunked across workers at '
+    + '1 DM per 1.2s per bot. Nobody is kicked or removed. '
+    + 'Dry-run first — it sends nothing.'));
+  main.appendChild(head);
+  if (!servers.length) {
+    main.appendChild(emptyState('servers', 'No servers yet',
+      'The bots need to be in the old server first.'));
+    return;
+  }
+  var form = card('migration-form');
+  form.appendChild(cardHead('Campaign setup',
+    'Saved per old server (setinvite / setmessage).'));
+  var grid = el('div', 'form-grid');
+  grid.appendChild(field('Old server', selectEl(
+    servers.map(function (srv) {
+      return { value: srv.id, label: srv.name
+        + (srv.memberCount != null
+          ? ' (' + fmtNum(srv.memberCount) + ' members)' : '') };
+    }), MIG.guildId, function (v) {
+      MIG.guildId = v; MIG.touched = false; MIG.preview = null;
+      render();
+    }, 'Old server'), true));
+  var inviteInput = textInput('discord.gg/... new server invite',
+    MIG.invite);
+  inviteInput.oninput = function () {
+    MIG.invite = inviteInput.value; MIG.touched = true;
+  };
+  grid.appendChild(field('New server invite', inviteInput, true));
+  var msgInput = document.createElement('textarea');
+  msgInput.value = MIG.message;
+  msgInput.rows = 4;
+  msgInput.setAttribute('aria-label', 'DM message');
+  msgInput.oninput = function () {
+    MIG.message = msgInput.value; MIG.touched = true;
+    var prev = document.getElementById('migration-rendered');
+    if (prev) prev.textContent = migRendered();
+  };
+  grid.appendChild(field(
+    'DM message — {invite} {server} {user}, invite auto-appended',
+    msgInput, true));
+  form.appendChild(grid);
+  var rendered = el('div', 'prewrap', migRendered());
+  rendered.id = 'migration-rendered';
+  rendered.style.marginTop = '10px';
+  form.appendChild(el('div', 'field-label', 'DM preview'));
+  form.appendChild(rendered);
+  var setRow = el('div', 'btn-row');
+  setRow.style.marginTop = '12px';
+  setRow.appendChild(btn('Set invite', 'small', function () {
+    act('migrationSetInvite',
+      { guildId: MIG.guildId, invite: MIG.invite.trim() },
+      { successMsg: 'Invite set' });
+  }, 'invite'));
+  setRow.appendChild(btn('Set message', 'small', function () {
+    act('migrationSetMessage',
+      { guildId: MIG.guildId, message: MIG.message },
+      { successMsg: 'Message set' });
+  }, 'chat'));
+  setRow.appendChild(btn('Preview', 'small', function () {
+    act('migrationPreview', {
+      guildId: MIG.guildId,
+      invite: MIG.invite.trim() || undefined,
+      message: MIG.message || undefined
+    }, {
+      reload: false, successMsg: 'Preview ready',
+      onDone: function (data) { MIG.preview = data; }
+    });
+  }, 'eye'));
+  form.appendChild(setRow);
+  form.appendChild(toggleRow('Dry run',
+    'On (default): report who would be DMed, send nothing. '
+    + 'Off: real start, needs the server name typed exactly.',
+    MIG.dryRun, function (v) { MIG.dryRun = v; render(); }));
+  var startRow = el('div', 'btn-row');
+  startRow.style.marginTop = '10px';
+  startRow.appendChild(btn(
+    MIG.dryRun ? 'Run dry run' : 'Start DM',
+    'primary', function () {
+      if (MIG.dryRun) {
+        act('migrationStart', {
+          guildId: MIG.guildId,
+          invite: MIG.invite.trim() || undefined,
+          message: MIG.message || undefined, dryRun: true
+        }, { successMsg: 'Dry run complete — nothing sent' });
+        return;
+      }
+      var srv = serverById(MIG.guildId);
+      var wrap = el('div');
+      wrap.appendChild(el('p', 'row-desc',
+        'This DMs every human in ' + (srv ? srv.name : 'the old '
+        + 'server') + ' the new invite. Nobody is kicked. '
+        + 'Type the old server name exactly to start:'));
+      var confirmInput = textInput(srv ? srv.name : 'Server name');
+      confirmInput.style.marginTop = '10px';
+      confirmInput.style.width = '100%';
+      wrap.appendChild(confirmInput);
+      var btnRow = el('div', 'btn-row');
+      btnRow.style.marginTop = '14px';
+      btnRow.appendChild(btn('Cancel', 'ghost', closeModal));
+      var goBtn = btn('Start DM', 'danger', function () {
+        var name = confirmInput.value;
+        if (!srv || name !== srv.name) {
+          toast('Name does not match exactly', true);
+          return;
+        }
+        closeModal();
+        act('migrationStart', {
+          guildId: MIG.guildId,
+          invite: MIG.invite.trim() || undefined,
+          message: MIG.message || undefined,
+          dryRun: false, confirmName: name
+        }, { successMsg: 'Campaign started' });
+      });
+      btnRow.appendChild(goBtn);
+      wrap.appendChild(btnRow);
+      modal('Start invite-DM campaign', '', wrap);
+      confirmInput.focus();
+    }, 'send'));
+  form.appendChild(startRow);
+  main.appendChild(form);
+
+  if (MIG.preview) {
+    var d = MIG.preview;
+    var c = d.counts || {};
+    var prev = card('migration-preview');
+    prev.appendChild(cardHead('Preview',
+      (d.oldGuildName || '') + ' -> ' + (d.inviteUrl || '')));
+    prev.appendChild(el('div', 'row-desc',
+      'members ' + (c.total || 0) + ': ' + (c.humans || 0)
+      + ' humans to DM · ' + (c.bots || 0) + ' bots skipped · '
+      + (c.admins || 0) + ' admins included · workers '
+      + ((d.workers || []).length || 1) + ' · ETA '
+      + migEta(d.etaSec)));
+    prev.appendChild(el('div', 'row-desc', d.targetResolved
+      ? 'new server resolved: '
+        + (d.targetGuildName || d.targetGuildId)
+        + ' — auto-approved on start'
+      : 'new server id unresolved — auto-approves when a bot '
+        + 'joins via this invite, or approve manually below'));
+    var prevText = el('div', 'prewrap', d.renderedMessage || '');
+    prevText.style.marginTop = '8px';
+    prev.appendChild(prevText);
+    if ((d.wouldDm || []).length) {
+      prev.appendChild(el('div', 'row-desc',
+        'would DM: ' + d.wouldDm.join(', ')
+        + (c.dmTargets > d.wouldDm.length
+          ? ' +' + (c.dmTargets - d.wouldDm.length) + ' more'
+          : '')));
+    }
+    main.appendChild(prev);
+  }
+
+  var srvNow = serverById(MIG.guildId);
+  var botsBox = card('migration-bots');
+  botsBox.appendChild(cardHead('Worker bots',
+    'Army bots in the old server split the member list. '
+    + 'Add more with /token add (army) or /mybot add '
+    + '(server owner, own bot) — never paste a token in chat.'));
+  var workerNames = (srvNow && srvNow.botsPresent) || [];
+  botsBox.appendChild(el('div', 'row-desc', workerNames.length
+    ? workerNames.join(', ') + ' (' + workerNames.length
+      + ' worker' + (workerNames.length === 1 ? '' : 's') + ')'
+    : 'no army bots in this server — mother would send alone'));
+  main.appendChild(botsBox);
+
+  var jobsBox = el('div');
+  jobsBox.id = 'migration-jobs';
+  main.appendChild(jobsBox);
+  renderMigJobs(jobsBox);
+  var active = (mig.jobs || []).some(function (j) {
+    return j.status === 'running' || j.status === 'paused';
+  });
+  if (active) migPoll(); else migStopPoll();
 }
 function pageInvite(main) {
   var inv = S.invites || {};

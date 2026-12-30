@@ -22,6 +22,7 @@ import {
 import { joinDmRecipients, resolveInviter } from './inviter.js';
 import { botAllowedInGuild, isScopedBot } from './mybot.js';
 import { accessPayload } from './access.js';
+import { resolveMigrationJoin } from './migration.js';
 import { logEvent } from './logging.js';
 import { systemEnabled, voiceGate } from './v3.js';
 import { listGroups } from './config.js';
@@ -266,7 +267,7 @@ export async function spawn(rec, retries = 3) {
       // approves it. Instant leave (default on): this bot
       // leaves at once; mother DMs the guild owner the access
       // flow and leaves too. Approved/pre-approved guilds stay.
-      client.on(Events.GuildCreate, (guild) => {
+      client.on(Events.GuildCreate, async (guild) => {
         // Bring-your-own bot outside its home server: leave at
         // once, no registration, no DM — it only exists there.
         if (isScopedBot(rec) && !botAllowedInGuild(rec, guild.id)) {
@@ -277,6 +278,28 @@ export async function spawn(rec, retries = 3) {
           return;
         }
         refreshBotIdentity(client, rec, { guildId: guild.id });
+        // Migration target auto-approve (see index.js): checked
+        // before registration so an army-first join into the new
+        // server sticks instead of instant-leaving.
+        try {
+          const mig = await resolveMigrationJoin(state, guild, {
+            fetchInvite: async (code) => {
+              const inv = await client.fetchInvite(code)
+                .catch(() => null);
+              return inv?.guild?.id
+                ? { guildId: inv.guild.id,
+                    guildName: inv.guild.name }
+                : null;
+            }
+          });
+          if (mig.approved) {
+            saveState();
+            logEvent('migration-target-approved', {
+              bot: rec.label,
+              detail: `guild ${guild.id} via ${mig.via} (${mig.jobId})`
+            });
+          }
+        } catch (e) { log.warn('migration join', e.message); }
         try {
           const result = registerGuildJoin(state, guild, {
             botOwnerId: config.ownerId, source: 'army-join'

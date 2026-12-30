@@ -23,7 +23,8 @@ import {
 import { adoptExternalTemp, externalTemps } from './jtc.js';
 import {
   enforceVoiceAllowlist, followers, handleAikeyInteraction,
-  handleAikeyModal, handleMybotInteraction, handleMybotModal,
+  handleAikeyModal, handleMigrateInteraction,
+  handleMybotInteraction, handleMybotModal,
   handlePanelInteraction, handleSetupInteraction,
   onVoiceState, panelCtx, panelPayloadClassic, promptGuildOwner,
   registerPanel, restoreFollowers, route, trackMessage
@@ -97,6 +98,10 @@ import {
   migrateWhitelist, registerGuildJoin, whitelistStatus
 } from './whitelist.js';
 import { joinDmRecipients, resolveInviter } from './inviter.js';
+import {
+  createDiscordMigrationRunner, recoverMigrations,
+  resolveMigrationJoin, setMigrationRuntime
+} from './migration.js';
 
 initLogging({ dataDir: config.dataDir, level: process.env.LOG_LEVEL || 'info' });
 logEvent('boot', { detail: 'mother starting' });
@@ -859,6 +864,17 @@ async function dashRunCommand({ command, guildId = null,
   }
 }
 
+// Server migration (invite-DM campaign, no kicks): one runner
+// shared by !migrate, /migrate and the dashboard Migration page.
+const migrationRunner = createDiscordMigrationRunner({
+  state, save: flushState, logEvent, botOwnerId: config.ownerId,
+  mother, live, store
+});
+setMigrationRuntime(migrationRunner);
+const migrationFail = (r) => (r?.ok
+  ? { ok: true, data: r.data ?? r.job ?? r.config ?? {} }
+  : dashFail(r?.error ?? 'migration failed'));
+
 const dashboardActions = {
   // Full !quiet (minus VC-pack sessions, which live in commands.js;
   // text packs/games/convos/sessions all stop here). Off =
@@ -1561,6 +1577,59 @@ const dashboardActions = {
       }
     };
   },
+  // Migration page: dashboard is bot-owner-only; the runner
+  // still verifies bot-owner/guild-owner authorization.
+  migrationSetInvite: async ({ guildId, invite } = {}) =>
+    migrationFail(await migrationRunner.setInvite({
+      requesterId: config.ownerId, guildId, invite
+    })),
+  migrationSetMessage: async ({ guildId, message } = {}) =>
+    migrationFail(await migrationRunner.setMessage({
+      requesterId: config.ownerId, guildId, message
+    })),
+  migrationPreview: async ({ guildId, invite, message } = {}) =>
+    migrationFail(await migrationRunner.preview({
+      requesterId: config.ownerId, oldGuildId: guildId,
+      invite: invite ?? null, message: message ?? null
+    })),
+  migrationStart: async ({ guildId, invite, message,
+    dryRun, confirmName } = {}) => {
+    const result = await migrationRunner.createJob({
+      requesterId: config.ownerId, oldGuildId: guildId,
+      invite: invite ?? null, message: message ?? null,
+      dryRun: dryRun !== false, confirmName: confirmName ?? null
+    });
+    if (!result.ok) return dashFail(result.error);
+    if (dryRun === false) migrationRunner.start(result.jobId);
+    return { ok: true, data: result.job };
+  },
+  migrationPause: ({ jobId } = {}) => migrationFail(
+    migrationRunner.control(jobId, 'pause',
+      { by: config.ownerId })),
+  migrationResume: ({ jobId } = {}) => migrationFail(
+    migrationRunner.control(jobId, 'resume',
+      { by: config.ownerId })),
+  migrationStop: ({ jobId } = {}) => migrationFail(
+    migrationRunner.control(jobId, 'stop',
+      { by: config.ownerId })),
+  migrationStatus: ({ jobId } = {}) => ({
+    ok: true,
+    data: migrationRunner.status(jobId ?? null)
+  }),
+  migrationApproveTarget: async ({ jobId, guildId } = {}) => {
+    const result = migrationRunner.approveTarget(jobId, guildId, {
+      requesterId: config.ownerId,
+      guildName: mother.guilds.cache.get(String(guildId))?.name
+        ?? null
+    });
+    if (!result.ok) return dashFail(result.error);
+    const guild = mother.guilds.cache.get(String(guildId));
+    if (guild) {
+      promptGuildOwner(guild, { status: 'approved' })
+        .catch(() => {});
+    }
+    return { ok: true, data: result.job };
+  },
   onForgetUser: (userId) => {
     forgetBrainUser({ userId, allGuilds: true, state });
     liveBuffer.removeAuthor(userId);
@@ -1922,10 +1991,52 @@ mother.once(Events.ClientReady, async () => {
         { name: 'remove', value: 'remove' }))
     .addStringOption((o) => o.setName('label')
       .setDescription('Bot name (for remove)'));
+  const migrateCmd = new SlashCommandBuilder()
+    .setName('migrate')
+    .setDescription(
+      'Invite-DM campaign for this server (server owner only)')
+    .addSubcommand((s) => s.setName('setinvite')
+      .setDescription('Set the new server invite')
+      .addStringOption((o) => o.setName('invite')
+        .setDescription('discord.gg/... invite link')
+        .setRequired(true)))
+    .addSubcommand((s) => s.setName('setmessage')
+      .setDescription('Set the invite DM message')
+      .addStringOption((o) => o.setName('message')
+        .setDescription('DM text; invite auto-appended')
+        .setRequired(true).setMaxLength(1800)))
+    .addSubcommand((s) => s.setName('preview')
+      .setDescription('Preview members, DM text and ETA'))
+    .addSubcommand((s) => s.setName('dry-run')
+      .setDescription('Dry run: who would be DMed, sends nothing'))
+    .addSubcommand((s) => s.setName('startdm')
+      .setDescription('DM every human the new invite (no kicks)')
+      .addStringOption((o) => o.setName('confirm')
+        .setDescription('Type this server name exactly to send')
+        .setMaxLength(100)))
+    .addSubcommand((s) => s.setName('stopdm')
+      .setDescription('Stop the campaign now'))
+    .addSubcommand((s) => s.setName('status')
+      .setDescription('Progress bar and ETA'))
+    .addSubcommand((s) => s.setName('bots')
+      .setDescription('Worker bots in this server'))
+    .addSubcommand((s) => s.setName('log')
+      .setDescription('DM log')
+      .addStringOption((o) => o.setName('filter')
+        .setDescription('Only show one outcome')
+        .addChoices(
+          { name: 'sent', value: 'sent' },
+          { name: 'skipped', value: 'skipped' },
+          { name: 'failed', value: 'failed' })))
+    .addSubcommand((s) => s.setName('addbot')
+      .setDescription('How to add worker bots'))
+    .addSubcommand((s) => s.setName('help')
+      .setDescription('Migration commands'));
   ensureV3State(state, { now: Date.now() });
   await mother.application.commands.set([
     cmd.toJSON(), configCmd.toJSON(),
-    setupCmd.toJSON(), aikeyCmd.toJSON(), mybotCmd.toJSON()
+    setupCmd.toJSON(), aikeyCmd.toJSON(), mybotCmd.toJSON(),
+    migrateCmd.toJSON()
   ]);
   store.importBootstrap(config.bootstrap);
   registerArmyBotIds([mother.user.id]); // ears never transcribe mother
@@ -1942,6 +2053,15 @@ mother.once(Events.ClientReady, async () => {
   });
   await refreshOwnerProfile().catch(() => {});
   await whitelistSweep();
+  const recoveredMigrations = recoverMigrations(state);
+  if (recoveredMigrations) {
+    flushState();
+    log.info(`migration: ${recoveredMigrations} campaign(s) `
+      + 'paused after restart — resume or stopdm');
+    logEvent('migration-recovered', {
+      detail: `${recoveredMigrations} campaign(s) paused`
+    });
+  }
   const whitelistTimer = setInterval(() => {
     refreshOwnerProfile().catch(() => {});
     whitelistSweep().catch(() => {});
@@ -1999,6 +2119,10 @@ mother.on(Events.InteractionCreate, async (i) => {
     return handleMybotModal(i).catch((e) => log.warn('mybot modal', e.message));
   }
   // Server-owner slash commands (guild owner/admin or bot owner).
+  if (i.isChatInputCommand() && i.commandName === 'migrate') {
+    return handleMigrateInteraction(i)
+      .catch((e) => log.warn('migrate', e.message));
+  }
   if (i.isChatInputCommand()
     && ['setup', 'aikey', 'mybot'].includes(i.commandName)) {
     const handler = i.commandName === 'setup'
@@ -2094,8 +2218,9 @@ mother.on(Events.MessageCreate, async (m) => {
     : null;
   const isCommand = Boolean(cmdName)
     && (m.author.id === config.ownerId
-      || ['help', 'setup', 'aikey', 'interact', 'channels']
-        .includes(cmdName)
+      || ['help', 'setup', 'aikey', 'interact', 'channels',
+        'migrate', 'setinvite', 'setmessage', 'startdm',
+        'stopdm', 'addbot'].includes(cmdName)
       || API_COMMANDS.includes(cmdName));
   if (isCommand) {
     await route(m).catch((e) => { log.error('cmd', e.message); m.react('⚠️').catch(() => {}); });
@@ -2159,7 +2284,7 @@ setGuildJoinPromptHook(async ({ guild, rec, client }) => {
   }).catch(() => null);
   await promptGuildOwner(motherGuild, { status: 'approved', inviter });
 });
-mother.on(Events.GuildCreate, (guild) => {
+mother.on(Events.GuildCreate, async (guild) => {
   for (const rec of store.all()) {
     if (!rec.discordId) continue;
     const member = guild.members.cache.get(rec.discordId);
@@ -2172,6 +2297,28 @@ mother.on(Events.GuildCreate, (guild) => {
   // The pending record stays, so approval + rejoin works.
   let status = whitelistStatus(state, guild.id);
   let leave = false;
+  // Migration target: a pending invite-DM campaign's new server
+  // auto-approves on join (recorded id or invite-code match),
+  // so the bots stick and the setup prompt below fires.
+  try {
+    const mig = await resolveMigrationJoin(state, guild, {
+      fetchInvite: async (code) => {
+        const inv = await mother.fetchInvite(code)
+          .catch(() => null);
+        return inv?.guild?.id
+          ? { guildId: inv.guild.id, guildName: inv.guild.name }
+          : null;
+      }
+    });
+    if (mig.approved) {
+      saveState();
+      logEvent('migration-target-approved', {
+        detail: `guild ${guild.id} via ${mig.via} (${mig.jobId})`
+      });
+      log.info(`migration: new server ${guild.name} `
+        + `(${guild.id}) auto-approved`);
+    }
+  } catch (e) { log.warn('migration join', e.message); }
   try {
     const result = registerGuildJoin(state, guild, {
       botOwnerId: config.ownerId, source: 'mother-join'

@@ -8,6 +8,7 @@ import { ensureAlertsState } from './alerts.js';
 import { ensureBackupState } from './backup.js';
 import { ensureMemoryLong } from './memory-long.js';
 import { normalizeRepeatMode } from './repeat.js';
+import { ensureMigrationState } from './migration.js';
 
 export const state = loadJson('state.json', { channels: {}, guilds: {} });
 state.channels ??= {};
@@ -44,6 +45,10 @@ ensureBackupState(state);
 // (state.scheduleForceOff = owner forced everybody off duty, the
 // night-watch guard stands down; !schedule guard off|on).
 ensureMemoryLong(state);
+// v3.15.0: server-migration jobs (persisted progress so a
+// restart can resume/cancel; recoverMigrations in index boot
+// flips running -> paused, never auto-resumes).
+ensureMigrationState(state);
 state.scheduleForceOff = state.scheduleForceOff === true;
 // Global repeat default (!repeat global mode ...); channels may
 // override with their own repeatMode/repeatRate.

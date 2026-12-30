@@ -38,6 +38,10 @@ import {
   stripDelimiter, tidyShortReply
 } from './engine.js';
 import { humanReply } from './human-engine.js';
+import {
+  analyzeTurnUnderstanding, understandingSummary,
+  applyInstructionConstraints, hasInstructions
+} from './understanding-bridge.js';
 import { API_GROUPS } from './free-apis.js';
 import { apiReplyForText } from './api-intents.js';
 import { textureParts } from './human-texture.js';
@@ -1463,11 +1467,26 @@ export function localThinkWithMeta(rec, opts = {}) {
   // Engine already prepended the callback when it generated; only
   // the slang-floor fallback needs it added here.
   const engineCallback = picked.raw?.memoryCallback ?? null;
-  const parts = memoryLine && !cleanAnswer && picked.style !== 'ack'
+  let parts = memoryLine && !cleanAnswer && picked.style !== 'ack'
     && (human || !generated)
     ? [memoryLine, ...styled] : styled;
+  // Instruction constraints apply to the FINAL answer, whatever
+  // path produced it (human bridge already applied them; this
+  // pass is idempotent there and covers legacy/slang paths).
+  // A memory callback would break the format, so it is dropped.
+  if (opts.directed !== false && opts.text
+    && hasInstructions(opts.text)) {
+    const applied = applyInstructionConstraints(
+      styled.join(' '), opts.text);
+    if (applied) {
+      parts = applied.includes('\n')
+        ? applied.split('\n') : [applied];
+    }
+  }
   return {
-    text: parts.join(' '),
+    text: parts.join(parts.length > 1
+      && parts.every((part) => /^\s*(?:[-*•]|\d+[.)])\s/.test(part))
+      ? '\n' : ' '),
     meta: {
       source: human ? 'human-engine' : generated ? 'engine' : 'slang-floor',
       cleanAnswer, silence: false,
@@ -1479,6 +1498,8 @@ export function localThinkWithMeta(rec, opts = {}) {
       dialogue: picked.raw?.dialogue ?? dialogue,
       perception: picked.raw?.perception ?? rich.perception ?? null,
       memoryCallback: engineCallback ?? memoryLine,
+      understanding: human?.understanding ?? null,
+      semantic: human?.semantic ?? null,
       intelligence: turn ? {
         intent: turn.intent?.intent ?? null,
         mode: turn.intent?.mode ?? null,
@@ -1549,6 +1570,15 @@ export function buildSystemPrompt(rec, opts = {}) {
     dialogueSummary ? `Dialogue so far: ${stripDelimiter(dialogueSummary)}` : null,
     rich.contextSummary ? `Recent chat:\n${stripDelimiter(rich.contextSummary)}` : null,
     renderReasoningPackage(opts.reasoning),
+    (() => { try {
+      return understandingSummary(analyzeTurnUnderstanding({
+        text: opts.text ?? '',
+        recentLines: rich.recentLines ?? [],
+        botNames: rich.names ?? [rec?.label].filter(Boolean),
+        speakerName: rich.speakerName ?? null,
+        now: opts.now ?? Date.now()
+      }));
+    } catch { return null; } })(),
     'Hard rules: never echo or parrot their message/request back at them, and never restate the request as your reply. Answer what was actually asked. If a name, concept, or slang term is unknown to you — especially anything listed as unknown above — do not pretend to understand it or invent a meaning: ask one short, natural clarification ("wait whats that mean") and stop there. If they ask you to take a role/persona, step into it for this chat while staying yourself, and actually do the thing they asked. Natural Discord voice, length by situation: banter/follow-up = a few words to one line, real question or role request = as much as the answer needs, never an essay.',
     (() => { try {
       return detectReligion(opts.text ?? '')
@@ -1703,6 +1733,9 @@ export async function thinkWithMeta(rec, opts = {}) {
     cleaned = splitDelimiterParts(cleaned)[0] ?? cleaned;
     cleaned = cleaned.replace(/\s+(but|also|anyway|btw)\b[^.!?]*[.!?]?$/i, '').trim();
   }
+  if (cleaned && text && hasInstructions(text)) {
+    cleaned = applyInstructionConstraints(cleaned, text);
+  }
   if (cleaned) {
     // Directed chat: AI is primary — a cleaned, validated reply is
     // sent as-is; local only covers no-key/budget/429/rejection.
@@ -1713,8 +1746,9 @@ export async function thinkWithMeta(rec, opts = {}) {
       memories: opts.memoryLongSnippet ? [opts.memoryLongSnippet] : []
     });
     if (ranked.winner === 'free-ai') {
-      let parts = splitDelimiterParts(cleaned);
-      const memoryLine = kind === 'factual'
+      let parts = cleaned.includes('\n')
+        ? cleaned.split('\n') : splitDelimiterParts(cleaned);
+      const memoryLine = kind === 'factual' || hasInstructions(text)
         ? null : memoryCallbackFor(opts, rich);
       if (memoryLine) parts = [memoryLine, ...parts];
       if (parts.length) {

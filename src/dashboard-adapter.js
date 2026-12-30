@@ -82,6 +82,7 @@ import {
   setWhitelistStatus, whitelistStatus, whitelistSummary
 } from './whitelist.js';
 import { logEvent } from './logging.js';
+import { migrationSnapshot } from './migration.js';
 
 const CHANNEL_TYPES = new Set(
   ['text', 'voice', 'stage', 'category', 'thread']);
@@ -709,12 +710,13 @@ export function createDashboardAdapter({
     const stats = statsToday();
     return {
       meta: {
-        version: process.env.npm_package_version || '3.13.0',
+        version: process.env.npm_package_version || '3.15.0',
         uptimeSec: Math.floor(process.uptime())
       },
       servers: serverList,
       invites: invitesSnapshot(live),
       whitelist: serverAccessSnapshot(serverList),
+      migration: migrationSnapshot(state),
       features: {
         ragebait: normalizeRagebait(state.ragebaitConfig),
         religionHelp: systemEnabled(state, 'religionHelp'),
@@ -760,6 +762,7 @@ export function createDashboardAdapter({
           listener: Boolean(rec.listener),
           schedule: rec.schedule ? formatSchedule(rec.schedule) : null,
           pitch: rec.pitch ?? null,
+          voiceRate: rec.voiceRate ?? null,
           online: live.has(rec.id),
           guildIds: serverList
             .filter((s) => (s.botIdsPresent ?? []).includes(rec.id))
@@ -1077,7 +1080,11 @@ export function createDashboardAdapter({
     'addBot', 'removeBot', 'takeoverStart', 'takeoverRelease',
     'takeoverFeed', 'takeoverSend', 'takeoverTyping',
     'takeoverReact', 'takeoverDelete', 'mentionSearch', 'liveFeed',
-    'vcJoin', 'vcLeave', 'vcState', 'vcSpeak', 'runCommand', 'tokenBulk'
+    'vcJoin', 'vcLeave', 'vcState', 'vcSpeak', 'runCommand', 'tokenBulk',
+    'migrationSetInvite', 'migrationSetMessage',
+    'migrationPreview', 'migrationStart', 'migrationPause',
+    'migrationResume', 'migrationStop', 'migrationStatus',
+    'migrationApproveTarget'
   ]);
 
   function normalizeActionResult(result, action) {

@@ -121,6 +121,11 @@ import {
   whitelistStatus, whitelistSummary
 } from './whitelist.js';
 import { joinDmRecipients, resolveInviter } from './inviter.js';
+import {
+  authorizeMigration, createDiscordMigrationRunner,
+  formatMigrationJob, formatMigrationLog, getMigrationJob,
+  listMigrationJobs, migrationRuntime, parseMigrateCommand
+} from './migration.js';
 import { containsSlur } from './safety.js';
 import {
   SYSTEM_KEYS, analyticsSummary, effectivePersonality, ensureV3State,
@@ -214,6 +219,7 @@ export function helpText() {
     `**pool** — ${p}status · ${p}doctor · ${p}whynot [debug] (why the last message did/didn't wake a bot) · ${p}names · ${p}rename <old|@bot> <new name...> · ${p}pitch <label> <0.7-1.4> · ${p}reset · ${p}quiet (panic: everything stops, bots stay online)`,
     "anyone can talk to the bots: say `jarvis` anywhere for one elected bot, or say a bot's own name anywhere and THAT bot answers (name several, max 3). Bots wake by their real Discord username, global display name, and server nickname too, not just their label — `!names` shows every name that triggers each bot. @mention, reply-to, and DMs work too.",
     `**access** — ${p}whitelist list · ${p}whitelist approve|deny|remove <guildId> (server access; pending servers stay silent until approved)`,
+    `**migration** — ${p}migrate setinvite <invite> · ${p}migrate setmessage <msg> · ${p}migrate preview|dry-run · ${p}migrate startdm --confirm "<exact old server name>" · ${p}migrate stopdm|status|bots|log [sent|skipped|failed]|addbot|help (invite-DM campaign, no kicks; dry-run first, bot owner or this server's owner only; also /migrate and !setinvite/!setmessage/!startdm/!stopdm)`,
     'pool management (add/remove tokens) is `/token` — owner only, replies are private.'
   ].join('\n');
 }
@@ -386,6 +392,7 @@ export function adminHelpText(prefix = config.prefix) {
     `${prefix}mybot — add your own bot to this server (add with /mybot add)`,
     `${prefix}interact all on — let people wake the bots`,
     `${prefix}channels — pick where bots can act`,
+    `${prefix}migrate setinvite <invite> · setmessage <msg> · preview · startdm — server owner only: invite-DM campaign for moving this server (no kicks; dry-run sends nothing)`,
     'anyone can talk to the bots: say `jarvis`, say a bot\'s name, @mention it, or reply to it.'
   ].join('\n');
 }
@@ -1313,6 +1320,9 @@ const COMMAND_TITLES = {
   welcome: 'welcome', slang: 'slang', trend: 'trends',
   alerts: 'alerts', backup: 'backups', voice: 'voice',
   setup: 'setup', aikey: 'aikey', mybot: 'mybot', whitelist: 'whitelist',
+  migrate: 'server migration', setinvite: 'server migration',
+  setmessage: 'server migration', startdm: 'server migration',
+  stopdm: 'server migration', addbot: 'server migration',
   ragebait: 'ragebait', vcjoin: 'vc join', jtc: 'join-to-create'
 };
 
@@ -2170,6 +2180,275 @@ export async function handleWhitelistCommand(msg, rest = [], deps = {}) {
     : `denied ${entry.name ?? guildId} (${guildId}) — bots stay silent there.`);
 }
 
+// !migrate — invite-DM campaign (src/migration.js, Wrd verbs).
+// Bot owner OR the verified owner of the old guild only; admins
+// are refused inside the runner's authorization. No kicks or
+// bans anywhere: members get the new server's invite by DM.
+// Dry-run is the default shape: preview/dry-run and startdm
+// without --confirm send nothing.
+export function migrateUsage(prefix = config.prefix) {
+  return [
+    `**migration — invite-DM campaign (no kicks)**`,
+    `${prefix}migrate setinvite <invite> — set the new server invite for this server`,
+    `${prefix}migrate setmessage <message> — set the DM text (invite auto-appended; {invite} {server} {user})`,
+    `${prefix}migrate preview — member breakdown + DM preview + ETA, sends nothing`,
+    `${prefix}migrate dry-run — who would be DMed, sends nothing (do this first)`,
+    `${prefix}migrate startdm --confirm "<exact old server name>" — DM every human the invite (army bots split the list, 1 DM/1.2s per bot)`,
+    `${prefix}migrate stopdm · pause · resume — control a running campaign`,
+    `${prefix}migrate status — progress bar + ETA · bots — worker bots here · log [sent|skipped|failed]`,
+    `${prefix}migrate addbot — add worker bots · help — this list`,
+    `aliases: ${prefix}setinvite ${prefix}setmessage ${prefix}startdm ${prefix}stopdm ${prefix}addbot · slash: /migrate · flag: --guild <id> (old server, default: this one)`
+  ].join('\n');
+}
+
+export async function handleMigrateCommand(msg, arg = '', deps = {}) {
+  const prefix = deps.prefix ?? config.prefix;
+  const st = deps.state ?? state;
+  const botOwnerId = deps.botOwnerId ?? config.ownerId;
+  const requesterId = String(msg.author?.id ?? '');
+  const runner = deps.runner ?? migrationRuntime()
+    ?? createDiscordMigrationRunner({
+      state: st, save: deps.save ?? flushState, logEvent,
+      botOwnerId, mother: msg.guild?.client ?? null,
+      live, store
+    });
+  const parsed = parseMigrateCommand(arg);
+  if (!parsed.action || parsed.action === 'help') {
+    return msg.reply(migrateUsage(prefix));
+  }
+  const oldGuildId = parsed.guildId ?? msg.guildId ?? null;
+
+  const jobAuth = (job) => authorizeMigration({
+    requesterId, botOwnerId,
+    guildOwnerId: job?.oldOwnerId ?? null
+  });
+  const pickJob = (jobId, { activeOnly = false } = {}) => {
+    if (jobId) return getMigrationJob(st, jobId);
+    const jobs = listMigrationJobs(st).filter((j) =>
+      (!activeOnly || ['running', 'paused'].includes(j.status))
+      && (String(botOwnerId) === requesterId
+        || j.oldOwnerId === requesterId
+        || j.createdBy === requesterId)
+      && (!msg.guildId || j.oldGuildId === String(msg.guildId)
+        || activeOnly));
+    return jobs[0] ?? null;
+  };
+  const needGuild = () => msg.reply(
+    'run this in the old server, or pass --guild <id>.\n'
+    + migrateUsage(prefix));
+
+  if (parsed.action === 'addbot') {
+    // Wrd addbot takes worker tokens; here the army pool IS the
+    // worker pool. Tokens never travel in plain chat.
+    if (parsed.rest && looksLikeBotToken(parsed.rest)) {
+      await msg.delete?.().catch(() => {});
+      return msg.reply('never paste a bot token in chat — '
+        + 'that message was deleted if possible. add workers '
+        + 'privately: bot owner uses /token add, server owner '
+        + 'uses /mybot add (this server only).');
+    }
+    return msg.reply([
+      '**migration workers = army bots in this server**',
+      'every army bot present here splits the member list and DMs in parallel (1 DM per 1.2s per bot).',
+      'add more workers privately — never paste a token in chat:',
+      '· bot owner: /token add (adds to the whole army)',
+      '· server owner: /mybot add (your own bot, this server only)',
+      `${prefix}migrate bots — who would work a campaign here`
+    ].join('\n'));
+  }
+
+  if (parsed.action === 'status') {
+    const job = pickJob(parsed.jobId);
+    if (!job) {
+      const cfg = oldGuildId ? runner.config(oldGuildId) : null;
+      return msg.reply((cfg
+        ? `invite set: ${cfg.inviteUrl ?? 'none'} · message: `
+          + `${cfg.message ?? '(default)'}\nno campaign yet.\n`
+        : 'no migration campaign yet.\n')
+        + migrateUsage(prefix));
+    }
+    const auth = jobAuth(job);
+    if (!auth.ok) return msg.reply(auth.error);
+    return msg.reply(formatMigrationJob(runner.status(job.id)));
+  }
+
+  if (['pause', 'resume', 'stop'].includes(parsed.action)) {
+    const job = pickJob(parsed.jobId, { activeOnly: true });
+    if (!job) return msg.reply('no active migration campaign.');
+    const auth = jobAuth(job);
+    if (!auth.ok) return msg.reply(auth.error);
+    const result = runner.control(job.id, parsed.action,
+      { by: requesterId });
+    if (!result.ok) return msg.reply(result.error);
+    return msg.reply(formatMigrationJob(result.job));
+  }
+
+  if (parsed.action === 'log') {
+    const job = pickJob(null);
+    if (!job) return msg.reply('no migration campaign yet.');
+    const auth = jobAuth(job);
+    if (!auth.ok) return msg.reply(auth.error);
+    const result = runner.logEntries(job.id, parsed.filter);
+    if (!result.ok) return msg.reply(result.error);
+    const counts = runner.status(job.id).counts;
+    return msg.reply(
+      `DM log ${parsed.filter ?? 'all'} — sent ${counts.sent} · `
+      + `skipped ${counts.skipped} · failed ${counts.failed}\n`
+      + formatMigrationLog(result.data.entries, parsed.filter));
+  }
+
+  if (parsed.action === 'bots') {
+    if (!oldGuildId) return needGuild();
+    const result = await runner.bots({
+      requesterId, guildId: oldGuildId
+    });
+    if (!result.ok) return msg.reply(result.error);
+    const workers = result.data.workers;
+    return msg.reply(workers.length
+      ? `worker bots in ${result.data.guildName ?? oldGuildId} `
+        + `(${workers.length}):\n`
+        + workers.map((w) => `· ${w.label}`
+          + (result.data.activeJobId
+            ? ` — ${w.assigned} DMs left, ${w.sent} sent` : ''))
+          .join('\n')
+        + '\nthey split the member list and DM in parallel, '
+        + '1 DM per 1.2s per bot.'
+      : 'no worker bots online in this server — add army bots '
+        + `first (${prefix}migrate addbot).`);
+  }
+
+  if (parsed.action === 'approve-target') {
+    if (!parsed.guildId) {
+      return msg.reply(
+        `usage: ${prefix}migrate approve-target <guildId> [jobId]`);
+    }
+    const job = pickJob(parsed.jobId);
+    if (!job) return msg.reply('no migration campaign found.');
+    const result = runner.approveTarget(job.id, parsed.guildId,
+      { requesterId });
+    if (!result.ok) return msg.reply(result.error);
+    const targetGuild = msg.guild?.client?.guilds?.cache
+      ?.get?.(parsed.guildId)
+      ?? [...live.values()]
+        .map((c) => c.guilds?.cache?.get?.(parsed.guildId))
+        .find(Boolean) ?? null;
+    if (targetGuild) {
+      promptGuildOwner(targetGuild, { status: 'approved' })
+        .catch(() => {});
+    }
+    return msg.reply(`new server ${parsed.guildId} approved — `
+      + 'the bots will stick there and get the setup prompt.');
+  }
+
+  if (!oldGuildId) return needGuild();
+
+  if (parsed.action === 'setinvite') {
+    if (!parsed.invite) {
+      return msg.reply(`usage: ${prefix}migrate setinvite <invite>`);
+    }
+    const result = await runner.setInvite({
+      requesterId, guildId: oldGuildId, invite: parsed.invite
+    });
+    if (!result.ok) return msg.reply(result.error);
+    const cfg = result.config;
+    return msg.reply(`invite set: ${cfg.inviteUrl}`
+      + (cfg.targetGuildId
+        ? ` (new server: ${cfg.targetGuildName ?? cfg.targetGuildId})`
+        : ' (new server id unresolved — auto-approves on bot '
+          + 'join via this invite)')
+      + `\nnext: ${prefix}migrate setmessage <message>, then `
+      + `${prefix}migrate preview`);
+  }
+
+  if (parsed.action === 'setmessage') {
+    if (!parsed.message) {
+      return msg.reply(
+        `usage: ${prefix}migrate setmessage <message>`);
+    }
+    const result = await runner.setMessage({
+      requesterId, guildId: oldGuildId, message: parsed.message
+    });
+    if (!result.ok) return msg.reply(result.error);
+    return msg.reply('message set. DM preview:\n'
+      + result.renderedMessage
+      + `\nnext: ${prefix}migrate preview, then dry-run`);
+  }
+
+  // preview | dry-run | startdm
+  const opts = {
+    requesterId, oldGuildId, invite: parsed.invite,
+    message: parsed.message
+  };
+  if (parsed.action === 'preview') {
+    const result = await runner.preview(opts);
+    if (!result.ok) return msg.reply(result.error);
+    const d = result.data;
+    const c = d.counts;
+    return msg.reply([
+      `migration preview — ${d.oldGuildName ?? d.oldGuildId} -> ${d.inviteUrl}`,
+      `members ${c.total}: ${c.humans} humans to DM · ${c.bots} bots (skipped) · ${c.admins} admins included · nobody is kicked or removed`,
+      `workers ${d.workers.length || 1} (${d.workers.map((w) => w.label).join(', ') || 'mother fallback'}) · ETA ~${d.etaSec}s at 1 DM/1.2s per bot`,
+      d.targetResolved
+        ? `new server resolved: ${d.targetGuildName ?? d.targetGuildId} — auto-approved on startdm`
+        : 'new server id not resolved from the invite — auto-approves when a bot joins via that invite, or approve-target',
+      `DM preview:\n${d.renderedMessage}`,
+      `next: ${prefix}migrate dry-run (sends nothing), then ${prefix}migrate startdm --confirm "${d.oldGuildName ?? ''}"`
+    ].join('\n'));
+  }
+  if (parsed.action === 'dry-run'
+    || (parsed.action === 'startdm' && !parsed.confirmName)) {
+    const result = await runner.createJob({ ...opts, dryRun: true });
+    if (!result.ok) return msg.reply(result.error);
+    return msg.reply('dry run complete — nothing was sent.\n'
+      + formatMigrationJob(result.job)
+      + `\nto really send: ${prefix}migrate startdm --confirm `
+      + `"${result.job.oldGuildName ?? ''}"`);
+  }
+  const result = await runner.createJob({
+    ...opts, dryRun: false, confirmName: parsed.confirmName
+  });
+  if (!result.ok) return msg.reply(result.error);
+  runner.start(result.jobId);
+  return msg.reply('startdm — DMing every human the new invite '
+    + `(no kicks). ${prefix}migrate status · stopdm anytime.\n`
+    + formatMigrationJob(result.job));
+}
+
+// Slash side (/migrate): same handler, ephemeral replies.
+// Subcommands mirror the Wrd verbs; addbot explains the private
+// token flows instead of taking a token in an option.
+export async function handleMigrateInteraction(i, deps = {}) {
+  const prefix = deps.prefix ?? config.prefix;
+  if (!i.guildId) {
+    return i.reply(ephemeralPayload(
+      'use /migrate in the old server.', 'migration'));
+  }
+  const sub = i.options?.getSubcommand?.() ?? 'help';
+  const str = (name) => i.options?.getString?.(name) ?? null;
+  const arg = {
+    setinvite: `setinvite ${str('invite') ?? ''}`,
+    setmessage: `setmessage ${str('message') ?? ''}`,
+    preview: 'preview',
+    'dry-run': 'dry-run',
+    startdm: str('confirm')
+      ? `startdm --confirm "${str('confirm')}"` : 'startdm',
+    stopdm: 'stopdm',
+    status: 'status',
+    bots: 'bots',
+    log: `log ${str('filter') ?? ''}`.trim(),
+    addbot: 'addbot',
+    help: 'help'
+  }[sub] ?? 'help';
+  const shim = {
+    guildId: i.guildId, guild: i.guild, member: i.member,
+    author: i.user,
+    delete: async () => {},
+    reply: (text) => i.reply(ephemeralPayload(
+      String(text).slice(0, 3900), 'migration'))
+  };
+  return handleMigrateCommand(shim, arg, { ...deps, prefix });
+}
+
 export async function route(msg) {
   const parsed = parseCommand(msg.content, config.prefix);
   if (!parsed) return;
@@ -2191,11 +2470,15 @@ export async function route(msg) {
   // also route for a guild owner/admin (the !setup wizard steps
   // must work for them; gate inside setup/aikey handlers, admin
   // check below for interact/channels, help is trimmed for
-  // non-bot-owners). Everything else stays bot-owner only, even
-  // if route() is reached without index.js gating first.
+  // non-bot-owners). !migrate routes for anyone but authorizes
+  // inside: bot owner OR verified owner of the old guild only.
+  // Everything else stays bot-owner only, even if route() is
+  // reached without index.js gating first.
   const isBotOwner = String(msg.author?.id) === String(config.ownerId);
   if (!isBotOwner
-    && !['help', 'setup', 'aikey', 'mybot', 'interact', 'channels'].includes(cmd)
+    && !['help', 'setup', 'aikey', 'mybot', 'interact', 'channels',
+      'migrate', 'setinvite', 'setmessage', 'startdm', 'stopdm',
+      'addbot'].includes(cmd)
     && !API_COMMANDS.includes(cmd)) {
     return undefined;
   }
@@ -2204,9 +2487,12 @@ export async function route(msg) {
     return msg.reply(SETUP_DENIED);
   }
   // Unapproved server: total silence for everyone but the bot
-  // owner (who needs !whitelist approve to work right here).
-  // The guild owner already got the access flow by DM on join.
-  if (!isBotOwner && msg.guildId && !guildApproved(state, msg.guildId)) {
+  // owner (who needs !whitelist approve to work right here) and
+  // !migrate (its own guild-owner check is the gate). The guild
+  // owner already got the access flow by DM on join.
+  if (!isBotOwner && !['migrate', 'setinvite', 'setmessage',
+    'startdm', 'stopdm', 'addbot'].includes(cmd) && msg.guildId
+    && !guildApproved(state, msg.guildId)) {
     return undefined;
   }
 
@@ -2244,6 +2530,19 @@ export async function route(msg) {
       await handleWhitelistCommand(msg, rest, {
         replyLines: (m, lines) => replyChunked(m, lines, 'whitelist')
       });
+      return undefined;
+
+    case 'migrate':
+      await handleMigrateCommand(msg, arg);
+      return undefined;
+
+    // Wrd top-level aliases for the migration verbs.
+    case 'setinvite':
+    case 'setmessage':
+    case 'startdm':
+    case 'stopdm':
+    case 'addbot':
+      await handleMigrateCommand(msg, `${cmd} ${arg}`.trim());
       return undefined;
 
     case 'whynot': {

@@ -39,6 +39,15 @@ const clamp = (v, lo, hi, fallback) => {
   return Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : fallback;
 };
 
+// Speaking rate defaults: 0.92x native pace (Piper
+// length_scale ~1.09) reads natural in VC; native rate read
+// rushed. Rate is clamped 0.7-1.25 per bot.
+export const DEFAULT_SPEECH_RATE = 0.92;
+export const clampSpeechRate = (v) => clamp(v, 0.7, 1.25, DEFAULT_SPEECH_RATE);
+// Piper length_scale: >1 slower, <1 faster. Inverse of rate.
+export const piperLengthScale = (rate) =>
+  clamp(1 / clampSpeechRate(rate), 0.8, 1.43, 1 / DEFAULT_SPEECH_RATE);
+
 export function normalizeSpeakEngineMode(value) {
   const mode = String(value ?? '').trim().toLowerCase();
   if (SPEAK_ENGINE_MODES.includes(mode)) return mode;
@@ -564,7 +573,7 @@ function piperWorker(piperBin, voice, spawnImpl) {
   if (w && !w.dead) return w;
   const proc = spawnImpl(piperBin, [
     '--model', voice.modelPath, '--json-input',
-    '--sentence_silence', '0.22', '--quiet'
+    '--sentence_silence', '0.35', '--quiet'
   ], { stdio: ['pipe', 'ignore', 'pipe'] });
   w = { proc, queue: Promise.resolve(), seq: 0, dead: false };
   proc.on('error', () => { w.dead = true; });
@@ -629,7 +638,9 @@ export async function synthesizeLocal(rawText, profile = {}, {
   const text = quality === 'fast'
     ? normalizeForSpeech(rawText) : shapeProsody(rawText);
   if (!text) throw new Error('nothing to say after normalization');
-  const rate = clamp(profile.rate, 0.6, 1.6, 1);
+  // Default slower natural pace; per-bot rate clamped to the
+  // human band (mirrors voice.js SPEECH_RATE_RANGE).
+  const rate = clamp(profile.rate, 0.7, 1.25, DEFAULT_SPEECH_RATE);
   const voices = discoverVoices({ voicesDir, fsImpl });
   const picked = voiceForBot(botId ?? profile.botId ?? 'jarvis',
     profile, voices, quality);
@@ -637,25 +648,35 @@ export async function synthesizeLocal(rawText, profile = {}, {
 
   if (picked && fileExists(piperBin, fsImpl)) {
     const { voice, speaker } = picked;
-    // Piper length_scale < 1 speaks faster. Energy nudges the
-    // generator noise: livelier bots vary a touch more.
-    const lengthScale = clamp(1 / rate, 0.62, 1.67, 1);
+    // Piper length_scale > 1 speaks slower (default rate
+    // 0.92 -> 1.087). Energy nudges the generator noise:
+    // livelier bots vary a touch more.
+    const lengthScale = piperLengthScale(rate);
     const noiseScale = clamp(
       0.55 + (profile.energy ?? 0.5) * 0.3, 0.4, 0.9, 0.667);
+    // The persistent worker's json-input carries no
+    // length_scale, so pristine audio is synthesized at
+    // native rate and voice.js applies the bot's rate via
+    // ffmpeg atempo (rateApplied:false). Its cache key must
+    // therefore NOT include lengthScale, and a cache hit must
+    // also report rateApplied:false — previously hits claimed
+    // rateApplied:true and skipped the atempo slow-down.
+    const usePersistent = quality === 'pristine' && fsImpl === fs
+      && spawnImpl === spawnProc;
     const key = createHash('sha256').update(
-      `piper|${quality}|${voice.id}|${speaker}|${lengthScale.toFixed(3)}|${text}`)
+      `piper|${quality}|${voice.id}|${speaker}|`
+      + `${usePersistent ? 'raw-rate' : lengthScale.toFixed(3)}|${text}`)
       .digest('hex');
     const cached = useCache ? cacheGet(key) : null;
     if (cached) {
       return {
         buf: cached, format: 'wav', engine: 'piper',
         voice: voice.id, speaker, cached: true,
-        rateApplied: true, ms: Date.now() - startedAt
+        rateApplied: !usePersistent, ms: Date.now() - startedAt
       };
     }
     try {
-      if (quality === 'pristine' && fsImpl === fs
-        && spawnImpl === spawnProc) {
+      if (usePersistent) {
         const buf = await synthPersistent(
           piperBin, voice, speaker, text, { timeoutMs });
         if (useCache) cacheSet(key, buf);
@@ -670,7 +691,7 @@ export async function synthesizeLocal(rawText, profile = {}, {
         '--speaker', String(speaker),
         '--length_scale', lengthScale.toFixed(3),
         '--noise_scale', noiseScale.toFixed(3),
-        '--sentence_silence', quality === 'pristine' ? '0.22' : '0.16',
+        '--sentence_silence', quality === 'pristine' ? '0.35' : '0.28',
         '--output_file', '-',
         '--quiet'
       ], text, { spawnImpl, timeoutMs });
@@ -692,7 +713,7 @@ export async function synthesizeLocal(rawText, profile = {}, {
   // eSpeak NG fallback: robotic but instant and tiny. Pitch maps
   // to its -p (0-99, default 50); rate to words-per-minute.
   if (espeakKnown !== false) {
-    const wpm = Math.round(clamp(165 * rate, 90, 320, 165));
+    const wpm = Math.round(clamp(165 * rate, 90, 320, 152));
     const pitch = Math.round(clamp(
       50 + (clamp(profile.pitch, 0.5, 1.8, 1) - 1) * 55, 0, 99, 50));
     const lang = String(profile.lang ?? 'en-US').toLowerCase();

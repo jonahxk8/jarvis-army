@@ -375,6 +375,45 @@ export const COMMAND_CATALOG = Object.freeze([
     args: [A('mode', 'Mode', 'select',
       { options: ['list', 'approve', 'deny', 'remove'] }),
       A('server', 'Server', 'server')] },
+  { id: 'migrate', name: '!migrate / /migrate', group: 'Access',
+    desc: 'Invite-DM campaign: DM members the new server invite '
+      + '(no kicks; dry-run first; Migration page has the flow)',
+    usage: '!migrate setinvite <invite> · setmessage <msg> · '
+      + 'preview|dry-run · startdm --confirm "<exact old server '
+      + 'name>" · stopdm · status · bots · log [sent|skipped|'
+      + 'failed] · addbot · help',
+    template: '!migrate {mode} {invite} {message}',
+    args: [A('mode', 'Mode', 'select',
+      { options: ['help', 'status', 'preview', 'dry-run',
+        'setinvite', 'setmessage', 'bots', 'log', 'pause',
+        'resume', 'stopdm', 'addbot'] }),
+      A('invite', 'New server invite (setinvite/preview)', 'text'),
+      A('message', 'DM message ({invite} {server} {user})',
+        'textarea')] },
+  { id: 'setinvite', name: '!setinvite', group: 'Access',
+    desc: 'Migration: set the new server invite for this server',
+    usage: '!setinvite <invite>',
+    template: '!setinvite {invite}',
+    args: [A('invite', 'New server invite', 'text', req)] },
+  { id: 'setmessage', name: '!setmessage', group: 'Access',
+    desc: 'Migration: set the invite DM message (invite auto-appended)',
+    usage: '!setmessage <message>',
+    template: '!setmessage {message}',
+    args: [A('message', 'DM message', 'textarea', req)] },
+  { id: 'startdm', name: '!startdm', group: 'Access',
+    desc: 'Migration: start the invite-DM campaign '
+      + '(no confirm = dry run, sends nothing)',
+    usage: '!startdm --confirm "<exact old server name>"',
+    template: '!startdm {confirm}',
+    args: [A('confirm', 'Confirm: --confirm "Exact Server Name"',
+      'text')] },
+  { id: 'stopdm', name: '!stopdm', group: 'Access',
+    desc: 'Migration: stop the invite-DM campaign now',
+    usage: '!stopdm', template: '!stopdm', args: [] },
+  { id: 'addbot', name: '!addbot', group: 'Access',
+    desc: 'Migration workers: how to add army bots (never paste '
+      + 'a token in chat)',
+    usage: '!addbot', template: '!addbot', args: [] },
 
   // --- Free APIs (anyone, no keys; src/free-apis.js) ----------------
   { id: 'weather', name: '!weather', group: 'Free APIs',
@@ -523,7 +562,9 @@ const DANGEROUS = [
   /^!backup\s+(restore|confirm)\b/,
   /^!whitelist\s+(deny|remove)\b/,
   /^!group\s+delete\b/, /^!preset\s+(delete|remove)\b/,
-  /^!mybot\s+remove\b/, /^!channels\s+clear\b/
+  /^!mybot\s+remove\b/, /^!channels\s+clear\b/,
+  /^!migrate\s+(startdm|execute|start|run)\b.*--confirm\b/,
+  /^!startdm\b.*--confirm\b/
 ];
 export function isDangerousCommand(line, prefix = '!') {
   let text = String(line ?? '').trim().toLowerCase();

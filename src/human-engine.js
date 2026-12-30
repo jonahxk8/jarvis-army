@@ -8,6 +8,9 @@
 import { analyzeDiscourse } from './discourse.js';
 import { composeResponse, isBannedLine } from './composer.js';
 import { textureParts } from './human-texture.js';
+import {
+  analyzeTurnUnderstanding, understandingReply, SEMANTIC_TO_COMPOSER
+} from './understanding-bridge.js';
 
 const INTENT = {
   'question-factual': 'factual',
@@ -111,6 +114,71 @@ export function humanReply(rec, rich, opts = {}) {
       silence: true, cleanAnswer: false, discourse, plan: null
     };
   }
+  // Understanding bridge (directed turns only): knowledge /
+  // thread reasoning / negation / temporal / instruction
+  // constraints / clarification / honest uncertainty. Anything
+  // it cannot settle returns null and the composer answers.
+  let analysis = null;
+  if (effectiveDirected || rich.isDM) {
+    try {
+      analysis = analyzeTurnUnderstanding({
+        text: cleanText,
+        recentLines: rich.recentLines ?? [],
+        botNames: rich.names ?? [rec?.label].filter(Boolean),
+        speakerName: rich.speakerName ?? null,
+        now: rich.now ?? Date.now(),
+        discourse
+      });
+      const understood = understandingReply({
+        text: cleanText,
+        recentLines: rich.recentLines ?? [],
+        botNames: rich.names ?? [rec?.label].filter(Boolean),
+        speakerName: rich.speakerName ?? null,
+        now: rich.now ?? Date.now(),
+        discourse,
+        rng: typeof opts.rng === 'function' ? opts.rng : Math.random,
+        analysis
+      });
+      if (understood?.text && !isBannedLine(understood.text)) {
+        // Factual bridge answers get the same clean-but-casual
+        // texture composer factual answers always had. Code and
+        // format-constrained answers stay verbatim.
+        const constrained = (understood.understanding?.constraints ?? [])
+          .length > 0;
+        const textured = !constrained
+          && ['fact', 'math', 'translation', 'thread', 'temporal',
+            'negation'].includes(understood.style)
+          ? textureParts([understood.text], {
+            profile: rich.profile, mode: 'factual', act: 'answer',
+            rng: typeof opts.rng === 'function' ? opts.rng : Math.random,
+            allowSplit: false,
+            preserve: [rich.speakerName].filter(Boolean)
+          })
+          : understood.parts;
+        return {
+          text: textured.join(' '),
+          parts: textured,
+          category: understood.category ?? 'factQuestion',
+          style: understood.style ?? 'answer',
+          source: 'human-engine',
+          archetype: rich.profile?.archetype ?? null,
+          confidence: understood.confidence ?? 0.85,
+          cleanAnswer: understood.cleanAnswer !== false,
+          silence: false,
+          discourse,
+          plan: {
+            act: understood.category === 'questionBack' ? 'ask' : 'answer',
+            subtype: understood.style ?? null
+          },
+          understanding: understood.understanding ?? null,
+          semantic: analysis.semantic
+            ? { intent: analysis.semantic.intent,
+              confidence: analysis.semantic.confidence }
+            : null
+        };
+      }
+    } catch { analysis = null; /* bridge never breaks replies */ }
+  }
   const options = choiceOptions(cleanText);
   // Last thing the human said before this turn, so a bare
   // follow-up ("should i stop inviting him", "that was funny
@@ -139,9 +207,7 @@ export function humanReply(rec, rich, opts = {}) {
   const answer = discourse.guidance?.suggestedReply
     ?? discourse.answerability?.fact ?? null;
   const stancePolarity = discourse.stance?.polarity;
-  const composed = composeResponse({
-    text,
-    intent: discourse.speechAct === 'advice' ? 'advice'
+  let composerIntent = discourse.speechAct === 'advice' ? 'advice'
       : discourse.speechAct === 'story' ? 'story'
       // Detail continuation of a vent/story ("thats the second
       // time this month" after the car vent) stays in that mode
@@ -167,11 +233,39 @@ export function humanReply(rec, rich, opts = {}) {
         && (discourse.stance?.polarity !== 'neutral'
           || /\b(clears|better|worse|overrated|underrated|best|worst|trash|elite|goated|washed|fell off)\b/i.test(text))
         ? 'opinion'
-        : (INTENT[discourse.speechAct] ?? 'statement'),
+        : (INTENT[discourse.speechAct] ?? 'statement');
+  // Semantic fallback: discourse generic (statement/reaction/ack)
+  // or low-confidence, but the semantic classifier is sure
+  // (>= 0.35) — trust its intent for the composer move. This is
+  // what catches paraphrased greetings/farewells/thanks/vents
+  // the discourse patterns miss.
+  const discourseGeneric = ['statement', 'reaction', 'empty', 'ack']
+    .includes(discourse.speechAct) || (discourse.confidence ?? 1) < 0.6;
+  if (analysis?.semantic && discourseGeneric
+    && analysis.semantic.confidence >= 0.35) {
+    const mapped = SEMANTIC_TO_COMPOSER[analysis.semantic.intent];
+    // Social moves (greeting/farewell/thanks/apology) at high
+    // semantic confidence override even an opinion-shaped
+    // composer intent; everything else only overrides the
+    // generic statement/ack/react fallbacks.
+    const socialOverride = ['greeting', 'farewell', 'thanks', 'apology']
+        .includes(analysis.semantic.intent)
+      && analysis.semantic.confidence >= 0.55
+      && ['statement', 'ack', 'react', 'opinion'].includes(composerIntent);
+    if (mapped && mapped !== composerIntent
+      && (socialOverride
+        || ['statement', 'ack', 'react'].includes(composerIntent))) {
+      composerIntent = mapped;
+    }
+  }
+  const composed = composeResponse({
+    text,
+    intent: composerIntent,
     // Follow-ups/challenges reference the carried topic without
     // naming it ("why tho", "prove it", "and him?"); thread
     // carry is stale-guarded in discourse.
     topic: discourse.topic
+      ?? analysis?.resolvedTopic
       ?? (['challenge', 'follow-up', 'hypothetical']
           .includes(discourse.speechAct)
         ? discourse.thread?.carryTopic ?? opts.topic
@@ -233,12 +327,29 @@ export function humanReply(rec, rich, opts = {}) {
     composed.text = jokes[Math.floor(rng() * jokes.length) % jokes.length];
     composed.parts = [composed.text];
   }
-  // Greeting replies must read as greetings.
-  if (discourse.speechAct === 'greeting'
+  // Greeting replies must read as greetings (discourse or
+  // semantic-fallback greeting alike).
+  if ((discourse.speechAct === 'greeting' || composerIntent === 'greeting')
     && !/\b(yo|hey|hi|hello|sup|wsg|whats up|whats good|gm|gn|morning|night|u good|wyd)\b/i
       .test(composed.text)) {
     const greet = ['yo', 'hey', 'whats good', 'yo whats up', 'hey, u good'];
     composed.text = greet[Math.floor(rng() * greet.length) % greet.length];
+    composed.parts = [composed.text];
+  }
+  // Farewell / thanks replies must read as such when the
+  // semantic fallback supplied the intent.
+  if (composerIntent === 'farewell'
+    && !/\b(later|bye|night|peace|see u|see you|gn|goodnight|catch u)\b/i
+      .test(composed.text)) {
+    const bye = ['later', 'peace', 'see u', 'catch u later'];
+    composed.text = bye[Math.floor(rng() * bye.length) % bye.length];
+    composed.parts = [composed.text];
+  }
+  if (composerIntent === 'thanks'
+    && !/\b(anytime|ofc|np|no problem|yeah|bet|thanks|thank|fr|real|good|nice|love)\b/i
+      .test(composed.text)) {
+    const welcome = ['anytime', 'ofc', 'np', 'yeah anytime'];
+    composed.text = welcome[Math.floor(rng() * welcome.length) % welcome.length];
     composed.parts = [composed.text];
   }
   // Opinion/react replies anchor to the topic, not a bare pronoun.
@@ -294,7 +405,22 @@ export function humanReply(rec, rich, opts = {}) {
     cleanAnswer,
     silence: false,
     discourse,
-    plan: composed.plan ?? null
+    plan: composed.plan ?? null,
+    understanding: analysis ? {
+      semantic: analysis.semantic
+        ? { intent: analysis.semantic.intent,
+          confidence: analysis.semantic.confidence }
+        : null,
+      resolvedRefs: analysis.resolvedRefs,
+      resolvedTopic: analysis.resolvedTopic,
+      unresolved: analysis.unresolved,
+      kind: null,
+      constraints: []
+    } : null,
+    semantic: analysis?.semantic
+      ? { intent: analysis.semantic.intent,
+        confidence: analysis.semantic.confidence }
+      : null
   };
 }
 
