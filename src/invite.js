@@ -84,12 +84,17 @@ export const PERMISSION_BITS = Object.freeze({
   SendMessagesInThreads: {
     bit: bit(38),
     why: 'reply inside threads, not just top-level channels'
+  },
+  ViewAuditLog: {
+    bit: bit(7),
+    why: 'see who added the bot so setup/access instructions '
+      + 'DM the right person'
   }
 });
 
 const CHAT_BITS = [
   'ViewChannel', 'SendMessages', 'EmbedLinks', 'ReadMessageHistory',
-  'AddReactions', 'SendMessagesInThreads'
+  'AddReactions', 'SendMessagesInThreads', 'ViewAuditLog'
 ];
 
 export const INVITE_PERMISSION_NAMES = Object.freeze({

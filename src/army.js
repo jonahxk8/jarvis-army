@@ -13,8 +13,10 @@ import {
 } from './chat.js';
 import { saveState, state } from './state.js';
 import {
-  leaveDmDue, markAutoLeft, markLeaveDm, registerGuildJoin
+  claimJoinDm, markAutoLeft, registerGuildJoin
 } from './whitelist.js';
+import { joinDmRecipients, resolveInviter } from './inviter.js';
+import { botAllowedInGuild, isScopedBot } from './mybot.js';
 import { accessPayload } from './access.js';
 import { logEvent } from './logging.js';
 import { systemEnabled, voiceGate } from './v3.js';
@@ -29,6 +31,13 @@ import {
 } from './alive.js';
 
 export const live = new Map();
+
+// index.js registers this: army-bot join into an approved guild
+// where mother is present -> setup DM to inviter + owner.
+let guildJoinPromptHook = null;
+export function setGuildJoinPromptHook(fn) {
+  guildJoinPromptHook = typeof fn === 'function' ? fn : null;
+}
 const spawning = new Set();
 
 const intentBits = (tier) =>
@@ -254,6 +263,15 @@ export async function spawn(rec, retries = 3) {
       // leaves at once; mother DMs the guild owner the access
       // flow and leaves too. Approved/pre-approved guilds stay.
       client.on(Events.GuildCreate, (guild) => {
+        // Bring-your-own bot outside its home server: leave at
+        // once, no registration, no DM — it only exists there.
+        if (isScopedBot(rec) && !botAllowedInGuild(rec, guild.id)) {
+          logEvent('mybot-scope-leave', {
+            bot: rec.label, detail: `guild ${guild.id} not its home`
+          });
+          guild.leave?.().catch(() => {});
+          return;
+        }
         refreshBotIdentity(client, rec, { guildId: guild.id });
         try {
           const result = registerGuildJoin(state, guild, {
@@ -266,23 +284,45 @@ export async function spawn(rec, retries = 3) {
               detail: `guild ${guild.id} via army join`
             });
           }
+          if (!result.leave && result.status === 'approved'
+            && !isScopedBot(rec) && guildJoinPromptHook) {
+            Promise.resolve(guildJoinPromptHook({
+              guild, rec, client
+            })).catch((e) => log.warn('army-join setup', e.message));
+          }
           if (result.leave && guild.leave) {
-            // Access DM to the guild owner before leaving
-            // (claimed via the shared throttle so mother + army
-            // never double-DM; covers army-only guilds).
-            const dm = leaveDmDue(state, guild.id)
-              ? (markLeaveDm(state, guild.id), saveState(),
-                client.users.fetch(guild.ownerId)
-                  .then((owner) => owner?.send({
-                    ...accessPayload({
-                      ownerId: config.ownerId, status: result.status,
-                      guildName: guild.name ?? null,
-                      forceClassic: true
-                    }),
-                    allowedMentions: { parse: [] }
-                  }))
-                  .catch(() => null))
-              : Promise.resolve(null);
+            // Access DM to the inviter (audit log) + guild
+            // owner before leaving, deduped and claimed 1h
+            // per guild + person so mother + army racing the
+            // join never double-DM anyone; covers army-only
+            // guilds. Audit unavailable = owner only.
+            const dm = (async () => {
+              const inviter = await resolveInviter(guild, {
+                botId: client.user?.id ?? rec.discordId ?? null
+              }).catch(() => null);
+              const owner = guild.ownerId
+                ? await client.users.fetch(guild.ownerId)
+                  .catch(() => null)
+                : null;
+              const recipients = joinDmRecipients({ inviter, owner })
+                .filter((r) => r.user?.send)
+                .filter((r) => claimJoinDm(state, guild.id, r.id,
+                  { kind: 'leave' }));
+              if (!recipients.length) return null;
+              saveState();
+              const payload = {
+                ...accessPayload({
+                  ownerId: config.ownerId, status: result.status,
+                  guildName: guild.name ?? null,
+                  forceClassic: true, hideInvite: true
+                }),
+                allowedMentions: { parse: [] }
+              };
+              for (const recipient of recipients) {
+                await recipient.user.send(payload).catch(() => null);
+              }
+              return null;
+            })().catch(() => null);
             dm.finally(() => guild.leave()
               .then(() => {
                 markAutoLeft(state, guild.id, Date.now(),
@@ -334,6 +374,15 @@ export async function spawn(rec, retries = 3) {
         refreshBotIdentity(client, rec);
         getPlayer(client.user.id);
         live.set(rec.id, client);
+        // Scoped own bot: leave any guild that is not its home
+        // (added elsewhere while offline, scope changed, ...).
+        if (isScopedBot(rec)) {
+          for (const guild of client.guilds.cache.values()) {
+            if (!botAllowedInGuild(rec, guild.id)) {
+              guild.leave?.().catch(() => {});
+            }
+          }
+        }
         registerBot(client, rec);
         registerArmyBotIds([client.user.id]);
         // Health alerts: a clean spawn resolves death/token issues.

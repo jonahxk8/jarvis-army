@@ -235,7 +235,8 @@ test('promptGuildOwner DMs owner once, falls back to system channel', async () =
     ...deps, now: 1000, botOwnerId: '763299524789141525',
     ownerProfile: { id: '763299524789141525', username: 'jiah', avatarUrl: null }
   });
-  assert.deepEqual(first, { prompted: true, via: 'dm' });
+  assert.equal(first.prompted, true);
+  assert.equal(first.via, 'dm');
   // One DM: sleek setup embed only, no text wall.
   assert.equal(dms[0].content, undefined);
   const promptJson = JSON.stringify(dms[0]);
@@ -265,7 +266,8 @@ test('promptGuildOwner DMs owner once, falls back to system channel', async () =
   };
   const fallback = await promptGuildOwner(closedDms,
     { ...deps, now: 5000, lastPromptAt: 0 });
-  assert.deepEqual(fallback, { prompted: true, via: 'system-channel' });
+  assert.equal(fallback.prompted, true);
+  assert.equal(fallback.via, 'system-channel');
   assert.equal(posted.length, 1);
 });
 

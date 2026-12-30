@@ -168,6 +168,12 @@ for (const b of state.bots) {
   // Per-bot on-duty schedule (v3.2.0): null = always on duty.
   // Garbage/hand-edited values normalize back to null.
   b.schedule = normalizeSchedule(b.schedule ?? null);
+  // Bring-your-own bots (v3.7.5): scopeGuildId pins the bot to
+  // one server (null = global pool); addedBy is who supplied it.
+  b.scopeGuildId = /^\d{5,25}$/.test(String(b.scopeGuildId ?? ''))
+    ? String(b.scopeGuildId) : null;
+  b.addedBy = /^\d{5,25}$/.test(String(b.addedBy ?? ''))
+    ? String(b.addedBy) : null;
 }
 const save = () => saveJson('tokens.json', state);
 
@@ -193,7 +199,7 @@ export const store = {
     : undefined),
   has: (token) => state.bots.some((b) => b.token === token),
 
-  add({ token, label }) {
+  add({ token, label, scopeGuildId = null, addedBy = null }) {
     if (this.has(token)) throw new Error('token already in pool');
     const rec = {
       id: `b${crypto.randomBytes(5).toString('hex')}`,
@@ -210,7 +216,11 @@ export const store = {
       // voice null = seeded voice profile until owner overrides.
       discordUsername: null, discordDisplayName: null,
       nicknamesByGuild: {}, voice: null, schedule: null,
-      discordId: null, lastError: null
+      discordId: null, lastError: null,
+      scopeGuildId: /^\d{5,25}$/.test(String(scopeGuildId ?? ''))
+        ? String(scopeGuildId) : null,
+      addedBy: /^\d{5,25}$/.test(String(addedBy ?? ''))
+        ? String(addedBy) : null
     };
     state.bots.push(rec); save(); return rec;
   },

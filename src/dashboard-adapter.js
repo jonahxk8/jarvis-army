@@ -162,6 +162,10 @@ export function createDashboardAdapter({
         botsPresent: (Array.isArray(s.botsPresent) ? s.botsPresent : [])
           .filter((b) => typeof b === 'string' && b.trim())
           .map((b) => b.trim().slice(0, 64)).slice(0, 50),
+        botIdsPresent: (Array.isArray(s.botIdsPresent)
+          ? s.botIdsPresent : [])
+          .filter((b) => typeof b === 'string' && b.trim())
+          .map((b) => b.trim().slice(0, 64)).slice(0, 50),
         channels: (Array.isArray(s.channels) ? s.channels : [])
           .slice(0, MAX_CHANNELS_PER_SERVER)
           .filter((c) => c && c.id != null)
@@ -284,7 +288,8 @@ export function createDashboardAdapter({
           id: key, name: null, avatarUrl: null,
           familiarity: 'stranger', receipts: 0, anger: 0,
           grudge: false, lastSeenAt: null,
-          glazingDerived: 0, crashoutsDerived: 0
+          glazingDerived: 0, crashoutsDerived: 0,
+          guildIds: new Set()
         });
       }
       return rows.get(key);
@@ -292,14 +297,16 @@ export function createDashboardAdapter({
     for (const server of serverList) {
       for (const user of server.users ?? []) {
         const r = row(user.id);
+        r.guildIds.add(String(server.id));
         r.name ??= user.name;
         r.avatarUrl ??= user.avatarUrl;
       }
     }
     for (const [key, person] of Object.entries(state.people ?? {})) {
       if (!person || typeof person !== 'object') continue;
-      const [, userId] = splitKey(key);
+      const [guildId, userId] = splitKey(key);
       const r = row(userId);
+      if (guildId) r.guildIds.add(String(guildId));
       r.name ??= typeof person.name === 'string' ? person.name : null;
       if (Number.isFinite(person.lastSeen)) {
         r.lastSeenAt = Math.max(r.lastSeenAt ?? 0, person.lastSeen);
@@ -320,8 +327,9 @@ export function createDashboardAdapter({
     }
     for (const [key, person] of
       Object.entries(state.receipts?.people ?? {})) {
-      const [, userId] = splitKey(key);
+      const [guildId, userId] = splitKey(key);
       const r = row(userId);
+      if (guildId) r.guildIds.add(String(guildId));
       r.name ??= typeof person?.name === 'string' ? person.name : null;
       const items = Array.isArray(person?.items) ? person.items : [];
       r.receipts += items.length;
@@ -360,6 +368,7 @@ export function createDashboardAdapter({
         const stats = normalizeUserStats(state.userStats?.[r.id]);
         return {
           id: r.id,
+          guildIds: [...r.guildIds],
           name: r.name ?? 'someone',
           avatarUrl: r.avatarUrl,
           familiarity: r.familiarity,
@@ -682,7 +691,7 @@ export function createDashboardAdapter({
     const stats = statsToday();
     return {
       meta: {
-        version: process.env.npm_package_version || '3.7.4',
+        version: process.env.npm_package_version || '3.7.5',
         uptimeSec: Math.floor(process.uptime())
       },
       servers: serverList,
@@ -730,6 +739,10 @@ export function createDashboardAdapter({
           schedule: rec.schedule ? formatSchedule(rec.schedule) : null,
           pitch: rec.pitch ?? null,
           online: live.has(rec.id),
+          guildIds: serverList
+            .filter((s) => (s.botIdsPresent ?? []).includes(rec.id))
+            .map((s) => s.id),
+          scopeGuildId: rec.scopeGuildId ?? null,
           asleep: asleep.has(rec.id),
           inVoice: voiceIds.has(rec.id),
           personality: {

@@ -704,6 +704,10 @@ export function sanitizeSettings(raw) {
         botsPresent: (Array.isArray(server.botsPresent)
           ? server.botsPresent : [])
           .map((b) => cleanString(b, 64)).filter(Boolean).slice(0, 50),
+        botIdsPresent: (Array.isArray(server.botIdsPresent)
+          ? server.botIdsPresent : [])
+          .map((b) => String(b))
+          .filter((b) => BOT_ID_RE.test(b)).slice(0, 50),
         channels
       });
     }
@@ -765,6 +769,11 @@ export function sanitizeSettings(raw) {
         pitch: Number.isFinite(Number(bot.pitch))
           ? Math.min(2, Math.max(0.5, Number(bot.pitch))) : null,
         online: Boolean(bot.online),
+        guildIds: (Array.isArray(bot.guildIds) ? bot.guildIds : [])
+          .map((g) => String(g))
+          .filter((g) => DISCORD_ID_RE.test(g)).slice(0, 50),
+        scopeGuildId: DISCORD_ID_RE.test(String(bot.scopeGuildId ?? ''))
+          ? String(bot.scopeGuildId) : null,
         asleep: Boolean(bot.asleep),
         inVoice: Boolean(bot.inVoice),
         personality: sanitizePersonality(bot.personality)
@@ -820,6 +829,9 @@ export function sanitizeSettings(raw) {
       out.users.push({
         id: String(user.id),
         name: cleanString(user.name, 80) ?? 'someone',
+        guildIds: (Array.isArray(user.guildIds) ? user.guildIds : [])
+          .map((g) => String(g))
+          .filter((g) => DISCORD_ID_RE.test(g)).slice(0, 50),
         avatarUrl: cleanCdnUrl(user.avatarUrl),
         familiarity: typeof user.familiarity === 'string'
           ? cleanString(user.familiarity, 40)
@@ -1092,6 +1104,8 @@ export function sanitizeLogs(raw, { level = null, n = 100 } = {}) {
       level: entryLevel,
       kind: entry.kind == null ? 'event' : redactText(entry.kind, 80),
       bot: entry.bot == null ? null : redactText(entry.bot, 80),
+      guildId: DISCORD_ID_RE.test(String(entry.guildId ?? ''))
+        ? String(entry.guildId) : null,
       detail
     });
   }
@@ -1696,6 +1710,13 @@ border:1px solid var(--line2);border-radius:12px;padding:5px 6px 5px 8px;min-hei
 .server-picker select{background:transparent;border:0;min-height:0;padding:4px 2px;
 font-weight:600;font-size:14px;max-width:190px}
 .server-picker select:focus{box-shadow:none}
+.server-context{display:flex;align-items:center;gap:12px;flex-wrap:wrap;
+background:linear-gradient(180deg,var(--panel2),var(--panel));
+border:1px solid var(--line);border-radius:var(--radius);
+padding:12px 16px;margin-bottom:16px}
+.server-context .sc-name{font-weight:700;font-size:15px}
+.server-context .sc-meta{color:var(--muted);font-size:12.5px}
+.server-context .sc-spacer{flex:1}
 .status-pill{display:flex;align-items:center;gap:8px;background:var(--panel);
 border:1px solid var(--line);border-radius:999px;padding:8px 13px;font-size:12.5px;
 color:var(--muted);white-space:nowrap;font-weight:550}
@@ -2461,6 +2482,80 @@ function serverById(id) {
   return serversList().filter(function (s) { return s.id === id; })[0] || null;
 }
 function guildCfg(id) { return (S.guilds || {})[id] || {}; }
+// Per-server scoping: these pages always show ONE server (the
+// picker auto-selects instead of offering All). Overview and
+// Servers keep All; Bots/Personalities/Invite/Religion/Free AI
+// are army-wide by nature and also allow All.
+var SCOPED_PAGES = { users: 1, chat: 1, takeover: 1, live: 1,
+  voice: 1, groups: 1, settings: 1, logs: 1 };
+function pageScoped() { return Boolean(SCOPED_PAGES[PAGE]); }
+function whitelistStatusOf(id) {
+  var rows = (S.whitelist && S.whitelist.servers) || [];
+  for (var i = 0; i < rows.length; i++) {
+    if (rows[i].guildId === id) return rows[i].status || 'unknown';
+  }
+  return 'unknown';
+}
+function defaultServerId() {
+  var servers = serversList();
+  var pick = servers.filter(function (srv) {
+    return srv.motherPresent !== false
+      && whitelistStatusOf(srv.id) === 'approved';
+  })[0] || servers.filter(function (srv) {
+    return srv.motherPresent !== false;
+  })[0] || servers[0];
+  return pick ? pick.id : null;
+}
+function persistUi() {
+  try {
+    localStorage.setItem('jarvis-server', SERVER);
+    localStorage.setItem('jarvis-page', PAGE);
+  } catch (e) { /* private mode: selection just will not stick */ }
+}
+function restoreUi() {
+  try {
+    var page = localStorage.getItem('jarvis-page');
+    if (page && PAGE_TITLES[page]) PAGE = page;
+    var server = localStorage.getItem('jarvis-server');
+    if (server) SERVER = server;
+  } catch (e) { /* ignore */ }
+}
+function ensureServerScope() {
+  if (SERVER !== 'all' && !serverById(SERVER)) SERVER = 'all';
+  if (pageScoped() && SERVER === 'all') {
+    var fallback = defaultServerId();
+    if (fallback) SERVER = fallback;
+  }
+  persistUi();
+}
+function scopedUsers() {
+  var users = S.users || [];
+  if (SERVER === 'all') return users;
+  return users.filter(function (u) {
+    return (u.guildIds || []).indexOf(SERVER) >= 0;
+  });
+}
+function serverContextBar() {
+  var current = SERVER === 'all' ? null : serverById(SERVER);
+  if (!current) return null;
+  var bar = el('div', 'server-context');
+  bar.appendChild(avatarEl(current.name, current.iconUrl, 40, true));
+  var text = el('div');
+  text.appendChild(el('div', 'sc-name', current.name));
+  var status = whitelistStatusOf(current.id);
+  var bits = [fmtNum(current.memberCount) + ' members',
+    visibleChannels('text').length + ' text channels',
+    (current.botsPresent || []).length + ' bots in'];
+  if (current.motherPresent === false) bits.push('mother not in');
+  text.appendChild(el('div', 'sc-meta', bits.join(' \\u00b7 ')));
+  bar.appendChild(text);
+  bar.appendChild(el('span', 'sc-spacer'));
+  bar.appendChild(badge(status,
+    status === 'approved' ? 'green'
+      : status === 'pending' ? 'amber'
+      : status === 'denied' ? 'red' : ''));
+  return bar;
+}
 function accessOf(guildId) {
   return guildCfg(guildId).channelAccess
     || { mode: 'all', text: [], voice: [], blacklist: [] };
@@ -3109,6 +3204,7 @@ function goPage(page, anchor) {
   if (page !== 'live' && typeof lvStopPoll === 'function') lvStopPoll();
   if (page !== 'live' && typeof lvExitFull === 'function') lvExitFull();
   PAGE = page;
+  persistUi();
   PENDING_ANCHOR = anchor || null;
   render();
   if (!anchor) window.scrollTo(0, 0);
@@ -3149,23 +3245,27 @@ function renderHeader() {
   var picker = document.getElementById('server-picker');
   picker.textContent = '';
   var servers = serversList();
-  if (SERVER !== 'all' && !serverById(SERVER)) SERVER = 'all';
+  ensureServerScope();
   var current = SERVER === 'all' ? null : serverById(SERVER);
   picker.appendChild(avatarEl(current ? current.name : 'All servers',
     current ? current.iconUrl : null, 30, true));
   var sel = document.createElement('select');
   sel.setAttribute('aria-label', 'Server');
-  var allOpt = el('option', '', 'All servers');
-  allOpt.value = 'all';
-  if (SERVER === 'all') allOpt.selected = true;
-  sel.appendChild(allOpt);
+  if (!pageScoped()) {
+    var allOpt = el('option', '', 'All servers');
+    allOpt.value = 'all';
+    if (SERVER === 'all') allOpt.selected = true;
+    sel.appendChild(allOpt);
+  }
   servers.forEach(function (srv) {
     var o = el('option', '', srv.name);
     o.value = srv.id;
     if (srv.id === SERVER) o.selected = true;
     sel.appendChild(o);
   });
-  sel.onchange = function () { SERVER = sel.value; render(); };
+  sel.onchange = function () {
+    SERVER = sel.value; persistUi(); render();
+  };
   picker.appendChild(sel);
 
   var st = S.status || {};
@@ -3202,6 +3302,9 @@ function render() {
     servers: pageServers, invite: pageInvite,
     religion: pageReligion, ai: pageAi, logs: pageLogs, settings: pageSettings
   };
+  var contextBar = (pageScoped() || PAGE === 'overview')
+    ? serverContextBar() : null;
+  if (contextBar) main.appendChild(contextBar);
   (builders[PAGE] || pageOverview)(main);
   if (PENDING_ANCHOR) {
     var target = main.querySelector(
@@ -3426,8 +3529,12 @@ function pageBots(main) {
     if (list) { list.textContent = ''; fillBotList(list); }
   }));
   var filters = el('div', 'chips');
-  [['all', 'All'], ['online', 'Online'], ['asleep', 'Asleep'],
-   ['offline', 'Offline'], ['voice', 'In voice']].forEach(function (pair) {
+  var filterPairs = [['all', 'All'], ['online', 'Online'],
+    ['asleep', 'Asleep'], ['offline', 'Offline'], ['voice', 'In voice']];
+  if (SERVER !== 'all') {
+    filterPairs.splice(1, 0, ['in-server', 'In this server']);
+  }
+  filterPairs.forEach(function (pair) {
     var chip = el('button',
       'chip' + (BOT_FILTER === pair[0] ? ' on' : ''), pair[1]);
     chip.onclick = function () { BOT_FILTER = pair[0]; render(); };
@@ -3450,8 +3557,18 @@ function fillBotList(list) {
     if (BOT_FILTER === 'asleep') return bot.asleep;
     if (BOT_FILTER === 'offline') return !bot.online;
     if (BOT_FILTER === 'voice') return bot.inVoice;
+    if (BOT_FILTER === 'in-server') {
+      return (bot.guildIds || []).indexOf(SERVER) >= 0;
+    }
     return true;
   });
+  if (SERVER !== 'all') {
+    shown.sort(function (a, b) {
+      var ai = (a.guildIds || []).indexOf(SERVER) >= 0 ? 0 : 1;
+      var bi = (b.guildIds || []).indexOf(SERVER) >= 0 ? 0 : 1;
+      return ai - bi;
+    });
+  }
   if (!shown.length) {
     list.appendChild(emptyState('bots', 'No bots match',
       bots().length ? 'Try a different search or filter.'
@@ -3477,6 +3594,16 @@ function botCard(bot) {
 
   var badges = el('div', 'bot-badges');
   badges.appendChild(badge(status.label, status.cls));
+  if (SERVER !== 'all') {
+    badges.appendChild((bot.guildIds || []).indexOf(SERVER) >= 0
+      ? badge('in this server', 'green')
+      : badge('not in this server', ''));
+  }
+  if (bot.scopeGuildId) {
+    var home = serverById(bot.scopeGuildId);
+    badges.appendChild(badge('own bot \\u00b7 '
+      + (home ? home.name : 'one server only'), 'amber'));
+  }
   if (bot.inVoice) badges.appendChild(badge('in voice', ''));
   if (bot.listener) badges.appendChild(badge('ears on', ''));
   var p = bot.personality;
@@ -3568,7 +3695,7 @@ function angerBadge(anger) {
   return badge('a little heated', 'amber');
 }
 function pageUsers(main) {
-  var users = S.users || [];
+  var users = scopedUsers();
   var board = card('users-leaderboard');
   board.appendChild(cardHead('Leaderboard',
     'Who the army has been cooking'));
@@ -3619,7 +3746,7 @@ function pageUsers(main) {
 }
 function fillUserList(list) {
   var query = USER_SEARCH.trim().toLowerCase();
-  var shown = (S.users || []).filter(function (user) {
+  var shown = scopedUsers().filter(function (user) {
     return !query || user.name.toLowerCase().indexOf(query) >= 0
       || (user.controls.nickname || '').toLowerCase().indexOf(query) >= 0;
   }).sort(function (a, b) {
@@ -4443,7 +4570,10 @@ function pageGroups(main) {
   create.appendChild(createRow);
   main.appendChild(create);
 
-  var groups = S.groups || [];
+  var groups = (S.groups || []).filter(function (group) {
+    return SERVER === 'all' || !group.guildId
+      || group.guildId === SERVER;
+  });
   if (!groups.length) {
     main.appendChild(emptyState('groups', 'No groups yet',
       'Groups let a squad share a vibe, channels and voice duty.'));
@@ -5014,7 +5144,16 @@ function pageLogs(main) {
       'When the army does something worth writing down, it lands here.'));
   } else {
     var list = el('div', 'log-list');
-    LOGS.forEach(function (entry) {
+    var shownLogs = LOGS.filter(function (entry) {
+      return SERVER === 'all' || !entry.guildId
+        || entry.guildId === SERVER;
+    });
+    if (shownLogs.length < LOGS.length) {
+      box.appendChild(el('p', 'note',
+        (LOGS.length - shownLogs.length)
+        + ' entries from other servers hidden.'));
+    }
+    shownLogs.forEach(function (entry) {
       var row = el('div', 'log-row');
       var time = entry.at ? new Date(entry.at) : null;
       row.appendChild(el('span', 'log-time',
@@ -6611,6 +6750,28 @@ function hourLabel(h) {
 }
 function pageSettings(main) {
   var g = S.global || {}, a = S.automation || {};
+  var current = SERVER === 'all' ? null : serverById(SERVER);
+  if (current) {
+    var srvCard = card('settings-server');
+    srvCard.appendChild(cardHead(current.name,
+      'This server: ' + whitelistStatusOf(current.id)
+      + ' \\u00b7 ' + fmtNum(current.memberCount) + ' members. '
+      + 'Channel, welcome and voice settings for it live on '
+      + 'Chat and Voice; access lives on Servers. '
+      + 'Everything below is army-wide.'));
+    var srvBtns = el('div', 'btn-row');
+    srvBtns.appendChild(btn('Chat settings', 'small', function () {
+      goPage('chat');
+    }));
+    srvBtns.appendChild(btn('Voice settings', 'small', function () {
+      goPage('voice');
+    }));
+    srvBtns.appendChild(btn('Server access', 'small', function () {
+      goPage('servers');
+    }));
+    srvCard.appendChild(srvBtns);
+    main.appendChild(srvCard);
+  }
   var features = S.features || {};
   var ragebait = features.ragebait || { enabled: true, rate: 1 };
   var receipts = features.receipts || { people: 0, entries: 0 };
@@ -6966,6 +7127,7 @@ var logoutSide = document.getElementById('logout-side');
 logoutSide.appendChild(icon('logout'));
 logoutSide.appendChild(el('span', '', 'Log out'));
 logoutSide.onclick = doLogout;
+restoreUi();
 load();
 `;
 

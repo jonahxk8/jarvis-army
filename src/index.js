@@ -11,7 +11,7 @@ import { initLogging, logEvent, recentLogs } from './logging.js';
 import { drainStoreRecoveryEvents, store, unseal } from './store.js';
 import {
   attachEars, detachEars, kill, killAll, live, refreshBotIdentity,
-  spawn, spawnAll
+  setGuildJoinPromptHook, spawn, spawnAll
 } from './army.js';
 import {
   connections, join, leave, registerArmyBotIds, speak,
@@ -19,7 +19,8 @@ import {
 } from './voice.js';
 import {
   enforceVoiceAllowlist, followers, handleAikeyInteraction,
-  handleAikeyModal, handlePanelInteraction, handleSetupInteraction,
+  handleAikeyModal, handleMybotInteraction, handleMybotModal,
+  handlePanelInteraction, handleSetupInteraction,
   onVoiceState, panelCtx, panelPayloadClassic, promptGuildOwner,
   registerPanel, restoreFollowers, route, trackMessage
 } from './commands.js';
@@ -82,9 +83,11 @@ import {
   accessPayload, fetchOwnerProfile, setAccessRuntime
 } from './access.js';
 import {
-  autoLeaveDue, guildApproved, leaveDmDue, markAutoLeft,
-  markLeaveDm, migrateWhitelist, registerGuildJoin, whitelistStatus
+  armyJoinSetupDue, autoLeaveDue, claimJoinDm, guildApproved,
+  markAutoLeft,
+  migrateWhitelist, registerGuildJoin, whitelistStatus
 } from './whitelist.js';
+import { joinDmRecipients, resolveInviter } from './inviter.js';
 
 initLogging({ dataDir: config.dataDir, level: process.env.LOG_LEVEL || 'info' });
 logEvent('boot', { detail: 'mother starting' });
@@ -150,11 +153,13 @@ function presentGuilds() {
   return out;
 }
 
-// Leave an unapproved guild: access DM to the guild owner
-// FIRST (throttled per guild), then mother + every army bot
-// leaves. Used by instant leave on join (default on) and the
-// grace-period auto-leave sweep. No bot present = nothing to
-// do; the pending record stays for approval/pre-approval.
+// Leave an unapproved guild: access DM to the person who
+// added the bot (audit log) + the guild owner FIRST, deduped
+// and throttled 1h per guild + person, then mother + every
+// army bot leaves. Audit unavailable = owner only. Used by
+// instant leave on join (default on) and the grace-period
+// auto-leave sweep. No bot present = nothing to do; the
+// pending record stays for approval/pre-approval.
 async function leaveUnapprovedGuild({ guildId, status, name, ownerId },
   action = 'instant-leave') {
   const guild = mother.guilds.cache.get(guildId);
@@ -162,37 +167,46 @@ async function leaveUnapprovedGuild({ guildId, status, name, ownerId },
     .map((client) => client.guilds.cache.get(guildId))
     .filter(Boolean);
   if (!guild && !armyGuilds.length) return 0;
-  if (leaveDmDue(state, guildId)) {
-    markLeaveDm(state, guildId); // claim first: army may race us
-    saveState();
-    try {
-      const targetOwnerId = guild?.ownerId ?? ownerId;
-      if (targetOwnerId) {
-        const owner = await mother.users.fetch(targetOwnerId)
-          .catch(() => null);
-        if (owner?.send) {
-          await owner.send({
-            ...accessPayload({
-              owner: ownerProfile, ownerId: config.ownerId,
-              motherClientId: mother.user?.id ?? null,
-              status, guildName: name ?? guild?.name ?? null,
-              builders: {
-                EmbedBuilder,
-                ActionRowBuilder: discordBuilders.ActionRowBuilder,
-                ButtonBuilder: discordBuilders.ButtonBuilder,
-                ButtonStyle: discordBuilders.ButtonStyle,
-                ContainerBuilder: discordBuilders.ContainerBuilder,
-                TextDisplayBuilder: discordBuilders.TextDisplayBuilder,
-                MessageFlags: discordBuilders.MessageFlags
-              },
-              forceClassic: true
-            }),
-            allowedMentions: { parse: [] }
-          }).catch(() => null);
-        }
+  try {
+    const auditGuild = guild ?? armyGuilds[0];
+    const inviter = await resolveInviter(auditGuild, {
+      botId: auditGuild.client?.user?.id ?? null
+    }).catch(() => null);
+    const targetOwnerId = guild?.ownerId ?? ownerId;
+    const owner = targetOwnerId
+      ? await mother.users.fetch(targetOwnerId).catch(() => null)
+      : null;
+    // Claim synchronously per person before sending: an army
+    // bot racing this join can never double-DM anyone.
+    const recipients = joinDmRecipients({ inviter, owner })
+      .filter((r) => r.user?.send)
+      .filter((r) => claimJoinDm(state, guildId, r.id,
+        { kind: 'leave' }));
+    if (recipients.length) {
+      saveState();
+      const payload = {
+        ...accessPayload({
+          owner: ownerProfile, ownerId: config.ownerId,
+          motherClientId: mother.user?.id ?? null,
+          status, guildName: name ?? guild?.name ?? null,
+          builders: {
+            EmbedBuilder,
+            ActionRowBuilder: discordBuilders.ActionRowBuilder,
+            ButtonBuilder: discordBuilders.ButtonBuilder,
+            ButtonStyle: discordBuilders.ButtonStyle,
+            ContainerBuilder: discordBuilders.ContainerBuilder,
+            TextDisplayBuilder: discordBuilders.TextDisplayBuilder,
+            MessageFlags: discordBuilders.MessageFlags
+          },
+          forceClassic: true, hideInvite: true
+        }),
+        allowedMentions: { parse: [] }
+      };
+      for (const recipient of recipients) {
+        await recipient.user.send(payload).catch(() => null);
       }
-    } catch { /* DM is best-effort; leaving still happens */ }
-  }
+    }
+  } catch { /* DM is best-effort; leaving still happens */ }
   let left = 0;
   if (guild?.leave) {
     await guild.leave().then(() => left++).catch(() => {});
@@ -1064,6 +1078,9 @@ const dashboardAdapter = createDashboardAdapter({
         .filter(([, client]) => client.guilds.cache.has(guild.id))
         .map(([id]) => store.byId(id)?.displayName
           ?? store.byId(id)?.label ?? id),
+      botIdsPresent: [...live.entries()]
+        .filter(([, client]) => client.guilds.cache.has(guild.id))
+        .map(([id]) => id),
       channels: [...guild.channels.cache.values()]
         .sort((a, b) => (a.position ?? 0) - (b.position ?? 0))
         .slice(0, 500)
@@ -1112,6 +1129,9 @@ const dashboardAdapter = createDashboardAdapter({
             .filter(([, c]) => c.guilds.cache.has(guild.id))
             .map(([id]) => store.byId(id)?.displayName
               ?? store.byId(id)?.label ?? id),
+          botIdsPresent: [...live.entries()]
+            .filter(([, c]) => c.guilds.cache.has(guild.id))
+            .map(([id]) => id),
           channels: [], users: []
         });
       }
@@ -1343,10 +1363,21 @@ mother.once(Events.ClientReady, async () => {
       .addChoices(
         { name: 'groq', value: 'groq' },
         { name: 'gemini', value: 'gemini' }));
+  const mybotCmd = new SlashCommandBuilder()
+    .setName('mybot')
+    .setDescription('Add your own bot to this server (server owner/admin)')
+    .addStringOption((o) => o.setName('action')
+      .setDescription('What to do (omit for instructions)')
+      .addChoices(
+        { name: 'add', value: 'add' },
+        { name: 'list', value: 'list' },
+        { name: 'remove', value: 'remove' }))
+    .addStringOption((o) => o.setName('label')
+      .setDescription('Bot name (for remove)'));
   ensureV3State(state, { now: Date.now() });
   await mother.application.commands.set([
     cmd.toJSON(), configCmd.toJSON(),
-    setupCmd.toJSON(), aikeyCmd.toJSON()
+    setupCmd.toJSON(), aikeyCmd.toJSON(), mybotCmd.toJSON()
   ]);
   store.importBootstrap(config.bootstrap);
   registerArmyBotIds([mother.user.id]); // ears never transcribe mother
@@ -1416,11 +1447,16 @@ mother.on(Events.InteractionCreate, async (i) => {
   if (i.isModalSubmit() && String(i.customId).startsWith('aikey:')) {
     return handleAikeyModal(i).catch((e) => log.warn('aikey modal', e.message));
   }
+  if (i.isModalSubmit() && String(i.customId).startsWith('mybot:')) {
+    return handleMybotModal(i).catch((e) => log.warn('mybot modal', e.message));
+  }
   // Server-owner slash commands (guild owner/admin or bot owner).
   if (i.isChatInputCommand()
-    && (i.commandName === 'setup' || i.commandName === 'aikey')) {
+    && ['setup', 'aikey', 'mybot'].includes(i.commandName)) {
     const handler = i.commandName === 'setup'
-      ? handleSetupInteraction : handleAikeyInteraction;
+      ? handleSetupInteraction
+      : i.commandName === 'mybot'
+        ? handleMybotInteraction : handleAikeyInteraction;
     return handler(i).catch((e) => log.warn(i.commandName, e.message));
   }
   // Config panel buttons/selects (owner check inside).
@@ -1669,6 +1705,21 @@ mother.on(Events.GuildMemberAvailable, (member) => {
 });
 mother.on(Events.UserUpdate, (_old, user) => {
   refreshArmyIdentity({ user });
+});
+// Army bot joins an approved guild mother is already in: setup
+// DM to that bot's inviter + guild owner (deduped/claimed inside
+// promptGuildOwner). Army-only guilds never trigger setup.
+setGuildJoinPromptHook(async ({ guild, rec, client }) => {
+  const motherGuild = mother.guilds.cache.get(guild.id) ?? null;
+  if (!armyJoinSetupDue({
+    motherPresent: Boolean(motherGuild),
+    approved: guildApproved(state, guild.id),
+    scoped: Boolean(rec?.scopeGuildId)
+  })) return;
+  const inviter = await resolveInviter(guild, {
+    botId: client?.user?.id ?? rec?.discordId ?? null
+  }).catch(() => null);
+  await promptGuildOwner(motherGuild, { status: 'approved', inviter });
 });
 mother.on(Events.GuildCreate, (guild) => {
   for (const rec of store.all()) {

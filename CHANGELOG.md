@@ -6,6 +6,30 @@ summarized from the README release sections (the historical record);
 Nothing here claims live verification — see
 `docs/AUDIT-ENTERPRISE.md` for what is and is not verified.
 
+## 3.7.5 — inviter DMs, setup army links, own bots, per-server dashboard
+
+- Guild-join DMs go to the person who added the bot (audit log
+  BOT_ADD executor, View Audit Log now in invite permissions)
+  plus the guild owner, deduped, 1h claim per guild + person +
+  kind. No audit permission/entry: guild-owner fallback as before.
+- Setup DM/wizard (approved servers only, mother present) lists
+  every army bot with name + id + OAuth invite link and per-bot
+  Add buttons (max 2 rows; link list when many). Non-whitelisted
+  servers get the access DM with no setup/OAuth links and instant
+  leave as before; army-only joins never trigger setup.
+- Bring your own bot: `/mybot add` (private modal, server
+  owner/admin, approved servers) scopes a server's own bot token
+  to that server only — encrypted at rest (refused without
+  TOKENS_KEY), cap 5/server, `/mybot remove` deletes it, portal
+  token reset kills it. Scoped bots leave any other server and
+  never DM. Token-in-chat is deleted with a warning.
+- Dashboard per-server pages: the server picker scopes Users,
+  Chat, Takeover, Live, Voice, Groups, Settings and Logs to one
+  server (All servers only on Overview/Servers and army-wide
+  pages), selection + page persist across reloads, and a server
+  header shows icon/name/members/whitelist status. Bots page
+  marks in-this-server / own-bot badges with an in-server filter.
+
 ## 3.7.4 — random repeat mode
 
 - Repeat styles: `twist` (default, as before), `exact` (verbatim),

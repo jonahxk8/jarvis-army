@@ -47,6 +47,25 @@ export const WHITELIST_DEFAULTS = Object.freeze({
 });
 
 const MAX_AUDIT = 100;
+const MAX_JOIN_DM_CLAIMS = 40;
+// Join-DM claims are keyed "<kind>:<userId>" (kind: leave|setup)
+// so the access DM and the setup DM throttle independently,
+// per guild + person.
+const cleanJoinDmClaims = (raw) => {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const out = {};
+  for (const [key, at] of Object.entries(raw)) {
+    if (!/^(leave|setup):\d{5,25}$/.test(key)) continue;
+    if (Number.isFinite(at)) out[key] = at;
+  }
+  const keys = Object.keys(out);
+  if (!keys.length) return null;
+  if (keys.length > MAX_JOIN_DM_CLAIMS) {
+    keys.sort((a, b) => out[b] - out[a]);
+    for (const key of keys.slice(MAX_JOIN_DM_CLAIMS)) delete out[key];
+  }
+  return out;
+};
 const cleanId = (v) => {
   const id = String(v ?? '').trim();
   return /^\d{5,25}$/.test(id) ? id : null;
@@ -86,7 +105,9 @@ function normalizeEntry(raw) {
     ...(Number.isFinite(raw.lastJoinAt)
       ? { lastJoinAt: raw.lastJoinAt } : {}),
     ...(Number.isFinite(raw.leaveDmAt)
-      ? { leaveDmAt: raw.leaveDmAt } : {})
+      ? { leaveDmAt: raw.leaveDmAt } : {}),
+    ...(cleanJoinDmClaims(raw.joinDmAtBy)
+      ? { joinDmAtBy: cleanJoinDmClaims(raw.joinDmAtBy) } : {})
   };
 }
 
@@ -153,6 +174,13 @@ export const whitelistEntry = (state, guildId) => {
 
 // The gate. Read-only and total: garbage state never throws and
 // never accidentally approves a decided guild.
+// Setup DM gate for army-bot joins: only when mother is in the
+// guild AND the guild is approved. Army-only joins never trigger
+// setup; scoped own-bot joins are handled by /mybot, not setup.
+export function armyJoinSetupDue({ motherPresent, approved, scoped } = {}) {
+  return Boolean(motherPresent && approved && !scoped);
+}
+
 export function guildApproved(state, guildId) {
   if (!guildId) return true; // DM always works
   const status = whitelistStatus(state, guildId);
@@ -196,7 +224,9 @@ export function setWhitelistStatus(state, guildId, status, {
     ...(Number.isFinite(prev?.lastJoinAt)
       ? { lastJoinAt: prev.lastJoinAt } : {}),
     ...(Number.isFinite(prev?.leaveDmAt)
-      ? { leaveDmAt: prev.leaveDmAt } : {})
+      ? { leaveDmAt: prev.leaveDmAt } : {}),
+    ...(cleanJoinDmClaims(prev?.joinDmAtBy)
+      ? { joinDmAtBy: cleanJoinDmClaims(prev.joinDmAtBy) } : {})
   };
   state.serverWhitelist[id] = entry;
   recordWhitelistAudit(state, {
@@ -384,23 +414,83 @@ export function markAutoLeft(state, guildId, now = Date.now(),
   return true;
 }
 
-// The leave DM (access instructions) goes out before leaving,
-// throttled per guild so re-adding the bots in a loop can't
-// spam the guild owner.
+// Join DMs (access instructions before leaving, setup on an
+// approved join) go to the inviter + guild owner, throttled
+// 1h per guild + person + kind so re-adding the bots in a loop
+// — or mother and an army bot racing the same join — can never
+// double-DM anyone. claimJoinDm is the synchronous check-and-set
+// callers run right before sending.
 export const LEAVE_DM_COOLDOWN_MS = 60 * 60_000;
-export function leaveDmDue(state, guildId, now = Date.now()) {
+export const JOIN_DM_COOLDOWN_MS = LEAVE_DM_COOLDOWN_MS;
+
+const joinDmKey = (kind, personId) => {
+  const id = cleanId(personId);
+  return id ? `${kind === 'setup' ? 'setup' : 'leave'}:${id}` : null;
+};
+
+export function joinDmDue(state, guildId, personId, {
+  now = Date.now(), kind = 'leave'
+} = {}) {
   const entry = whitelistEntry(state, guildId);
   if (!entry) return true;
-  return !(Number.isFinite(entry.leaveDmAt)
-    && now - entry.leaveDmAt < LEAVE_DM_COOLDOWN_MS);
+  const key = joinDmKey(kind, personId);
+  if (!key) {
+    // No person known: legacy per-guild throttle.
+    return !(Number.isFinite(entry.leaveDmAt)
+      && now - entry.leaveDmAt < JOIN_DM_COOLDOWN_MS);
+  }
+  const at = entry.joinDmAtBy?.[key];
+  if (Number.isFinite(at)) return now - at >= JOIN_DM_COOLDOWN_MS;
+  // Pre-v3.7.5 claims only recorded the guild-level leaveDmAt,
+  // and that DM went to the guild owner — it throttles the
+  // owner, never a newly-resolved inviter.
+  if (kind !== 'setup' && cleanId(personId) === entry.ownerId
+    && Number.isFinite(entry.leaveDmAt)) {
+    return now - entry.leaveDmAt >= JOIN_DM_COOLDOWN_MS;
+  }
+  return true;
 }
-export function markLeaveDm(state, guildId, now = Date.now()) {
+
+export function markJoinDm(state, guildId, personId, {
+  now = Date.now(), kind = 'leave'
+} = {}) {
   ensureWhitelistState(state);
   const id = cleanId(guildId);
   const entry = id ? state.serverWhitelist[id] : null;
   if (!entry) return false;
-  entry.leaveDmAt = now;
+  // Legacy guild-level stamp: owner/unknown only, so an inviter
+  // claim never throttles the owner's own DM.
+  if (kind !== 'setup'
+    && (!cleanId(personId) || cleanId(personId) === entry.ownerId)) {
+    entry.leaveDmAt = now;
+  }
+  const key = joinDmKey(kind, personId);
+  if (key) {
+    entry.joinDmAtBy = cleanJoinDmClaims({
+      ...(entry.joinDmAtBy ?? {}), [key]: now
+    }) ?? { [key]: now };
+  }
   return true;
+}
+
+// Synchronous claim: true (and recorded) when this person may
+// be DM'd now. Mother + army racing one join: exactly one wins
+// per person.
+export function claimJoinDm(state, guildId, personId, opts = {}) {
+  if (!joinDmDue(state, guildId, personId, opts)) return false;
+  // No whitelist entry (shouldn't happen on join paths, which
+  // register first): nothing to record against, don't block.
+  if (!whitelistEntry(state, guildId)) return true;
+  return markJoinDm(state, guildId, personId, opts);
+}
+
+export function leaveDmDue(state, guildId, now = Date.now(),
+  personId = null) {
+  return joinDmDue(state, guildId, personId, { now, kind: 'leave' });
+}
+export function markLeaveDm(state, guildId, now = Date.now(),
+  personId = null) {
+  return markJoinDm(state, guildId, personId, { now, kind: 'leave' });
 }
 
 export function setWhitelistConfig(state, patch = {}) {

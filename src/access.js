@@ -28,7 +28,9 @@
 
 import { bleedPayload } from './ui.js';
 import { isAccessAsk } from './intent.js';
-import { isClientId, motherInviteUrl, userProfileUrl } from './invite.js';
+import {
+  armyInviteUrl, isClientId, motherInviteUrl, userProfileUrl
+} from './invite.js';
 
 export { isAccessAsk };
 
@@ -167,7 +169,7 @@ export function accessEmbedData({
 // component data otherwise — discord.js accepts both).
 export function accessButtons({
   ownerId = null, motherClientId = null, serverInviteUrl = null,
-  builders = {}
+  builders = {}, hideInvite = false
 } = {}) {
   const buttons = [{
     label: 'Join Discord',
@@ -177,7 +179,7 @@ export function accessButtons({
   if (id) buttons.push({ label: 'Discord Acc', url: userProfileUrl(id) });
   const motherId = isClientId(motherClientId)
     ? String(motherClientId) : runtime.motherClientId;
-  if (motherId) {
+  if (motherId && !hideInvite) {
     buttons.push({ label: 'Add the bot', url: motherInviteUrl(motherId) });
   }
   const { ActionRowBuilder, ButtonBuilder, ButtonStyle } = builders ?? {};
@@ -209,14 +211,15 @@ export function accessPayload({
   owner = null, ownerId = null, ownerUsername = null,
   ownerAvatarUrl = null, motherClientId = null, status = null,
   guildName = null, serverInviteUrl = null, imageUrl = null,
-  builders = {}, ephemeral = false, forceClassic = false
+  builders = {}, ephemeral = false, forceClassic = false,
+  hideInvite = false
 } = {}) {
   const username = cleanUsername(ownerUsername ?? owner?.username);
   const avatarUrl = ownerAvatarUrl ?? owner?.avatarUrl ?? null;
   const id = ownerId ?? owner?.id ?? runtime.ownerId;
   const bigImage = resolveImage(imageUrl);
   const row = accessButtons({
-    ownerId: id, motherClientId, serverInviteUrl, builders
+    ownerId: id, motherClientId, serverInviteUrl, builders, hideInvite
   });
   const payload = bleedPayload(
     accessEmbedData({
@@ -255,12 +258,81 @@ export function accessPayload({
   return payload;
 }
 
+// Army bots offered in setup: name + id + OAuth invite link
+// each. Capped list in the field (link list when many); the
+// buttons below carry the first rows.
+export const SETUP_ARMY_BUTTON_ROWS = 2;
+export function cleanArmyBots(armyBots) {
+  const out = [];
+  const seen = new Set();
+  for (const bot of armyBots ?? []) {
+    const id = isClientId(bot?.id) ? String(bot.id) : null;
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    out.push({
+      id,
+      name: String(bot.name ?? bot.label ?? 'bot').trim().slice(0, 32)
+        || 'bot',
+      inviteUrl: cleanHttpsUrl(bot.inviteUrl) ?? armyInviteUrl(id)
+    });
+  }
+  return out;
+}
+
+export function armyInviteField(armyBots) {
+  const bots = cleanArmyBots(armyBots);
+  if (!bots.length) return null;
+  const lines = [];
+  let used = 0;
+  for (const bot of bots) {
+    const line = `${bot.name} · ${bot.id} — [Add](${bot.inviteUrl})`;
+    if (used + line.length + 1 > 950) break;
+    lines.push(line);
+    used += line.length + 1;
+  }
+  const rest = bots.length - lines.length;
+  if (rest > 0) lines.push(`+${rest} more — run !setup for the full list`);
+  return { name: 'Add the rest of the army', value: lines.join('\n') };
+}
+
+// Per-bot link buttons, max SETUP_ARMY_BUTTON_ROWS rows of 5.
+export function armyInviteButtonRows(armyBots, builders = {}) {
+  const bots = cleanArmyBots(armyBots)
+    .slice(0, SETUP_ARMY_BUTTON_ROWS * 5);
+  if (!bots.length) return [];
+  const { ActionRowBuilder, ButtonBuilder, ButtonStyle } = builders ?? {};
+  const rows = [];
+  for (let i = 0; i < bots.length; i += 5) {
+    const chunk = bots.slice(i, i + 5);
+    if (typeof ActionRowBuilder === 'function'
+      && typeof ButtonBuilder === 'function') {
+      const row = new ActionRowBuilder();
+      for (const bot of chunk) {
+        row.addComponents(new ButtonBuilder()
+          .setLabel(`Add ${bot.name}`.slice(0, 80))
+          .setStyle(ButtonStyle?.Link ?? 5)
+          .setURL(bot.inviteUrl));
+      }
+      rows.push(row);
+    } else {
+      rows.push({
+        type: 1,
+        components: chunk.map((bot) => ({
+          type: 2, style: 5,
+          label: `Add ${bot.name}`.slice(0, 80), url: bot.inviteUrl
+        }))
+      });
+    }
+  }
+  return rows;
+}
+
 // Sleek one-time setup DM for an approved server's owner: a
 // few lines in one bleed embed, no wall of text. Buttons carry
 // the profile/server links; the fields carry setup + key steps.
 export function setupEmbedData({
   guildName = null, prefix = '!', ownerId = null,
-  ownerUsername = null
+  ownerUsername = null, armyBots = []
 } = {}) {
   const username = cleanUsername(ownerUsername);
   const id = isClientId(ownerId) ? String(ownerId) : runtime.ownerId;
@@ -273,8 +345,15 @@ export function setupEmbedData({
       name: 'Advanced speak (optional, free)',
       value: '1) free key: console.groq.com/keys\n'
         + '2) run /aikey set, paste it in the private box'
+    },
+    {
+      name: 'Your own bot (optional)',
+      value: 'run /mybot add to bring your own bot into the army '
+        + 'here — this server only, removable anytime'
     }
   ];
+  const armyField = armyInviteField(armyBots);
+  if (armyField) fields.push(armyField);
   if (id) {
     fields.push({
       name: 'Discord Account',
@@ -294,18 +373,23 @@ export function setupEmbedData({
 export function setupPayload({
   owner = null, ownerId = null, ownerUsername = null,
   motherClientId = null, guildName = null, prefix = '!',
-  serverInviteUrl = null, builders = {}, forceClassic = false
+  serverInviteUrl = null, builders = {}, forceClassic = false,
+  armyBots = [], ephemeral = false
 } = {}) {
   const id = ownerId ?? owner?.id ?? runtime.ownerId;
   const row = accessButtons({
     ownerId: id, motherClientId, serverInviteUrl, builders
   });
+  const components = [
+    ...(row ? [row] : []),
+    ...armyInviteButtonRows(armyBots, builders)
+  ];
   return bleedPayload(
     setupEmbedData({
       guildName, prefix, ownerId: id,
-      ownerUsername: ownerUsername ?? owner?.username
+      ownerUsername: ownerUsername ?? owner?.username, armyBots
     }),
-    { builders, components: row ? [row] : [], forceClassic });
+    { builders, components, forceClassic, ephemeral });
 }
 
 // Plain-text fallback (DMs where embeds/buttons failed, logs).

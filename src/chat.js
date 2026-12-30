@@ -71,6 +71,7 @@ import { claimSlot, messageView, pruneMap } from './util.js';
 import { sanitizeBotOutput } from './safety.js';
 import { logEvent } from './logging.js';
 import { directedScore } from './directed.js';
+import { botAllowedInGuild } from './mybot.js';
 import { forgetPerson, recordInteraction } from './people-memory.js';
 import {
   getOrCreateThread, noteBotTurn, noteUserTurn, resolveShortReply
@@ -1181,12 +1182,19 @@ export function entryForNameCall(pool, call) {
   return null;
 }
 
-function poolFor(client, rec) {
+function poolFor(client, rec, guildId = undefined) {
   const pool = responderPool?.() ?? [];
-  const entries = pool.filter((e) => e?.id && e?.client && e?.rec);
+  // Scoped own bots only ever enter their home server's pool
+  // (guildId null = DMs: scoped bots never answer those).
+  const entries = pool.filter((e) => e?.id && e?.client && e?.rec)
+    .filter((e) => guildId === undefined
+      || botAllowedInGuild(e.rec, guildId));
   // Mother-driven path: no driver rec, the live pool is the pool.
   if (!rec) return entries;
   if (entries.some((e) => e.id === rec.id)) return entries;
+  if (guildId !== undefined && !botAllowedInGuild(rec, guildId)) {
+    return entries;
+  }
   return [...entries, {
     id: rec.id, label: rec.label, displayName: rec.displayName,
     aliases: rec.aliases, discordId: client.user?.id, client, rec,
@@ -1614,7 +1622,7 @@ async function replyToBotId(msg, pool) {
 async function planFor(client, rec, msg) {
   ensureSlices();
   const now = Date.now();
-  const pool = poolFor(client, rec);
+  const pool = poolFor(client, rec, msg.guildId ?? null);
   const awake = awakePool(pool, now);
   const sleepStateById = sleepStates(pool.map((e) => e.rec ?? e), now);
   const sleeping = new Set([...sleepStateById.values()]
@@ -2474,6 +2482,10 @@ function sharedPlan(client, rec, msg, { source = 'army', limited = false } = {})
 }
 
 export async function onMessage(client, rec, msg) {
+  // Scoped own bot: home server only, never DMs.
+  if (!botAllowedInGuild(store.byId(rec.id) ?? rec, msg.guildId ?? null)) {
+    return;
+  }
   if (msg.author.bot) {
     if (msg.author.id === client.user.id || !msg.guildId) return;
     // Bot-chain stays army-only (mother never drives bot messages),
@@ -2620,7 +2632,7 @@ export async function onMotherMessage(mother, msg) {
     });
     return null;
   }
-  const pool = poolFor(mother, null);
+  const pool = poolFor(mother, null, msg.guildId ?? null);
   if (!pool.length) {
     recordWakeDecision({
       msgId: msg.id, guildId: msg.guildId, channelId: msg.channelId,
@@ -4115,6 +4127,10 @@ export async function sendAsBot(client, rec, channel, text, kind = 'reply',
   opts = {}) {
   try {
     const guildId = opts.guildId ?? channel.guildId ?? null;
+    // Scoped own bot: home server only, never DMs, no exemptions.
+    if (!botAllowedInGuild(store.byId(rec.id) ?? rec, guildId)) {
+      return null;
+    }
     // Whitelist beats every exemption: no kind of send lands in a
     // pending/denied server.
     if (guildId && !guildApproved(state, guildId)) return null;

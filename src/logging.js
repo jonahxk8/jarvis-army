@@ -217,7 +217,11 @@ export function logEvent(kind, fields = {}, level = 'info') {
     ...(sendKind !== undefined
       ? { sendKind: sanitizeValue('sendKind', sendKind) } : {}),
     ...Object.fromEntries(Object.entries(rest).map(([k, v]) =>
-      [k, sanitizeValue(k, v)]))
+      // guildId is an operator routing key for per-server log
+      // filtering, not content: keep a snowflake-shaped value
+      // intact instead of redact() mangling it.
+      [k, k === 'guildId' && /^\d{5,25}$/.test(String(v))
+        ? String(v) : sanitizeValue(k, v)]))
   };
   ring.push(entry);
   if (ring.length > MAX_RING) ring.splice(0, ring.length - MAX_RING);

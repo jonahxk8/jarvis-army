@@ -1,5 +1,7 @@
 import { store, unseal } from './store.js';
-import { attachEars, detachEars, joinAll, live } from './army.js';
+import {
+  attachEars, detachEars, joinAll, kill, live, spawn
+} from './army.js';
 import {
   connections, describeEars, join, leave,
   listenerCount, parseListenArg, setListenerState, speak,
@@ -99,13 +101,20 @@ import { normalizeRagebait } from './ragebait.js';
 import { forgetReceipts, receiptsFor } from './receipts.js';
 import { formatLogs, logEvent, recentLogs } from './logging.js';
 import {
-  accessPayload, fetchOwnerProfile, setupPayload
+  accessPayload, armyInviteButtonRows, armyInviteField,
+  fetchOwnerProfile, setupPayload
 } from './access.js';
+import { armyInviteUrl } from './invite.js';
 import {
-  formatWhitelistList, guildApproved, parseWhitelistCommand,
-  removeWhitelist, setWhitelistStatus, whitelistStatus,
-  whitelistSummary
+  invitableArmyBots, looksLikeBotToken, MAX_OWN_BOTS_PER_GUILD,
+  ownBotInstructionsText, ownBotListText, ownBotsForGuild
+} from './mybot.js';
+import {
+  claimJoinDm, formatWhitelistList, guildApproved,
+  parseWhitelistCommand, removeWhitelist, setWhitelistStatus,
+  whitelistStatus, whitelistSummary
 } from './whitelist.js';
+import { joinDmRecipients, resolveInviter } from './inviter.js';
 import { containsSlur } from './safety.js';
 import {
   SYSTEM_KEYS, analyticsSummary, effectivePersonality, ensureV3State,
@@ -176,7 +185,7 @@ const fmtUptime = (sec) => {
 export function helpText() {
   const p = config.prefix;
   return [
-    `**setup** — ${p}setup (server setup steps) · ${p}aikey (free AI key for advanced speak; server owner/admin) · /aikey set (private key entry)`,
+    `**setup** — ${p}setup (server setup steps + army invite links) · ${p}aikey (free AI key for advanced speak; server owner/admin) · /aikey set (private key entry) · ${p}mybot (add your own bot to this server)`,
     `**voice** — ${p}jvc [n] · ${p}jtc <#voice> [min] [max] · ${p}jtc group <name|none> · ${p}jtc off · ${p}summon <label> · ${p}leave · ${p}vcfollow [off] · ${p}vcmute/${p}vcunmute · ${p}listen <label|all|off|<label> off> · ${p}say <label> <words> · ${p}mock [words]`,
     `**channels** — ${p}channels [list] · allow/deny/blacklist/unblacklist <#ch...> · mode all|allowlist · clear (blacklist = bots never act there; owner commands work anywhere)`,
     `**chat** — ${p}chat [@user] [label] · ${p}endchat · ${p}convo [turns] [topic] · ${p}stopconvo · ${p}react [emoji]`,
@@ -290,16 +299,70 @@ export function aikeyInstructionsText(prefix = config.prefix, status = null) {
   ].join('\n');
 }
 
-export function setupText(prefix = config.prefix, status = null) {
+// Army bots a server can add from setup: global pool only
+// (other servers' own bots are never offered), name + id +
+// OAuth invite link each.
+export function armyBotsForSetup(guildId = null, bots = null) {
+  return invitableArmyBots(bots ?? store.all(), guildId)
+    .map((bot) => ({ ...bot, inviteUrl: armyInviteUrl(bot.id) }));
+}
+
+export function setupText(prefix = config.prefix, status = null,
+  { armyBots = [] } = {}) {
+  const armyField = armyInviteField(armyBots);
   return [
     '**server setup**',
     `1) turn interaction on: ${prefix}interact all on`,
     `2) pick where bots can act: ${prefix}channels (allow/deny channels)`,
     '3) advanced AI speak (optional, free): get a key at console.groq.com/keys, then run /aikey set and paste it in the private box',
-    `4) everything else: ${prefix}help`,
+    ...(armyField
+      ? [`**add the rest of the army**\n${armyField.value}`] : []),
+    ownBotInstructionsText(prefix),
+    `everything else: ${prefix}help`,
     ...(status ? [aikeyStatusText(status)] : []),
     `${prefix}setup prompt off stops the one-time welcome DM to the server owner`
   ].join('\n');
+}
+
+// Setup wizard payload: sleek bleed embed + per-bot invite
+// buttons (rows capped in access.js; field carries link list).
+export function setupWizardPayload({
+  prefix = config.prefix, status = null, armyBots = [],
+  guildName = null, ephemeral = false
+} = {}) {
+  const fields = [
+    {
+      name: 'Setup',
+      value: `1) \`${prefix}interact all on\`\n`
+        + `2) \`${prefix}channels\` — pick where bots can act\n`
+        + `3) \`${prefix}help\` — all commands`
+    },
+    {
+      name: 'Advanced speak (optional, free)',
+      value: '1) free key: console.groq.com/keys\n'
+        + '2) run /aikey set, paste it in the private box'
+        + (status ? `\n${aikeyStatusText(status)}` : '')
+    }
+  ];
+  const armyField = armyInviteField(armyBots);
+  if (armyField) fields.push(armyField);
+  fields.push({
+    name: 'Your own bot (optional)',
+    value: 'run /mybot add and paste your bot token in the '
+      + 'private box — it joins the army in this server only, '
+      + 'stored encrypted, removable with /mybot remove. '
+      + 'a token is full control of that bot: never paste it in chat.'
+  });
+  return bleedPayload({
+    title: 'server setup',
+    description: guildName
+      ? `setting up **${guildName}**` : null,
+    fields
+  }, {
+    builders: UI_BUILDERS,
+    components: armyInviteButtonRows(armyBots, UI_BUILDERS),
+    ephemeral, forceClassic: true
+  });
 }
 
 // Short help for server owners/admins who are not the bot owner:
@@ -307,8 +370,9 @@ export function setupText(prefix = config.prefix, status = null) {
 export function adminHelpText(prefix = config.prefix) {
   return [
     '**commands**',
-    `${prefix}setup — server setup steps`,
+    `${prefix}setup — server setup steps + army invite links`,
     `${prefix}aikey — free AI key for advanced speak (status/test/remove; add one with /aikey set)`,
+    `${prefix}mybot — add your own bot to this server (add with /mybot add)`,
     `${prefix}interact all on — let people wake the bots`,
     `${prefix}channels — pick where bots can act`,
     'anyone can talk to the bots: say `jarvis`, say a bot\'s name, @mention it, or reply to it.'
@@ -358,11 +422,17 @@ export function shouldPromptGuildOwner(cfgLike, {
 let lastOwnerPromptAt = 0;
 export const resetOwnerPromptCooldown = () => { lastOwnerPromptAt = 0; };
 
-// Mother-only guild-join prompt (index.js wires guildCreate;
-// army bots never prompt, so no duplicates). DMs the guild owner
-// once ever; falls back to the system channel if DMs are closed.
-// Marks ownerPromptedAt before sending so a crash/rejoin can
-// never double-prompt. Cooldown hits retry once after the wait.
+// Guild-join prompt, mother-driven only (index.js wires mother
+// guildCreate, plus army joins when mother is present in an
+// approved guild — army-only joins never trigger setup). DMs
+// the person who
+// added the bot (audit log BOT_ADD executor) plus the guild
+// owner, deduped; audit unavailable = owner only, as before.
+// The owner is prompted once ever; a later re-add still DMs
+// the inviter, throttled 1h per guild + person. Falls back to
+// the system channel if every DM is closed. Marks
+// ownerPromptedAt before sending so a crash/rejoin can never
+// double-prompt the owner. Cooldown hits retry once.
 export async function promptGuildOwner(guild, deps = {}) {
   const getCfg = deps.getGuildCfg ?? guildCfg;
   const save = deps.save ?? saveState;
@@ -375,7 +445,7 @@ export async function promptGuildOwner(guild, deps = {}) {
     now, lastPromptAt: deps.lastPromptAt ?? lastOwnerPromptAt,
     cooldownMs: deps.cooldownMs ?? OWNER_PROMPT_COOLDOWN_MS
   });
-  if (!decision.prompt) {
+  if (!decision.prompt && decision.reason !== 'already-prompted') {
     if (decision.reason === 'cooldown' && deps.retry !== false) {
       schedule(() => {
         promptGuildOwner(guild, { ...deps, now: undefined })
@@ -384,12 +454,22 @@ export async function promptGuildOwner(guild, deps = {}) {
     }
     return { prompted: false, reason: decision.reason };
   }
-  g.ownerPromptedAt = now;
-  lastOwnerPromptAt = now;
-  save();
+  const firstPrompt = decision.prompt;
+  if (firstPrompt) {
+    g.ownerPromptedAt = now;
+    lastOwnerPromptAt = now;
+    save();
+  }
   const status = deps.status ?? whitelistStatus(state, guild.id);
+  // Setup DM (with army OAuth links) ONLY for approved guilds.
+  // Pending/denied get the access embed with no invite links;
+  // instant leave is the caller's job.
+  const approved = status !== 'pending' && status !== 'denied'
+    && (status === 'approved'
+      || guildApproved(deps.state ?? state, guild.id));
   const text = ownerPromptText(guild.name ?? null,
-    deps.prefix ?? config.prefix, { status });
+    deps.prefix ?? config.prefix,
+    { status: approved ? 'approved' : 'pending' });
   // One sleek bleed embed, no text wall: approved servers get
   // the setup embed, pending/denied the access embed. Bot owner
   // username fetched at runtime; buttons carry the links. Any
@@ -409,34 +489,56 @@ export async function promptGuildOwner(guild, deps = {}) {
       forceClassic: true
     };
     payload = {
-      ...(status === 'pending' || status === 'denied'
-        ? accessPayload({ ...common, status })
+      ...(!approved
+        ? accessPayload({ ...common, status, hideInvite: true })
         : setupPayload({
-          ...common, prefix: deps.prefix ?? config.prefix
+          ...common, prefix: deps.prefix ?? config.prefix,
+          armyBots: deps.armyBots ?? armyBotsForSetup(guild.id)
         })),
       allowedMentions: { parse: [] }
     };
   } catch { payload = text; }
-  try {
-    const owner = deps.owner
-      ?? (guild.fetchOwner ? await guild.fetchOwner().catch(() => null) : null)
+  // Inviter (who added the bot) + guild owner, deduped. On a
+  // re-add after the owner's one-time prompt, only the inviter
+  // is DM'd — and only if their 1h claim is due.
+  const inviter = deps.inviter !== undefined
+    ? deps.inviter
+    : await (deps.resolveInviter ?? resolveInviter)(guild, {
+      botId: guild.client?.user?.id ?? null, now
+    }).catch(() => null);
+  const owner = firstPrompt
+    ? deps.owner
+      ?? (guild.fetchOwner
+        ? await guild.fetchOwner().catch(() => null) : null)
       ?? (guild.ownerId && guild.client?.users?.fetch
-        ? await guild.client.users.fetch(guild.ownerId).catch(() => null)
-        : null);
-    const target = owner?.user ?? owner;
-    if (target?.send) {
-      await target.send(payload);
-      return { prompted: true, via: 'dm' };
-    }
-    throw new Error('owner unreachable');
-  } catch {
-    const channel = guild.systemChannel ?? null;
-    if (channel?.send) {
-      await channel.send(payload).catch(() => null);
-      return { prompted: true, via: 'system-channel' };
-    }
-    return { prompted: true, via: 'none' };
+        ? await guild.client.users.fetch(guild.ownerId)
+          .catch(() => null)
+        : null)
+    : null;
+  const kind = approved ? 'setup' : 'leave';
+  const claimState = deps.state ?? state;
+  const recipients = joinDmRecipients({ inviter, owner })
+    .filter((r) => r.user?.send)
+    .filter((r) => claimJoinDm(claimState, guild.id, r.id,
+      { now, kind }));
+  if (recipients.length) save();
+  const dmTo = [];
+  for (const recipient of recipients) {
+    if (!recipient.user?.send) continue;
+    const sent = await recipient.user.send(payload)
+      .then(() => true).catch(() => false);
+    if (sent) dmTo.push(recipient.id);
   }
+  if (dmTo.length) return { prompted: true, via: 'dm', dmTo };
+  if (!firstPrompt) {
+    return { prompted: false, reason: 'already-prompted' };
+  }
+  const channel = guild.systemChannel ?? null;
+  if (channel?.send) {
+    await channel.send(payload).catch(() => null);
+    return { prompted: true, via: 'system-channel', dmTo };
+  }
+  return { prompted: true, via: 'none', dmTo };
 }
 
 // A token that could be a pasted key: anything after `set`, or a
@@ -567,12 +669,20 @@ export async function handleSetupCommand(msg, rest = [], deps = {}) {
   if (sub && sub !== 'help') {
     return replyText(msg, `usage: ${prefix}setup · ${prefix}setup prompt off|on`);
   }
-  return replyText(msg, setupText(prefix, keys.status(msg.guildId)));
+  return msg.reply({
+    ...setupWizardPayload({
+      prefix, status: keys.status(msg.guildId),
+      armyBots: deps.armyBots ?? armyBotsForSetup(msg.guildId),
+      guildName: msg.guild?.name ?? null
+    }),
+    allowedMentions: { parse: [] }
+  });
 }
 
 // --- slash side (/setup, /aikey, key modal) -------------------------
 const ephemeralPayload = (text, title) => commandPayload(text, {
-  title, builders: UI_BUILDERS, ephemeral: true, forceClassic: true
+  title, builders: UI_BUILDERS, ephemeral: true, forceClassic: true,
+      hideInvite: true
 });
 
 // Unapproved server: slash replies are private to the admin who
@@ -644,8 +754,14 @@ export async function handleSetupInteraction(i, deps = {}) {
       ? 'welcome prompt off — the server owner will not get the setup DM.'
       : 'welcome prompt on.', 'setup'));
   }
-  return i.reply(ephemeralPayload(
-    setupText(prefix, keys.status(i.guildId)), 'setup'));
+  return i.reply({
+    ...setupWizardPayload({
+      prefix, status: keys.status(i.guildId),
+      armyBots: deps.armyBots ?? armyBotsForSetup(i.guildId),
+      guildName: i.guild?.name ?? null, ephemeral: true
+    }),
+    allowedMentions: { parse: [] }
+  });
 }
 
 export async function handleAikeyInteraction(i, deps = {}) {
@@ -719,6 +835,199 @@ export async function handleAikeyModal(i, deps = {}) {
     const detail = sanitizeBotText(e.message).split(key).join('«key»');
     return i.reply(ephemeralPayload(
       `could not save the key: ${detail.slice(0, 200)}`, 'aikey'));
+  }
+}
+
+// --- bring your own bot (/mybot, !mybot) ---------------------------
+// Server owner/admin adds their OWN bot token via private modal.
+// The bot is scoped to that server only (army.js leaves other
+// guilds, chat.js guards sends/DMs), token sealed in store.js,
+// removable by guild admin / adder / bot owner. Tokens in plain
+// chat are deleted on sight, same as API keys.
+const MYBOT_TOKEN_WARNING = 'deleted that — never paste a bot token '
+  + 'in chat. run /mybot add and use the private box instead. '
+  + 'if that was a real token, reset it in the developer portal now.';
+
+export function buildMybotModal() {
+  return new ModalBuilder()
+    .setCustomId('mybot:add')
+    .setTitle('Add your own bot')
+    .addComponents(
+      new ActionRowBuilder().addComponents(
+        new TextInputBuilder()
+          .setCustomId('token')
+          .setLabel('Bot token (private — never shown in chat)')
+          .setStyle(TextInputStyle.Short)
+          .setPlaceholder('paste your bot token here')
+          .setRequired(true)
+          .setMaxLength(200)),
+      new ActionRowBuilder().addComponents(
+        new TextInputBuilder()
+          .setCustomId('label')
+          .setLabel('Name (optional)')
+          .setStyle(TextInputStyle.Short)
+          .setRequired(false)
+          .setMaxLength(32)));
+}
+
+async function removeOwnBot(guildId, label, userId, deps = {}) {
+  const botStore = deps.store ?? store;
+  const liveMap = deps.live ?? live;
+  const own = ownBotsForGuild(botStore.all(), guildId);
+  const wanted = String(label ?? '').trim().toLowerCase();
+  const rec = own.find((b) => b.label.toLowerCase() === wanted
+    || String(b.discordId ?? '') === wanted
+    || String(b.discordUsername ?? '').toLowerCase() === wanted);
+  if (!rec) return { ok: false, reason: 'no such own bot here' };
+  const isBotOwner = String(userId) === String(
+    deps.botOwnerId ?? config.ownerId);
+  if (!isBotOwner && String(rec.addedBy ?? '') !== String(userId)
+    && !deps.isGuildAdmin) {
+    return { ok: false, reason: 'only a server admin or whoever added it can remove it' };
+  }
+  const client = liveMap.get(rec.id);
+  const guild = client?.guilds?.cache?.get?.(guildId);
+  if (guild?.leave) await guild.leave().catch(() => {});
+  (deps.kill ?? kill)(rec);
+  botStore.remove(rec.id);
+  logEvent('mybot-remove', {
+    bot: rec.label, detail: `guild ${guildId} by ${userId}`
+  });
+  return { ok: true, rec };
+}
+
+export async function handleMybotCommand(msg, rest = [], deps = {}) {
+  const prefix = deps.prefix ?? config.prefix;
+  if (rest.some((t) => looksLikeBotToken(t))) {
+    await msg.delete?.().catch(() => {});
+    const warn = msg.channel?.send
+      ? msg.channel.send(MYBOT_TOKEN_WARNING)
+      : msg.reply(MYBOT_TOKEN_WARNING);
+    await warn.catch?.(() => {});
+    return { ok: false, reason: 'token-in-chat' };
+  }
+  if (!msg.guildId) return replyText(msg, 'use this in a server.');
+  if (!canManageGuildSetup(msg, deps.botOwnerId ?? config.ownerId)) {
+    return replyText(msg, SETUP_DENIED);
+  }
+  const sub = String(rest[0] ?? '').toLowerCase();
+  if (sub === 'add') {
+    return replyText(msg,
+      'run /mybot add — a private box opens for the token. '
+      + 'tokens never go in plain chat.');
+  }
+  if (sub === 'remove') {
+    const result = await removeOwnBot(
+      msg.guildId, rest.slice(1).join(' '), msg.author.id,
+      { ...deps, isGuildAdmin: true });
+    return replyText(msg, result.ok
+      ? `${result.rec.label} removed — token deleted. reset it in `
+        + 'the portal if you want it fully dead.'
+      : result.reason);
+  }
+  if (sub && sub !== 'list' && sub !== 'help') {
+    return replyText(msg,
+      `usage: ${prefix}mybot · /mybot add · ${prefix}mybot remove <name>`);
+  }
+  const liveIds = new Set((deps.live ?? live).keys());
+  return replyText(msg,
+    `${ownBotListText((deps.store ?? store).all(), msg.guildId, liveIds)}\n`
+    + ownBotInstructionsText(prefix));
+}
+
+export async function handleMybotInteraction(i, deps = {}) {
+  if (!i.guildId) {
+    return i.reply(ephemeralPayload('use this in a server.', 'mybot'));
+  }
+  if (!canManageGuildSetup(i, deps.botOwnerId ?? config.ownerId)) {
+    return i.reply(ephemeralPayload(SETUP_DENIED, 'mybot'));
+  }
+  const accessGate = await accessGatePayload(i, deps);
+  if (accessGate) return i.reply(accessGate);
+  const action = String(i.options?.getString?.('action') ?? '')
+    .toLowerCase();
+  if (action === 'add') return i.showModal(buildMybotModal());
+  if (action === 'remove') {
+    const result = await removeOwnBot(
+      i.guildId, i.options?.getString?.('label') ?? '', i.user.id,
+      { ...deps, isGuildAdmin: true });
+    return i.reply(ephemeralPayload(result.ok
+      ? `${result.rec.label} removed — token deleted. reset it in `
+        + 'the portal if you want it fully dead.'
+      : result.reason, 'mybot'));
+  }
+  const liveIds = new Set((deps.live ?? live).keys());
+  return i.reply(ephemeralPayload(
+    `${ownBotListText((deps.store ?? store).all(), i.guildId, liveIds)}\n`
+    + ownBotInstructionsText(deps.prefix ?? config.prefix), 'mybot'));
+}
+
+export async function handleMybotModal(i, deps = {}) {
+  const botStore = deps.store ?? store;
+  if (!i.guildId
+    || !canManageGuildSetup(i, deps.botOwnerId ?? config.ownerId)) {
+    return i.reply(ephemeralPayload(SETUP_DENIED, 'mybot'));
+  }
+  const accessGate = await accessGatePayload(i, deps);
+  if (accessGate) return i.reply(accessGate);
+  const token = String(i.fields?.getTextInputValue?.('token') ?? '')
+    .trim();
+  const label = String(i.fields?.getTextInputValue?.('label') ?? '')
+    .trim() || null;
+  if (!looksLikeBotToken(token)) {
+    return i.reply(ephemeralPayload(
+      'that does not look like a bot token — nothing saved. '
+      + 'copy the whole token from the Bot page and try again.',
+      'mybot'));
+  }
+  // Own tokens are only accepted when they will be encrypted at
+  // rest; plaintext storage of someone else's token is a no.
+  if (!(deps.tokensKey ?? config.tokensKey)) {
+    return i.reply(ephemeralPayload(
+      'own bots are paused until the host enables encrypted '
+      + 'token storage — nothing saved. ask the bot owner.',
+      'mybot'));
+  }
+  if (ownBotsForGuild(botStore.all(), i.guildId).length
+    >= MAX_OWN_BOTS_PER_GUILD) {
+    return i.reply(ephemeralPayload(
+      `this server already has ${MAX_OWN_BOTS_PER_GUILD} own bots `
+      + '— remove one first with /mybot remove.', 'mybot'));
+  }
+  if ((deps.live ?? live).size >= config.maxBots) {
+    return i.reply(ephemeralPayload(
+      'the army is at capacity right now — nothing saved.', 'mybot'));
+  }
+  let rec = null;
+  try {
+    rec = botStore.add({
+      token, label, scopeGuildId: i.guildId, addedBy: i.user.id
+    });
+    const client = await (deps.spawn ?? spawn)(rec);
+    if (!client?.user?.id) throw new Error('bot did not come online');
+    logEvent('mybot-add', {
+      bot: rec.label, detail: `guild ${i.guildId} by ${i.user.id}`
+    });
+    const inGuild = client.guilds?.cache?.has?.(i.guildId);
+    return i.reply(ephemeralPayload(
+      `${client.user.username} (${client.user.id}) is in as `
+      + `**${rec.label}** — this server only.\n`
+      + (inGuild
+        ? 'it is already here and talking.'
+        : `invite it here: ${armyInviteUrl(client.user.id)}`)
+      + '\ntoken stored encrypted. /mybot remove deletes it; '
+      + 'resetting the token in the portal kills it instantly.',
+      'mybot'));
+  } catch (e) {
+    if (rec) {
+      (deps.kill ?? kill)(rec);
+      botStore.remove(rec.id);
+    }
+    const detail = sanitizeBotText(e.message).split(token)
+      .join('«token»');
+    return i.reply(ephemeralPayload(
+      `could not add that bot: ${detail.slice(0, 200)} — nothing saved.`,
+      'mybot'));
   }
 }
 
@@ -992,7 +1301,7 @@ const COMMAND_TITLES = {
   schedule: 'schedules', sleep: 'sleep', presence: 'presence',
   welcome: 'welcome', slang: 'slang', trend: 'trends',
   alerts: 'alerts', backup: 'backups', voice: 'voice',
-  setup: 'setup', aikey: 'aikey', whitelist: 'whitelist',
+  setup: 'setup', aikey: 'aikey', mybot: 'mybot', whitelist: 'whitelist',
   ragebait: 'ragebait', vcjoin: 'vc join', jtc: 'join-to-create'
 };
 
@@ -1792,7 +2101,7 @@ export async function route(msg) {
   // if route() is reached without index.js gating first.
   const isBotOwner = String(msg.author?.id) === String(config.ownerId);
   if (!isBotOwner
-    && !['help', 'setup', 'aikey', 'interact', 'channels'].includes(cmd)) {
+    && !['help', 'setup', 'aikey', 'mybot', 'interact', 'channels'].includes(cmd)) {
     return undefined;
   }
   if (!isBotOwner && (cmd === 'interact' || cmd === 'channels')
@@ -1819,6 +2128,10 @@ export async function route(msg) {
 
     case 'aikey':
       await handleAikeyCommand(msg, rest);
+      return undefined;
+
+    case 'mybot':
+      await handleMybotCommand(msg, rest);
       return undefined;
 
     case 'whitelist':

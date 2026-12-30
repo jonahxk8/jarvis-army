@@ -478,7 +478,9 @@ test('wiring: chat gate, access plan, join registration', () => {
   assert.match(index, /leaveUnapprovedGuild/);
   assert.match(index, /result\.leave/);
   assert.match(army, /result\.leave && guild\.leave/);
-  assert.match(army, /leaveDmDue/);
+  assert.match(army, /claimJoinDm/);
+  assert.match(army, /resolveInviter/);
+  assert.match(index, /resolveInviter/);
   const dash = read('dashboard.js');
   assert.match(dash, /Pre-approve by server ID/);
   assert.match(dash, /instantLeave/);
@@ -589,9 +591,11 @@ test('setup DM embed is sleek: few lines, setup/help/key/profile', () => {
   });
   const text = [data.title, data.description,
     ...data.fields.flatMap((f) => [f.name, f.value])].join('\n');
-  assert.ok(data.fields.length <= 3);
-  assert.ok(text.split('\n').length <= 9, text);
-  assert.ok(text.length < 500, text);
+  // Setup + Advanced speak + Your own bot + Discord Account.
+  assert.ok(data.fields.length <= 4);
+  assert.ok(text.split('\n').length <= 12, text);
+  assert.ok(text.length < 800, text);
+  assert.match(text, /\/mybot add/);
   assert.match(text, /!setup/);
   assert.match(text, /!help/);
   assert.match(text, /console\.groq\.com\/keys/);

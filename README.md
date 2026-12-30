@@ -1,6 +1,6 @@
 # jarvis-army
 
-**v3.7.4** — one "mother" Discord bot that commands a pool of other
+**v3.7.5** — one "mother" Discord bot that commands a pool of other
 bots: the army. Every army bot runs the JARVIS persona
 (`persona/jarvis.md`) — normal group-chat voice, not a butler — with
 its own label, voice pitch, and a real personality (one of 12
@@ -29,6 +29,32 @@ Voice rule, hard: dry, short, lowercase-ish, a little mean, funny
 because understated and specific. No brand-account energy, no
 motivational poster lines, no forced meme-speak, no emoji spam.
 `test/corny.test.js` audits every line bank against that rule.
+
+## What's new in v3.7.5 — inviter DMs, setup links, own bots
+
+- **Join DMs reach the inviter:** setup/access DMs go to whoever
+  added the bot (audit log BOT_ADD; View Audit Log is in the
+  invite permissions now — existing bots may need it granted on
+  their role) plus the guild owner, deduped, 1h claim per
+  guild + person. No audit access = owner-only, as before.
+- **Setup carries the army:** approved servers (mother present)
+  get every army bot's name + id + OAuth Add link/button in the
+  setup DM and `!setup`/`/setup` wizard. Non-whitelisted servers
+  get the access DM with no setup/OAuth links and instant leave;
+  army-only joins never trigger setup.
+- **Bring your own bot:** server owner/admins run `/mybot add`
+  and paste their bot token in the private box. It joins the
+  army in **that server only** (leaves anywhere else, never
+  DMs), stored encrypted (refused unless `TOKENS_KEY` is set),
+  cap 5/server, `/mybot remove` deletes the token; resetting it
+  in the developer portal kills it instantly. A token is full
+  control of that bot — never paste one in chat (deleted +
+  warned if you do).
+- **Dashboard per-server pages:** the picker scopes Users, Chat,
+  Takeover, Live, Voice, Groups, Settings and Logs to one server
+  (All servers only where it makes sense), persists across
+  reloads, and shows a server header (icon/name/members/
+  whitelist status).
 
 ## What's new in v3.7.0 — multi-server + per-server keys
 
