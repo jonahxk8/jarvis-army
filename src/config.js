@@ -16,6 +16,7 @@
 // sleep, chat speed) sit underneath everything.
 
 import { normalizeSpeed } from './speed.js';
+import { normalizeRepeatMode, REPEAT_MODES } from './repeat.js';
 import { normalizeChannelLists } from './channels.js';
 import {
   EVENT_TYPE_LIST, INTERVENTION_KINDS, ensureActivityState,
@@ -52,7 +53,16 @@ export const CHANNEL_SETTINGS = {
     normalize: (v) => (v === null ? null : normalizeSpeed(v, undefined))
   },
   repeatEnabled: { label: 'Repeat mode', normalize: bool },
-  repeatRate: { label: 'Repeat rate', normalize: (v) => clampNum(v, 0, 1) },
+  repeatMode: {
+    label: 'Repeat style',
+    normalize: (v) => (v === null ? null
+      : REPEAT_MODES.includes(String(v).toLowerCase())
+        ? normalizeRepeatMode(v) : undefined)
+  },
+  repeatRate: {
+    label: 'Repeat rate',
+    normalize: (v) => (v === null ? null : clampNum(v, 0, 1))
+  },
   reactRate: { label: 'Reaction rate', normalize: (v) => clampNum(v, 0.02, 1) },
   banterScale: { label: 'Banter frequency', normalize: (v) => clampNum(v, 0.25, 4) },
   revival: { label: 'Dead-chat revival', normalize: bool },
@@ -63,7 +73,7 @@ export const CHANNEL_KEYS = Object.keys(CHANNEL_SETTINGS);
 
 export const CHANNEL_DEFAULTS = Object.freeze({
   interact: true, reply: false, react: false, autoChat: null,
-  vibe: 'normal', speed: null, repeatEnabled: true, repeatRate: 0.08,
+  vibe: 'normal', speed: null, repeatEnabled: true, repeatMode: 'twist', repeatRate: 0.08,
   reactRate: 0.15, banterScale: 1, revival: true, speakReplies: false
 });
 
@@ -173,6 +183,13 @@ export function setChannelSetting(state, channelId, key, value,
   if (v === undefined) return undefined;
   const channel = channelOf(state, channelId);
   channel[key] = v;
+  // Keep the legacy on/off mirror in sync with the mode, both ways.
+  if (key === 'repeatMode') channel.repeatEnabled = v !== 'off' && v !== null
+    ? true : v === null ? channel.repeatEnabled !== false : false;
+  if (key === 'repeatEnabled') {
+    channel.repeatMode = v ? (channel.repeatMode === 'off'
+      || !channel.repeatMode ? 'twist' : channel.repeatMode) : 'off';
+  }
   if (guildId != null) channel.guildId = String(guildId);
   return v;
 }
@@ -205,10 +222,16 @@ export function resolveSetting(state, key, {
     guildId ? state.guilds?.[guildId]?.defaults : null
   ];
   for (const layer of layers) {
-    if (layer && layer[key] !== undefined) {
+    if (layer && layer[key] !== undefined && layer[key] !== null) {
       const v = def.normalize(layer[key]);
       if (v !== undefined) return v;
     }
+  }
+  if (key === 'repeatMode') {
+    return normalizeRepeatMode(state.repeatGlobal?.mode);
+  }
+  if (key === 'repeatRate') {
+    return clampNum(state.repeatGlobal?.rate, 0, 1) ?? 0.08;
   }
   if (key === 'speed') return normalizeSpeed(state.chatSpeed);
   if (key === 'interact') return state.interactDefault !== false;

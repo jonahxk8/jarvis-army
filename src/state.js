@@ -7,6 +7,7 @@ import { ensureRecoveryState } from './recovery.js';
 import { ensureAlertsState } from './alerts.js';
 import { ensureBackupState } from './backup.js';
 import { ensureMemoryLong } from './memory-long.js';
+import { normalizeRepeatMode } from './repeat.js';
 
 export const state = loadJson('state.json', { channels: {}, guilds: {} });
 state.channels ??= {};
@@ -44,6 +45,13 @@ ensureBackupState(state);
 // night-watch guard stands down; !schedule guard off|on).
 ensureMemoryLong(state);
 state.scheduleForceOff = state.scheduleForceOff === true;
+// Global repeat default (!repeat global mode ...); channels may
+// override with their own repeatMode/repeatRate.
+state.repeatGlobal = {
+  mode: normalizeRepeatMode(state.repeatGlobal?.mode),
+  rate: Number.isFinite(state.repeatGlobal?.rate)
+    ? Math.min(1, Math.max(0, state.repeatGlobal.rate)) : 0.08
+};
 
 let timer = null;
 export function saveState() {
@@ -69,8 +77,9 @@ const DEFAULTS = {
   reply: false, react: false, autoChat: null, reactRate: 0.15, // interact: see cfg()
   vibe: 'normal', // chill | normal | chaotic — scales liveliness, never the budget
   speed: null, // chat-speed override (!speed ...); null = use global
-  repeatEnabled: true, // repeat mode (!repeat on|off), default on
-  repeatRate: 0.08, // chance per eligible human message
+  repeatEnabled: true, // legacy mirror of repeatMode !== 'off'
+  repeatMode: null, // null = inherit global; off|twist|exact|random
+  repeatRate: null, // null = inherit global rate
   banterScale: 1, // per-channel banter frequency multiplier (config panel)
   revival: true, // dead-chat revival in this channel
   emojis: ['🐰', '😂', '💀', '🔥', '👀', '🤖', '😭', '🫡']
@@ -96,9 +105,18 @@ export function cfg(channelId, guildId = null) {
   if (!['chill', 'normal', 'chaotic'].includes(c.vibe)) c.vibe = 'normal';
   c.speed = c.speed === null || c.speed === undefined
     ? null : normalizeSpeed(c.speed, null);
-  c.repeatEnabled ??= true;
+  // Repeat: explicit channel mode wins; legacy repeatEnabled=false
+  // reads as off; otherwise inherit the global mode/rate.
+  if (c.repeatMode !== null && c.repeatMode !== undefined) {
+    c.repeatMode = normalizeRepeatMode(c.repeatMode);
+  } else if (c.repeatEnabled === false) {
+    c.repeatMode = 'off';
+  } else {
+    c.repeatMode = null;
+  }
+  c.repeatEnabled = (c.repeatMode ?? state.repeatGlobal.mode) !== 'off';
   c.repeatRate = Number.isFinite(c.repeatRate)
-    ? Math.min(1, Math.max(0, c.repeatRate)) : 0.08;
+    ? Math.min(1, Math.max(0, c.repeatRate)) : null;
   c.banterScale = Number.isFinite(c.banterScale)
     ? Math.min(4, Math.max(0.25, c.banterScale)) : 1;
   c.revival ??= true;

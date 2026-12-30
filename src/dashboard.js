@@ -271,7 +271,9 @@ export const SETTINGS_SCHEMA = Object.freeze({
   global: Object.freeze({
     presenceEnabled: vBool, sleepEnabled: vBool,
     interactDefault: vBool, scheduleForceOff: vBool,
-    chatSpeed: vSpeed(false)
+    chatSpeed: vSpeed(false),
+    repeatMode: vEnum(['off', 'twist', 'exact', 'random']),
+    repeatRate: vNum(0, 1)
   }),
   automation: Object.freeze({
     autoMode: vBool, revival: vBool,
@@ -282,7 +284,7 @@ export const SETTINGS_SCHEMA = Object.freeze({
   channel: Object.freeze({
     interact: vBool, reply: vBool, react: vBool, autoChat: vTriState,
     vibe: vEnum(['chill', 'normal', 'chaotic']), speed: vSpeed(true),
-    repeatEnabled: vBool, repeatRate: vNum(0, 1),
+    repeatEnabled: vBool, repeatMode: vEnum(['off', 'twist', 'exact', 'random']), repeatRate: vNum(0, 1),
     reactRate: vNum(0.02, 1), banterScale: vNum(0.25, 4),
     revival: vBool, speakReplies: vBool
   }),
@@ -3755,6 +3757,41 @@ function userCard(user) {
 
 // --- chat -------------------------------------------------------------
 function pageChat(main) {
+  var repeatCard = card('chat-repeat');
+  repeatCard.appendChild(cardHead('Random repeat',
+    'Bots randomly repeat what users say. Global default for '
+    + 'channels without their own repeat style; per-channel '
+    + 'controls are on each channel card below.'));
+  var gMode = (S.global && S.global.repeatMode) || 'twist';
+  var gRate = S.global
+    && typeof S.global.repeatRate === 'number'
+    ? S.global.repeatRate : 0.08;
+  repeatCard.appendChild(toggleRow('Random repeat everywhere',
+    'Turn the global repeat mode on (random) or off',
+    gMode !== 'off', function (v) {
+      save({ global: { repeatMode: v ? 'random' : 'off' } });
+    }));
+  var gRow = el('div', 'select-row');
+  var gGrow = el('div', 'grow');
+  gGrow.style.flex = '1';
+  gGrow.appendChild(el('div', 'row-label', 'Global repeat style'));
+  gGrow.appendChild(el('div', 'row-desc',
+    'Twist, exact verbatim, or random coin-flip per message.'));
+  gRow.appendChild(gGrow);
+  gRow.appendChild(segmented([
+    { value: 'off', label: 'Off' },
+    { value: 'twist', label: 'Twist' },
+    { value: 'exact', label: 'Exact' },
+    { value: 'random', label: 'Random' }
+  ], gMode, function (v) { save({ global: { repeatMode: v } }); }));
+  repeatCard.appendChild(gRow);
+  repeatCard.appendChild(sliderRow('Global repeat rate',
+    'Chance an eligible message gets repeated',
+    0, 1, 0.01, gRate,
+    function (v) { return Math.round(v * 100) + '%'; },
+    function (v) { save({ global: { repeatRate: v } }); }));
+  main.appendChild(repeatCard);
+
   var actions = card('chat-actions');
   actions.appendChild(cardHead('Start something',
     'Convos, speaking as a bot, and summoning'));
@@ -4002,11 +4039,30 @@ function channelRow(ch) {
     val('revival', true), function (v) {
       patchChannel(ch.id, { revival: v });
     }));
-  body.appendChild(toggleRow('Repeat callbacks',
-    'Bots may repeat a funny line back later',
-    val('repeatEnabled', true), function (v) {
-      patchChannel(ch.id, { repeatEnabled: v });
+  body.appendChild(toggleRow('Random repeat',
+    'Bots randomly repeat what people say here',
+    val('repeatMode', 'twist') !== 'off', function (v) {
+      patchChannel(ch.id, {
+        repeatEnabled: v, repeatMode: v ? 'random' : 'off'
+      });
     }));
+  var repeatRow = el('div', 'select-row');
+  var repeatGrow = el('div', 'grow');
+  repeatGrow.style.flex = '1';
+  repeatGrow.appendChild(el('div', 'row-label', 'Repeat style'));
+  repeatGrow.appendChild(el('div', 'row-desc',
+    'Twist echoes with a twist, exact repeats verbatim, '
+    + 'random flips a coin (random bot, random delay).'));
+  repeatRow.appendChild(repeatGrow);
+  repeatRow.appendChild(segmented([
+    { value: 'off', label: 'Off' },
+    { value: 'twist', label: 'Twist' },
+    { value: 'exact', label: 'Exact' },
+    { value: 'random', label: 'Random' }
+  ], val('repeatMode', 'twist'), function (v) {
+    patchChannel(ch.id, { repeatMode: v, repeatEnabled: v !== 'off' });
+  }));
+  body.appendChild(repeatRow);
 
   var vibeRow = el('div', 'select-row');
   var vibeGrow = el('div', 'grow');
@@ -4078,7 +4134,7 @@ function channelRow(ch) {
     function (v) { return Math.round(v * 100) + '%'; },
     function (v) { patchChannel(ch.id, { reactRate: v }); }));
   body.appendChild(sliderRow('Repeat rate',
-    'Chance a funny line gets repeated back',
+    'Chance a message gets repeated back',
     0, 1, 0.01, val('repeatRate', 0.08),
     function (v) { return Math.round(v * 100) + '%'; },
     function (v) { patchChannel(ch.id, { repeatRate: v }); }));

@@ -624,8 +624,10 @@ export function createDashboardAdapter({
         autoChat: c.autoChat === undefined ? null : c.autoChat,
         vibe: c.vibe ?? 'normal',
         speed: c.speed ?? null,
-        repeatEnabled: c.repeatEnabled !== false,
-        repeatRate: c.repeatRate ?? 0.08,
+        repeatEnabled: (c.repeatMode ?? state.repeatGlobal?.mode
+          ?? 'twist') !== 'off' && c.repeatEnabled !== false,
+        repeatMode: c.repeatMode ?? state.repeatGlobal?.mode ?? 'twist',
+        repeatRate: c.repeatRate ?? state.repeatGlobal?.rate ?? 0.08,
         reactRate: c.reactRate ?? 0.15,
         banterScale: c.banterScale ?? 1,
         revival: c.revival !== false,
@@ -680,7 +682,7 @@ export function createDashboardAdapter({
     const stats = statsToday();
     return {
       meta: {
-        version: process.env.npm_package_version || '3.7.3',
+        version: process.env.npm_package_version || '3.7.4',
         uptimeSec: Math.floor(process.uptime())
       },
       servers: serverList,
@@ -698,7 +700,9 @@ export function createDashboardAdapter({
         sleepEnabled: state.sleepEnabled !== false,
         interactDefault: state.interactDefault !== false,
         chatSpeed: state.chatSpeed ?? 1,
-        scheduleForceOff: state.scheduleForceOff === true
+        scheduleForceOff: state.scheduleForceOff === true,
+        repeatMode: state.repeatGlobal?.mode ?? 'twist',
+        repeatRate: state.repeatGlobal?.rate ?? 0.08
       },
       automation: normalizeAutomation(state.automation),
       systems: {
@@ -813,6 +817,12 @@ export function createDashboardAdapter({
       }
       if (g.chatSpeed !== undefined) {
         setGlobalSetting(state, 'chatSpeed', g.chatSpeed);
+      }
+      if (g.repeatMode !== undefined || g.repeatRate !== undefined) {
+        state.repeatGlobal = {
+          mode: g.repeatMode ?? state.repeatGlobal?.mode ?? 'twist',
+          rate: g.repeatRate ?? state.repeatGlobal?.rate ?? 0.08
+        };
       }
       if (g.scheduleForceOff !== undefined) {
         if (setScheduleForceOff) setScheduleForceOff(g.scheduleForceOff);

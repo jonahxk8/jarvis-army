@@ -288,6 +288,13 @@ test('v3.4 patches + actions validate', () => {
   assert.equal(validateSettingsPatch({
     features: { ai: { mode: 'paid' } }
   }).ok, false, 'no paid mode');
+  assert.equal(validateSettingsPatch({
+    global: { repeatMode: 'random', repeatRate: 0.25 },
+    channels: { '123456789012345678': { repeatMode: 'exact' } }
+  }).ok, true, 'repeat mode patches');
+  assert.equal(validateSettingsPatch({
+    global: { repeatMode: 'banana' }
+  }).ok, false, 'repeat mode enum');
   assert.equal(validateAction({ action: 'aiTest', params: {} }).ok, true);
   assert.equal(validateAction({ action: 'quiet', params: {} }).ok, true);
   assert.equal(validateAction({ action: 'nukeEverything', params: {} }).ok, false);

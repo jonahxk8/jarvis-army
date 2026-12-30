@@ -83,7 +83,7 @@ import {
   sanitizeStatusText, validateAvatarUrl
 } from './presence.js';
 import { normalizeWelcomeConfig, parseWelcomeArgs } from './welcome.js';
-import { parseRepeatArgs } from './repeat.js';
+import { parseRepeatArgs, resolveRepeatMode } from './repeat.js';
 import {
   jtcDecision, normalizeJtc, parseJtcArgs, selectGroup,
   staggerDelays, tempChannelName
@@ -1871,7 +1871,7 @@ export async function route(msg) {
           : []),
         `budget ${config.botBudgetPerMin} bot msgs/min/channel · dead-chat revival after ${Math.round(config.deadChatQuietMs / 60000)}m quiet, cap ${config.deadChatCapPerDay}/day`,
         (() => { const a = aliveStats(); return `alive — presence ${a.presenceEnabled ? 'on' : 'off'} (${a.pinned} pinned) · sleep ${a.sleepEnabled ? 'on' : 'off'} ${a.tz}: ${a.awake} awake, ${a.asleep} asleep${a.asleepNames.length ? ` (${a.asleepNames.join(', ')})` : ''}${a.guardNames.length ? ` · night watch ${a.guardNames.join(', ')}` : ''}`; })(),
-        (() => { const w = welcomeCounts(); const st = interactionStats(); return `welcome squad — ${w.on} guild(s) on, ${w.off} off, ${w.pinned} pinned channel(s) · welcomed ${st.welcomed} in ${st.welcomeBatches} batch(es)${st.welcomeNoChannel ? ` · ⚠️ ${st.welcomeNoChannel} welcome(s) had no channel (set !welcome #channel)` : ''} · repeat here ${msg.guildId ? (cfg(msg.channelId, msg.guildId).repeatEnabled === false ? 'off' : `on @ ${Math.round((cfg(msg.channelId, msg.guildId).repeatRate ?? 0.08) * 100)}%`) : 'n/a'} (${st.repeats} echoes, ${st.repeatUnisons} unisons)`; })(),
+        (() => { const w = welcomeCounts(); const st = interactionStats(); return `welcome squad — ${w.on} guild(s) on, ${w.off} off, ${w.pinned} pinned channel(s) · welcomed ${st.welcomed} in ${st.welcomeBatches} batch(es)${st.welcomeNoChannel ? ` · ⚠️ ${st.welcomeNoChannel} welcome(s) had no channel (set !welcome #channel)` : ''} · repeat here ${msg.guildId ? `${resolveRepeatMode(cfg(msg.channelId, msg.guildId), state.repeatGlobal?.mode)} @ ${Math.round((cfg(msg.channelId, msg.guildId).repeatRate ?? state.repeatGlobal?.rate ?? 0.08) * 100)}%` : 'n/a'} (${st.repeats} echoes, ${st.repeatUnisons} unisons)`; })(),
         ...(aliveStats().membersLimited
           ? [`⚠️ ${aliveStats().membersLimited} bot(s) lack the GuildMembers intent — welcome join events rely on mother; enable Server Members Intent in the Developer Portal for every app`]
           : []),
@@ -2349,27 +2349,63 @@ export async function route(msg) {
     }
 
     case 'repeat': {
-      if (!msg.guildId) return msg.reply('repeat mode is per-channel — use this in a server.');
       const parsedRepeat = parseRepeatArgs(rest);
-      const usage = `usage: ${config.prefix}repeat [on|off|rate <0-1>]`;
+      const usage = `usage: ${config.prefix}repeat [global] `
+        + '[mode off|twist|exact|random [rate]|on|off|rate <0-1>]';
       if (!parsedRepeat.ok) return msg.reply(usage);
-      const c = cfg(msg.channelId, msg.guildId);
+      const global = parsedRepeat.scope === 'global';
+      if (!global && !msg.guildId) {
+        return msg.reply('repeat mode is per-channel — use this in a '
+          + `server, or ${config.prefix}repeat global mode random.`);
+      }
+      const pct = (v) => `${Math.round(v * 100)}%`;
       if (parsedRepeat.action === 'show') {
-        return msg.reply(
-          `repeat mode ${c.repeatEnabled === false ? 'off' : 'on'} here at `
-          + `${Math.round((c.repeatRate ?? 0.08) * 100)}% of eligible messages `
-          + `(commands/pings/links/long/slur messages never echo; sleeping bots sit out). ${usage}`);
+        const g = state.repeatGlobal ?? { mode: 'twist', rate: 0.08 };
+        if (global || !msg.guildId) {
+          return msg.reply(`repeat global: mode ${g.mode} at ${pct(g.rate)} `
+            + `of eligible messages. ${usage}`);
+        }
+        const c = cfg(msg.channelId, msg.guildId);
+        const mode = resolveRepeatMode(c, g.mode);
+        const rate = c.repeatRate ?? g.rate;
+        return msg.reply(`repeat here: mode ${mode} at ${pct(rate)} `
+          + 'of eligible messages (twist = echo with a twist, exact = '
+          + 'verbatim, random = coin-flip exact/twist, random bot + '
+          + 'delay; commands/pings/links/long/slur messages never '
+          + `echo). Global is ${g.mode} @ ${pct(g.rate)}. ${usage}`);
       }
+      // Resolve the write target: global default, or this channel.
+      const apply = (mode, rate) => {
+        if (global) {
+          state.repeatGlobal = {
+            mode: mode ?? state.repeatGlobal?.mode ?? 'twist',
+            rate: rate ?? state.repeatGlobal?.rate ?? 0.08
+          };
+          // Channels without their own override follow instantly;
+          // explicit per-channel modes stay untouched.
+          return state.repeatGlobal;
+        }
+        const c = cfg(msg.channelId, msg.guildId);
+        if (mode !== undefined) {
+          c.repeatMode = mode;
+          c.repeatEnabled = mode !== 'off';
+        }
+        if (rate !== undefined) c.repeatRate = rate;
+        return { mode: resolveRepeatMode(c, state.repeatGlobal?.mode),
+          rate: c.repeatRate ?? state.repeatGlobal?.rate ?? 0.08 };
+      };
+      let result;
       if (parsedRepeat.action === 'on' || parsedRepeat.action === 'off') {
-        c.repeatEnabled = parsedRepeat.action === 'on';
-        saveState();
-        return msg.reply(`repeat mode ${parsedRepeat.action} here.`);
+        result = apply(parsedRepeat.action === 'on' ? 'twist' : 'off');
+      } else if (parsedRepeat.action === 'rate') {
+        result = apply(parsedRepeat.value > 0 ? undefined : 'off',
+          parsedRepeat.value);
+      } else {
+        result = apply(parsedRepeat.mode, parsedRepeat.value);
       }
-      c.repeatRate = parsedRepeat.value;
-      c.repeatEnabled = parsedRepeat.value > 0;
       saveState();
-      return msg.reply(`repeat rate ${Math.round(parsedRepeat.value * 100)}% here`
-        + `${parsedRepeat.value === 0 ? ' (effectively off)' : ''}.`);
+      return msg.reply(`repeat ${global ? 'global' : 'here'}: mode `
+        + `${result.mode} at ${pct(result.rate)} of eligible messages.`);
     }
 
     case 'pitch': {

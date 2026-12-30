@@ -92,7 +92,7 @@ import {
   createWelcomeBatcher, electGreeters, normalizeWelcomeConfig,
   rejoinDecision, welcomeMessage, welcomeReaction, welcomeSideLine
 } from './welcome.js';
-import { repeatDecision } from './repeat.js';
+import { repeatDecision, resolveRepeatMode } from './repeat.js';
 import {
   actingLeader, automationAllows, dutyGroup, filterDutyPool,
   normalizeAutomation, orderByLeader
@@ -4362,7 +4362,8 @@ async function maybeRepeat(client, rec, msg, plan) {
       .includes(r.type)) return false;
   } catch { /* repeat guard never breaks chat */ }
   const c = cfg(msg.channelId, msg.guildId);
-  if (c.repeatEnabled === false || c.interact === false) return false;
+  const repeatMode = resolveRepeatMode(c, state.repeatGlobal?.mode);
+  if (repeatMode === 'off' || c.interact === false) return false;
   if (!gateAllows(msg.guildId, msg.channelId)) return false;
   if (plan.sentiment?.mood === 'venting' || plan.sentiment?.mood === 'sad') {
     return false;
@@ -4384,8 +4385,9 @@ async function maybeRepeat(client, rec, msg, plan) {
     isBot: msg.author.bot,
     commandLike: isCommandLike(msg.content, config.prefix),
     interact: c.interact !== false,
-    enabled: c.repeatEnabled !== false,
-    rate: (c.repeatRate ?? 0.08)
+    enabled: repeatMode !== 'off',
+    mode: repeatMode,
+    rate: (c.repeatRate ?? state.repeatGlobal?.rate ?? 0.08)
       * (pool.reduce((n, e) => n + batteryFx(e.rec).replyChanceScale, 0)
         / pool.length),
     now,
@@ -4415,7 +4417,8 @@ async function maybeRepeat(client, rec, msg, plan) {
     if (i > 0) await paceSleep(msg.channelId, 500 + Math.random() * 700);
     const channel = await channelFor(entry.client, msg.channelId, msg.channel);
     if (!channel) continue;
-    await paceSleep(msg.channelId, 350 + Math.random() * 600);
+    await paceSleep(msg.channelId,
+      i === 0 ? (decision.delayMs ?? 350) : 350 + Math.random() * 600);
     await sendAsBot(entry.client, entry.rec, channel, decision.text,
       'repeat', { guildId: msg.guildId, userId: msg.author.id });
   }

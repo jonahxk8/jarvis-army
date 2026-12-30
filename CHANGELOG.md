@@ -6,6 +6,15 @@ summarized from the README release sections (the historical record);
 Nothing here claims live verification — see
 `docs/AUDIT-ENTERPRISE.md` for what is and is not verified.
 
+## 3.7.4 — random repeat mode
+
+- Repeat styles: `twist` (default, as before), `exact` (verbatim),
+  `random` (coin-flip exact/twist, random bot, random delay), `off`.
+  `!repeat [global] mode <style> [rate]` per channel or army-wide;
+  dashboard Chat page global toggle/style/rate slider + per-channel
+  controls; config panel Repeat cycles styles. Safety unchanged:
+  no pings/links/slurs/sensitive/commands/long messages.
+
 ## 3.7.3 — fuller access embed restored
 
 - Access embed back to the fuller version: title "get the army",

@@ -1,6 +1,6 @@
 # jarvis-army
 
-**v3.7.3** — one "mother" Discord bot that commands a pool of other
+**v3.7.4** — one "mother" Discord bot that commands a pool of other
 bots: the army. Every army bot runs the JARVIS persona
 (`persona/jarvis.md`) — normal group-chat voice, not a butler — with
 its own label, voice pitch, and a real personality (one of 12
@@ -593,16 +593,22 @@ as every other page.
   ignored and genuine rejoins get a welcome-back line. Needs the
   **Server Members** privileged intent (mother already requests it;
   army bots now request it too with tiered fallback — see Setup).
-- **Repeat mode** (`src/repeat.js`): bots echo things people say,
-  with a twist — exact repeat, mocking aLtErNaTiNg case, repeat +
-  "fr"/"real"/"💀", or just the funniest fragment; occasionally 2–3
-  bots chant it in staggered unison (`!speed` scales the stagger).
-  Default **on** at ~8% of eligible messages in interact-on
-  channels. `!repeat on|off`, `!repeat rate <0-1>`, `!repeat` shows
-  state (per channel). Guardrails: never commands, pings (stripped),
-  links, long messages, slurs/hate, sensitive info, or bot messages;
-  per-user + per-channel cooldowns; budget respected; sleeping bots
-  don't repeat.
+- **Repeat mode** (`src/repeat.js`): bots randomly repeat what
+  people say. Modes: `twist` (echo with a twist — mocking
+  aLtErNaTiNg case, repeat + "fr"/"real"/"💀", funniest fragment),
+  `exact` (verbatim), `random` (coin-flip exact/twist, random bot,
+  random delay), `off`; occasionally 2–3 bots chant in staggered
+  unison (`!speed` scales the stagger). Default **twist** at ~8% of
+  eligible messages in interact-on channels.
+  `!repeat [global] mode off|twist|exact|random [rate]`,
+  `!repeat on|off`, `!repeat rate <0-1>`, `!repeat` shows state —
+  per channel, or army-wide with `global` (channels with their own
+  mode keep it). Dashboard Chat page has the global toggle/style/
+  rate slider plus per-channel controls. Guardrails: never commands,
+  pings (stripped, people-only mentions), links, long messages,
+  slurs/hate, sensitive info, or bot messages; per-user +
+  per-channel cooldowns; budget respected; sleeping bots don't
+  repeat.
 
 
 ## Config panel, presets, groups & kill switches
@@ -1060,7 +1066,7 @@ bots means pasting raw tokens.
 | `!sleep [on\|off\|<bot> now\|<bot> 23-7]` | Sleep schedule: who's asleep + windows, toggle, send one to bed, set a window (`!sleep <bot> reset` = seeded). Default on, `SLEEP_TZ` timezone, night watch keeps 1–2 awake |
 | `!wake <bot\|all>` | Wake a sleeping bot (until its next window) |
 | `!welcome [#channel\|on\|off\|test]` | Welcome squad per server: greet channel (default system channel), toggle, preview. Joins batched, raid-safe |
-| `!repeat [on\|off\|rate <0-1>]` | Repeat mode in this channel: bots echo people with a twist. Default on at 8%; pings/links/long/slur messages never echo |
+| `!repeat [global] [mode off\|twist\|exact\|random [rate]\|on\|off\|rate <0-1>]` | Bots randomly repeat what users say: twist/exact/random styles, per channel or global. Default twist at 8%; pings/links/long/slur messages never echo |
 | `!memory @user` | Long-term memory for one person: takes/bits/jokes, relevance, age (`jarvis forget me` wipes it) |
 | `!alerts on\|off\|test\|status` | Owner health DMs (bot down, dead token, lost intent, send failures, corrupt state, failed backup); 1 DM/issue/hour + digest |
 | `!backup now\|list` | Snapshot state+tokens now (auto on boot + every 6h, keeps 10) / list backups |

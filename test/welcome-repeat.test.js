@@ -9,8 +9,12 @@ import {
 } from '../src/welcome.js';
 import {
   alternatingCase, containsBlocked, funniestFragment, parseRepeatArgs,
-  repeatDecision, repeatEligibility, repeatTransform, stripMentions
+  repeatDecision, repeatEligibility, repeatTransform, resolveRepeatMode,
+  stripMentions
 } from '../src/repeat.js';
+import {
+  resolveSetting, setChannelSetting
+} from '../src/config.js';
 
 const joiner = (n, extra = {}) => ({
   id: `u${n}`, name: `sam${n}`, mention: `<@u${n}>`, ...extra
@@ -188,13 +192,13 @@ test('repeatDecision: rate, cooldowns, unison cap, budget', () => {
   // Unison: low rolls trigger it, capped by pool and budget.
   const unison = repeatDecision({
     ...msg, rate: 1, awakeBots: 5, budgetRoom: 5,
-    rng: (() => { const v = [0, 0, 0, 0]; let i = 0; return () => v[i++]; })()
+    rng: (() => { const v = [0, 0, 0, 0, 0, 0]; let i = 0; return () => v[i++]; })()
   });
   assert.ok(unison.voices >= 2 && unison.voices <= 3,
     `voices ${unison.voices}`);
   const capped = repeatDecision({
     ...msg, rate: 1, awakeBots: 5, budgetRoom: 2,
-    rng: (() => { const v = [0, 0, 0, 0]; let i = 0; return () => v[i++]; })()
+    rng: (() => { const v = [0, 0, 0, 0, 0, 0]; let i = 0; return () => v[i++]; })()
   });
   assert.ok(capped.voices <= 2, 'budget caps unison');
   // Default rate is low: most eligible messages pass by.
@@ -205,12 +209,103 @@ test('repeatDecision: rate, cooldowns, unison cap, budget', () => {
   assert.ok(repeats > 30 && repeats < 160, `default-rate repeats ${repeats}/1000`);
 });
 
-test('parseRepeatArgs: show/on/off/rate/shorthand/junk', () => {
-  assert.deepEqual(parseRepeatArgs([]), { ok: true, action: 'show' });
-  assert.deepEqual(parseRepeatArgs(['off']), { ok: true, action: 'off' });
+test('parseRepeatArgs: show/on/off/rate/mode/global/junk', () => {
+  assert.deepEqual(parseRepeatArgs([]),
+    { ok: true, action: 'show', scope: 'channel' });
+  assert.deepEqual(parseRepeatArgs(['off']),
+    { ok: true, action: 'off', scope: 'channel' });
   assert.deepEqual(parseRepeatArgs(['rate', '0.2']),
-    { ok: true, action: 'rate', value: 0.2 });
-  assert.deepEqual(parseRepeatArgs(['0.5']), { ok: true, action: 'rate', value: 0.5 });
+    { ok: true, action: 'rate', scope: 'channel', value: 0.2 });
+  assert.deepEqual(parseRepeatArgs(['0.5']),
+    { ok: true, action: 'rate', scope: 'channel', value: 0.5 });
+  assert.deepEqual(parseRepeatArgs(['mode', 'random']),
+    { ok: true, action: 'mode', scope: 'channel', mode: 'random',
+      value: undefined });
+  assert.deepEqual(parseRepeatArgs(['mode', 'exact', '25%']),
+    { ok: true, action: 'mode', scope: 'channel', mode: 'exact',
+      value: 0.25 });
+  assert.deepEqual(parseRepeatArgs(['global', 'mode', 'random', '0.3']),
+    { ok: true, action: 'mode', scope: 'global', mode: 'random',
+      value: 0.3 });
+  assert.deepEqual(parseRepeatArgs(['random']),
+    { ok: true, action: 'mode', scope: 'channel', mode: 'random',
+      value: undefined });
   assert.equal(parseRepeatArgs(['rate', '2']).ok, false);
+  assert.equal(parseRepeatArgs(['mode', 'banana']).ok, false);
   assert.equal(parseRepeatArgs(['banana']).ok, false);
+});
+
+test('repeat modes: exact verbatim, twist never plain, random flips', () => {
+  const text = 'ranked is actually a horror game';
+  assert.deepEqual(repeatTransform(text, { mode: 'exact' }),
+    { style: 'exact', text });
+  // Exact still strips pings (safety beats literal).
+  assert.equal(
+    repeatTransform('<@123> ranked is pain fr', { mode: 'exact' }).text,
+    'ranked is pain fr');
+  for (let i = 0; i < 200; i++) {
+    assert.notEqual(repeatTransform(text, { mode: 'twist' }).style,
+      'exact');
+  }
+  const styles = new Set();
+  for (let i = 0; i < 200; i++) {
+    styles.add(repeatTransform(text, { mode: 'random' }).style);
+  }
+  assert.ok(styles.has('exact') && styles.size > 1,
+    `random styles ${[...styles]}`);
+  // Deterministic flip: low roll exact, high roll twist.
+  assert.equal(repeatTransform(text,
+    { mode: 'random', rng: () => 0 }).style, 'exact');
+  assert.notEqual(repeatTransform(text,
+    { mode: 'random', rng: () => 0.99 }).style, 'exact');
+});
+
+test('repeatDecision: mode off/exact/random + safety in every mode', () => {
+  const msg = { content: 'ranked is actually a horror game',
+    now: 1_000_000, rate: 1 };
+  assert.equal(repeatDecision({ ...msg, mode: 'off', rng: () => 0 })
+    .repeat, false);
+  const exact = repeatDecision({ ...msg, mode: 'exact', rng: () => 0.5 });
+  assert.equal(exact.text, msg.content);
+  assert.equal(exact.mode, 'exact');
+  const random = repeatDecision({ ...msg, mode: 'random',
+    rng: (() => { const v = [0, 0, 0.9, 0.9]; let i = 0;
+      return () => v[i++]; })() });
+  assert.equal(random.repeat, true);
+  assert.ok(random.delayMs >= 400 && random.delayMs <= 4000,
+    `random delay ${random.delayMs}`);
+  // Safety holds even in exact/random: links, slurs, commands, long.
+  for (const mode of ['exact', 'random', 'twist']) {
+    for (const content of [
+      'check https://example.com now please',
+      '!repeat mode exact please now',
+      'x'.repeat(200)
+    ]) {
+      assert.equal(repeatDecision({ content, mode, rate: 1,
+        commandLike: content.startsWith('!'), rng: () => 0 }).repeat,
+      false, `${mode}: ${content.slice(0, 24)}`);
+    }
+  }
+});
+
+test('repeat mode resolution: channel > global, legacy off, config sync', () => {
+  assert.equal(resolveRepeatMode({}, 'random'), 'random');
+  assert.equal(resolveRepeatMode({ repeatMode: 'exact' }, 'random'),
+    'exact');
+  assert.equal(resolveRepeatMode({ repeatEnabled: false }, 'random'),
+    'off');
+  assert.equal(resolveRepeatMode({ repeatMode: null }, undefined),
+    'twist');
+  const state = { channels: {}, guilds: {},
+    repeatGlobal: { mode: 'random', rate: 0.3 } };
+  assert.equal(resolveSetting(state, 'repeatMode',
+    { channelId: 'c1' }), 'random');
+  assert.equal(resolveSetting(state, 'repeatRate',
+    { channelId: 'c1' }), 0.3);
+  setChannelSetting(state, 'c1', 'repeatMode', 'off');
+  assert.equal(state.channels.c1.repeatEnabled, false);
+  setChannelSetting(state, 'c1', 'repeatEnabled', true);
+  assert.equal(state.channels.c1.repeatMode, 'twist');
+  assert.equal(setChannelSetting(state, 'c1', 'repeatMode', 'banana'),
+    undefined);
 });

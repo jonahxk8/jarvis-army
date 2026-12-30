@@ -279,7 +279,9 @@ function chatView(ctx) {
         setting(ctx, 'autoChat') === false ? 'secondary' : 'success')
     ],
     [
-      toggleBtn('cfg:tgl:repeatEnabled', setting(ctx, 'repeatEnabled'), 'Repeat'),
+      btn('cfg:cycle:repeatMode',
+        `Repeat: ${setting(ctx, 'repeatMode')}`,
+        setting(ctx, 'repeatMode') === 'off' ? 'secondary' : 'success'),
       toggleBtn('cfg:tgl:revival', setting(ctx, 'revival'), 'Revival'),
       toggleBtn('cfg:tgl:speakReplies', setting(ctx, 'speakReplies'), 'Speak replies'),
       btn('cfg:page:main', 'Back')
@@ -301,7 +303,7 @@ function chatView(ctx) {
     fields: [
       { name: 'Interaction', value: `${toggleGlyph(setting(ctx, 'interact'))} ${setting(ctx, 'interact') ? 'people can wake bots' : 'wake/mention ignored'}`, inline: true },
       { name: 'Banter', value: autoChatLabel(setting(ctx, 'autoChat')), inline: true },
-      { name: 'Repeat', value: `${toggleGlyph(setting(ctx, 'repeatEnabled'))} ${pct(setting(ctx, 'repeatRate'))}`, inline: true },
+      { name: 'Repeat', value: `${setting(ctx, 'repeatMode')} ${pct(setting(ctx, 'repeatRate'))}`, inline: true },
       { name: 'Reaction rate', value: pct(setting(ctx, 'reactRate')), inline: true },
       { name: 'Banter frequency', value: `${setting(ctx, 'banterScale')}x`, inline: true },
       { name: 'Speak replies', value: setting(ctx, 'speakReplies') ? 'on (TTS in voice)' : 'off', inline: true },
@@ -1540,8 +1542,20 @@ export function handlePanelAction(ctx, customId, values = []) {
       effects.push('refresh');
       break;
     }
-    case 'cycle': { // autoChat: auto -> on -> off -> auto
+    case 'cycle': { // autoChat / repeatMode cycle buttons
       if (!needChannel()) { page = 'chat'; break; }
+      if (args[0] === 'repeatMode') {
+        const modes = ['twist', 'exact', 'random', 'off'];
+        const curMode = setting(c, 'repeatMode');
+        const nextMode = modes[(modes.indexOf(curMode) + 1) % modes.length]
+          ?? 'twist';
+        setChannelSetting(state, c.channelId, 'repeatMode', nextMode,
+          c.guildId ?? null);
+        notice = `repeat mode ${nextMode} here`;
+        page = 'chat';
+        effects.push('refresh');
+        break;
+      }
       const cur = setting(c, 'autoChat');
       const next = cur === null ? true : cur === true ? false : null;
       setChannelSetting(state, c.channelId, 'autoChat', next, c.guildId ?? null);

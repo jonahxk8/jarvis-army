@@ -14,6 +14,21 @@ import { containsSlur } from './safety.js';
 const pick = (rng, arr) => arr[Math.floor(rng() * arr.length) % arr.length];
 
 export const REPEAT_DEFAULT_RATE = 0.08;
+export const REPEAT_MODES = Object.freeze(['off', 'twist', 'exact', 'random']);
+export const REPEAT_DEFAULT_MODE = 'twist';
+export const normalizeRepeatMode = (v, fallback = REPEAT_DEFAULT_MODE) => {
+  const m = String(v ?? '').trim().toLowerCase();
+  return REPEAT_MODES.includes(m) ? m : fallback;
+};
+// Channel record -> effective mode. Legacy records only carry
+// repeatEnabled; a channel with no mode inherits the global mode.
+export function resolveRepeatMode(channel = {}, globalMode = null) {
+  if (channel?.repeatMode !== undefined && channel?.repeatMode !== null) {
+    return normalizeRepeatMode(channel.repeatMode);
+  }
+  if (channel?.repeatEnabled === false) return 'off';
+  return normalizeRepeatMode(globalMode);
+}
 export const REPEAT_MAX_CHARS = 140;
 export const REPEAT_MIN_CHARS = 3;
 export const REPEAT_USER_COOLDOWN_MS = 5 * 60_000;
@@ -127,17 +142,24 @@ export const REPEAT_STYLES = Object.freeze([
   'exact', 'alternating', 'suffix', 'fragment', 'quote'
 ]);
 
-// Transform a cleaned message into the echo. Weighted: exact and
-// suffix are the house style, alternating is the mock, fragment
-// and quote are rarer.
-export function repeatTransform(text, { rng = Math.random, style = null } = {}) {
+// Transform a cleaned message into the echo, by mode:
+//  exact  — verbatim (mentions still stripped: safety beats literal)
+//  twist  — suffix / alternating mock / fragment / quote, never plain
+//  random — coin flip exact vs twist, every time
+export function repeatTransform(text, {
+  rng = Math.random, style = null, mode = REPEAT_DEFAULT_MODE
+} = {}) {
   const cleaned = stripMentions(text);
+  const m = normalizeRepeatMode(mode);
+  if (!style && m === 'exact') return { style: 'exact', text: cleaned };
+  if (!style && m === 'random' && rng() < 0.5) {
+    return { style: 'exact', text: cleaned };
+  }
   const roll = rng();
   const chosen = style ?? (
-    roll < 0.34 ? 'exact'
-      : roll < 0.62 ? 'suffix'
-        : roll < 0.8 ? 'alternating'
-          : roll < 0.92 ? 'fragment' : 'quote');
+    roll < 0.42 ? 'suffix'
+      : roll < 0.68 ? 'alternating'
+        : roll < 0.86 ? 'fragment' : 'quote');
   switch (chosen) {
     case 'alternating':
       return { style: chosen, text: alternatingCase(cleaned) };
@@ -162,12 +184,15 @@ export function repeatTransform(text, { rng = Math.random, style = null } = {}) 
 export function repeatDecision({
   content = '', isBot = false, commandLike = false, interact = true,
   enabled = true, isDM = false, rate = REPEAT_DEFAULT_RATE,
+  mode = REPEAT_DEFAULT_MODE,
   rng = Math.random, now = Date.now(),
   lastUserRepeatAt = 0, lastChannelRepeatAt = 0,
   awakeBots = 1, budgetRoom = 1
 } = {}) {
+  const m = normalizeRepeatMode(mode);
   const eligible = repeatEligibility({
-    content, isBot, commandLike, interact, enabled, isDM
+    content, isBot, commandLike, interact,
+    enabled: enabled && m !== 'off', isDM
   });
   if (!eligible.ok) return { repeat: false, reason: eligible.reason };
   if (now - lastUserRepeatAt < REPEAT_USER_COOLDOWN_MS) {
@@ -182,7 +207,12 @@ export function repeatDecision({
   const clampedRate = Math.min(1, Math.max(0, Number(rate) || 0));
   if (rng() >= clampedRate) return { repeat: false, reason: 'rate' };
 
-  const { style, text } = repeatTransform(eligible.cleaned, { rng });
+  const { style, text } = repeatTransform(eligible.cleaned, { rng, mode: m });
+  // Random mode also randomizes when it lands; other modes keep the
+  // short natural beat. Caller paces with this (speed-scaled).
+  const delayMs = m === 'random'
+    ? Math.round(400 + rng() * 3600)
+    : Math.round(350 + rng() * 600);
   // Unison chant: occasionally 2-3 bots, never more than the awake
   // pool or the remaining budget allows.
   let voices = 1;
@@ -190,29 +220,56 @@ export function repeatDecision({
     voices = Math.min(REPEAT_UNISON_MAX, awakeBots, budgetRoom,
       rng() < 0.3 ? 3 : 2);
   }
-  return { repeat: true, reason: 'repeat', style, text, voices };
+  return { repeat: true, reason: 'repeat', style, text, voices, mode: m, delayMs };
 }
 
-// !repeat argument parsing: show | on | off | rate <0-1>.
+// !repeat argument parsing:
+//   show | on | off | rate <0-1|pct%> |
+//   mode off|twist|exact|random [rate] | <mode> [rate]
+// Any form may be prefixed with `global` (army-wide instead of
+// this channel). Returns { ok, action, scope, mode?, value? }.
 export function parseRepeatArgs(rest = []) {
-  const tokens = rest.filter((t) => String(t ?? '') !== '');
-  if (!tokens.length) return { ok: true, action: 'show' };
-  const first = String(tokens[0]).toLowerCase();
+  let tokens = rest.filter((t) => String(t ?? '') !== '')
+    .map((t) => String(t).toLowerCase());
+  let scope = 'channel';
+  if (tokens[0] === 'global' || tokens[0] === 'all') {
+    scope = 'global';
+    tokens = tokens.slice(1);
+  }
+  if (!tokens.length) return { ok: true, action: 'show', scope };
+  const parseRate = (raw) => {
+    if (raw === undefined) return undefined;
+    const pct = String(raw).endsWith('%');
+    const value = Number(pct ? String(raw).slice(0, -1) : raw);
+    if (!Number.isFinite(value)) return null;
+    const rate = pct ? value / 100 : value;
+    return rate >= 0 && rate <= 1 ? rate : null;
+  };
+  const [first, second, third] = tokens;
   if (first === 'on' || first === 'off') {
     return tokens.length === 1
-      ? { ok: true, action: first } : { ok: false };
+      ? { ok: true, action: first, scope } : { ok: false };
   }
   if (first === 'rate') {
-    const value = Number(tokens[1]);
-    if (tokens.length !== 2 || !Number.isFinite(value)
-      || value < 0 || value > 1) return { ok: false };
-    return { ok: true, action: 'rate', value };
+    const value = parseRate(second);
+    if (tokens.length !== 2 || value === null || value === undefined) {
+      return { ok: false };
+    }
+    return { ok: true, action: 'rate', scope, value };
+  }
+  if (first === 'mode' || REPEAT_MODES.includes(first)) {
+    const mode = first === 'mode' ? second : first;
+    const rateRaw = first === 'mode' ? third : second;
+    if (!REPEAT_MODES.includes(mode)) return { ok: false };
+    if (tokens.length > (first === 'mode' ? 3 : 2)) return { ok: false };
+    const value = parseRate(rateRaw);
+    if (value === null) return { ok: false };
+    return { ok: true, action: 'mode', scope, mode, value };
   }
   // Bare number = rate shorthand.
-  const value = Number(first);
-  if (tokens.length === 1 && Number.isFinite(value)
-    && value >= 0 && value <= 1) {
-    return { ok: true, action: 'rate', value };
+  const value = parseRate(first);
+  if (tokens.length === 1 && value !== null && value !== undefined) {
+    return { ok: true, action: 'rate', scope, value };
   }
   return { ok: false };
 }
