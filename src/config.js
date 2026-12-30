@@ -165,12 +165,15 @@ const guildOf = (state, guildId) => {
 
 // Write one channel setting (normalized). Returns the value set,
 // or undefined for an unknown key / unusable value.
-export function setChannelSetting(state, channelId, key, value) {
+export function setChannelSetting(state, channelId, key, value,
+  guildId = null) {
   const def = CHANNEL_SETTINGS[key];
   if (!def) return undefined;
   const v = def.normalize(value);
   if (v === undefined) return undefined;
-  channelOf(state, channelId)[key] = v;
+  const channel = channelOf(state, channelId);
+  channel[key] = v;
+  if (guildId != null) channel.guildId = String(guildId);
   return v;
 }
 
@@ -190,9 +193,15 @@ export function resolveSetting(state, key, {
 } = {}) {
   const def = CHANNEL_SETTINGS[key];
   if (!def) return undefined;
+  // Cross-guild layers never resolve here: a channel record or
+  // squad homed in another guild is invisible to this guild.
+  const channel = channelId ? state.channels?.[channelId] : null;
   const layers = [
-    channelId ? state.channels?.[channelId] : null,
-    group?.settings ?? null,
+    channel && !(guildId && channel.guildId
+      && String(channel.guildId) !== String(guildId)) ? channel : null,
+    group && !(guildId && group.guildId
+      && String(group.guildId) !== String(guildId))
+      ? group.settings ?? null : null,
     guildId ? state.guilds?.[guildId]?.defaults : null
   ];
   for (const layer of layers) {
@@ -210,8 +219,13 @@ export function resolveSetting(state, key, {
 // A preset is a bundle: channel settings + guild bits + global
 // toggles + automation. Scope decides how much of it lands:
 //   channel — channel settings, this channel only
+//   guild   — channel settings to this guild's channels + its
+//             defaults/welcome/activity only; nothing army-wide
 //   global  — channel settings to every known channel + guild
 //             defaults, plus guild/global/automation parts
+//             (explicit army-wide owner scope; channels tagged
+//             with a different guild than ctx.guildId and other
+//             guilds' activity are still left alone)
 //   group   — the group-mappable parts (vibe/speed + automation
 //             toggles) onto one squad. A group preset never flips
 //             global systems/activity/progression.
@@ -391,16 +405,28 @@ export const BUILTIN_PRESETS = Object.freeze({
   }
 });
 
-export const presetNames = (state) => [
+// Custom presets are saved from one guild's settings, so they are
+// tagged with that guild: with a guildId, another guild's presets
+// are not listed/loadable (legacy untagged presets stay visible
+// for back-compat). Built-ins are shared everywhere.
+const presetVisibleIn = (preset, guildId) => guildId == null
+  || preset?.guildId == null
+  || String(preset.guildId) === String(guildId);
+
+export const presetNames = (state, guildId = null) => [
   ...Object.keys(BUILTIN_PRESETS),
-  ...Object.keys(state?.customPresets ?? {})
+  ...Object.entries(state?.customPresets ?? {})
+    .filter(([, preset]) => presetVisibleIn(preset, guildId))
+    .map(([name]) => name)
 ];
 
-export function getPreset(state, name) {
+export function getPreset(state, name, guildId = null) {
   const key = String(name ?? '').toLowerCase().trim();
   if (BUILTIN_PRESETS[key]) return { name: key, custom: false, ...BUILTIN_PRESETS[key] };
   const custom = state?.customPresets?.[key];
-  if (custom) return { name: key, custom: true, ...custom };
+  if (custom && presetVisibleIn(custom, guildId)) {
+    return { name: key, custom: true, ...custom };
+  }
   return null;
 }
 
@@ -481,8 +507,12 @@ function applyActivityBundle(guild, bundle) {
 }
 
 function snapshotActivity(state, guildId) {
-  const guild = (guildId && state.guilds?.[guildId])
-    ?? Object.values(state.guilds ?? {})
+  // A named guild snapshots only its own activity — never another
+  // guild's (that leaked one server's config into a preset saved
+  // in a different server). Unscoped snapshots may use any guild.
+  const guild = guildId
+    ? (state.guilds?.[guildId] ?? null)
+    : Object.values(state.guilds ?? {})
       .find((g) => isPlainObject(g?.activity)) ?? null;
   if (!guild) return activityBundle({ chaosHour: true });
   guild.activity = isPlainObject(guild.activity) ? guild.activity : {};
@@ -499,13 +529,13 @@ function snapshotActivity(state, guildId) {
 // Returns { ok, name, scope, applied } or { ok:false, error }.
 export function applyPreset(state, name, scope = 'channel', ctx = {}) {
   ensureConfigState(state);
-  const preset = getPreset(state, name);
+  const preset = getPreset(state, name, ctx.guildId ?? null);
   if (!preset) {
-    return { ok: false, error: `unknown preset — try ${presetNames(state).join(', ')}` };
+    return { ok: false, error: `unknown preset — try ${presetNames(state, ctx.guildId ?? null).join(', ')}` };
   }
   const applied = [];
   if (scope === 'group') {
-    const group = getGroup(state, ctx.groupName);
+    const group = getGroup(state, ctx.groupName, ctx.guildId ?? null);
     if (!group) return { ok: false, error: `unknown group ${ctx.groupName ?? ''}`.trim() };
     for (const key of ['vibe', 'speed']) {
       if (preset.channel?.[key] !== undefined) {
@@ -519,9 +549,49 @@ export function applyPreset(state, name, scope = 'channel', ctx = {}) {
     }
     return { ok: true, name: preset.name, scope, applied, group: group.name };
   }
+  if (scope === 'guild') {
+    // Guild-wide, contained: this guild's tagged channels (plus
+    // the ctx channel) + its defaults/welcome/activity. Global
+    // toggles, automation, systems and progression are army-wide
+    // and deliberately NOT touched from inside one server.
+    if (!ctx.guildId) {
+      return { ok: false, error: 'guild preset needs a server' };
+    }
+    for (const [channelId, channel] of Object.entries(state.channels)) {
+      if (String(channel?.guildId ?? '') === String(ctx.guildId)
+        || channelId === ctx.channelId) {
+        applyChannelBundle(state, channelId, preset.channel, []);
+      }
+    }
+    if (ctx.channelId) {
+      applyChannelBundle(state, ctx.channelId, preset.channel, []);
+      channelOf(state, ctx.channelId).guildId = String(ctx.guildId);
+    }
+    const g = guildOf(state, ctx.guildId);
+    for (const [key, value] of Object.entries(preset.channel ?? {})) {
+      const v = CHANNEL_SETTINGS[key]?.normalize(value);
+      if (v !== undefined) g.defaults[key] = v;
+    }
+    if (preset.guild?.welcomeEnabled !== undefined) {
+      g.welcome.enabled = Boolean(preset.guild.welcomeEnabled);
+      applied.push('welcome');
+    }
+    if (isPlainObject(preset.activity)
+      && applyActivityBundle(g, preset.activity)) {
+      applied.push('activity');
+    }
+    applied.push(...Object.keys(preset.channel ?? {}));
+    return { ok: true, name: preset.name, scope, applied };
+  }
   if (scope === 'global') {
-    // Every known channel + guild defaults (seeds future channels).
-    for (const channelId of Object.keys(state.channels)) {
+    // Every known channel + guild defaults (seeds future channels),
+    // except channels tagged with a different guild than the ctx:
+    // even the army-wide scope does not rewrite a named other
+    // server's channels from inside this one. Untagged legacy
+    // channels still apply (no home guild known).
+    for (const [channelId, channel] of Object.entries(state.channels)) {
+      if (ctx.guildId && channel?.guildId
+        && String(channel.guildId) !== String(ctx.guildId)) continue;
       applyChannelBundle(state, channelId, preset.channel, []);
     }
     if (ctx.channelId) applyChannelBundle(state, ctx.channelId, preset.channel, []);
@@ -573,14 +643,19 @@ export function applyPreset(state, name, scope = 'channel', ctx = {}) {
         applied.push('progression');
       }
     }
-    // Activity config is per guild: a global preset writes it to
-    // every known guild (creating the ctx guild when named).
+    // Activity config is per guild: with a ctx guild, a global
+    // preset writes only that guild's activity; unscoped (owner
+    // view) it writes every known guild.
     if (isPlainObject(preset.activity)) {
-      if (ctx.guildId) guildOf(state, ctx.guildId);
       let landed = false;
-      for (const guild of Object.values(state.guilds)) {
-        if (isPlainObject(guild)) {
-          landed = applyActivityBundle(guild, preset.activity) || landed;
+      if (ctx.guildId) {
+        landed = applyActivityBundle(
+          guildOf(state, ctx.guildId), preset.activity);
+      } else {
+        for (const guild of Object.values(state.guilds)) {
+          if (isPlainObject(guild)) {
+            landed = applyActivityBundle(guild, preset.activity) || landed;
+          }
         }
       }
       if (landed) applied.push('activity');
@@ -591,6 +666,9 @@ export function applyPreset(state, name, scope = 'channel', ctx = {}) {
   // channel scope (default)
   if (!ctx.channelId) return { ok: false, error: 'channel preset needs a channel' };
   applyChannelBundle(state, ctx.channelId, preset.channel, applied);
+  if (ctx.guildId) {
+    channelOf(state, ctx.channelId).guildId = String(ctx.guildId);
+  }
   return { ok: true, name: preset.name, scope: 'channel', applied };
 }
 
@@ -611,6 +689,7 @@ export function snapshotPreset(state, { channelId = null, guildId = null } = {})
   const systems = currentSystems(state);
   return {
     description: 'custom preset',
+    guildId: guildId != null ? String(guildId) : null,
     channel,
     guild,
     global: {
@@ -636,15 +715,23 @@ export function saveCustomPreset(state, name, ctx = {}) {
   if (BUILTIN_PRESETS[key]) {
     return { ok: false, error: `${key} is a built-in preset — pick another name` };
   }
+  const existing = state.customPresets[key];
+  if (existing && ctx.guildId != null
+    && !presetVisibleIn(existing, ctx.guildId)) {
+    return { ok: false, error: `preset ${key} already exists — pick another name` };
+  }
   state.customPresets[key] = snapshotPreset(state, ctx);
   return { ok: true, name: key };
 }
 
-export function deleteCustomPreset(state, name) {
+export function deleteCustomPreset(state, name, guildId = null) {
   ensureConfigState(state);
   const key = cleanPresetName(name);
   if (BUILTIN_PRESETS[key]) return { ok: false, error: 'built-in presets cannot be deleted' };
-  if (!state.customPresets[key]) return { ok: false, error: `no custom preset ${key}` };
+  if (!state.customPresets[key]
+    || !presetVisibleIn(state.customPresets[key], guildId)) {
+    return { ok: false, error: `no custom preset ${key}` };
+  }
   delete state.customPresets[key];
   return { ok: true, name: key };
 }
@@ -699,13 +786,22 @@ export function normalizeGroup(group) {
 
 export const groupKey = (name) => cleanPresetName(name);
 
-export function getGroup(state, name) {
+// With a guildId, squads homed in another guild are invisible
+// (untagged squads are army-wide and stay visible everywhere).
+const groupVisibleIn = (group, guildId) => guildId == null
+  || group?.guildId == null
+  || String(group.guildId) === String(guildId);
+
+export function getGroup(state, name, guildId = null) {
   if (!name) return null;
-  return state?.groups?.[groupKey(name)] ?? null;
+  const group = state?.groups?.[groupKey(name)] ?? null;
+  return group && groupVisibleIn(group, guildId) ? group : null;
 }
 
-export const listGroups = (state) =>
-  Object.values(state?.groups ?? {}).map(normalizeGroup);
+export const listGroups = (state, guildId = null) =>
+  Object.values(state?.groups ?? {})
+    .filter((group) => groupVisibleIn(group, guildId))
+    .map(normalizeGroup);
 
 // Resolve a bot reference (id, label, alias, display name, mention)
 // against records. Kept here so config logic is self-contained.
@@ -747,16 +843,19 @@ export function createGroup(state, name, memberRefs = [], records = [], {
   return { ok: true, group, unknown };
 }
 
-export function deleteGroup(state, name) {
+export function deleteGroup(state, name, guildId = null) {
   ensureConfigState(state);
   const key = groupKey(name);
-  if (!state.groups[key]) return { ok: false, error: `no group ${key}` };
+  if (!state.groups[key] || !groupVisibleIn(state.groups[key], guildId)) {
+    return { ok: false, error: `no group ${key}` };
+  }
   delete state.groups[key];
   return { ok: true, name: key };
 }
 
-export function groupMembership(state, name, ref, records, add) {
-  const found = getGroup(state, name);
+export function groupMembership(state, name, ref, records, add,
+  guildId = null) {
+  const found = getGroup(state, name, guildId);
   if (!found) return { ok: false, error: `no group ${groupKey(name)}` };
   const group = normalizeGroup(found);
   const rec = resolveBotRef(records, ref);
@@ -778,8 +877,9 @@ export function groupMembership(state, name, ref, records, add) {
 
 // Reassign the leader. The bot must already be a member —
 // leadership never silently adds bots to a group.
-export function setGroupLeader(state, name, ref, records) {
-  const found = getGroup(state, name);
+export function setGroupLeader(state, name, ref, records,
+  guildId = null) {
+  const found = getGroup(state, name, guildId);
   if (!found) return { ok: false, error: `no group ${groupKey(name)}` };
   const group = normalizeGroup(found);
   const rec = resolveBotRef(records, ref);
@@ -869,8 +969,9 @@ export function orderByLeader(group, entries) {
 }
 
 // !group set <name> <key> <value> — value parsing per key.
-export function setGroupSetting(state, name, key, rawValue) {
-  const found = getGroup(state, name);
+export function setGroupSetting(state, name, key, rawValue,
+  guildId = null) {
+  const found = getGroup(state, name, guildId);
   if (!found) return { ok: false, error: `no group ${groupKey(name)}` };
   const group = normalizeGroup(found);
   const k = String(key ?? '').trim();
@@ -1019,8 +1120,13 @@ export function sleepExemptIds(state) {
 // guild, or null. Duty groups restrict who greets/echoes; if the
 // duty group has no available members callers fall back to all.
 export function dutyGroup(state, job, guildId = null) {
-  return listGroups(state).find((g) => g.automation[job]
-    && (!g.guildId || !guildId || g.guildId === guildId)) ?? null;
+  const candidates = listGroups(state).filter((g) => g.automation[job]
+    && (!g.guildId || !guildId
+      || String(g.guildId) === String(guildId)));
+  // A squad homed in this guild beats an army-wide one on duty.
+  return candidates.find((g) => guildId
+    && String(g.guildId ?? '') === String(guildId))
+    ?? candidates[0] ?? null;
 }
 
 export function filterDutyPool(state, job, pool, guildId = null) {

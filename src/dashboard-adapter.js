@@ -68,6 +68,15 @@ import {
 } from './memory-long.js';
 import { containsSlur } from './safety.js';
 import { aiDoctorInfo, resolveAiConfig } from './freestack.js';
+import {
+  invitePermissions, isClientId, motherInviteUrl, armyInviteUrl,
+  userProfileUrl
+} from './invite.js';
+import {
+  ensureWhitelistState, removeWhitelist, setWhitelistConfig,
+  setWhitelistStatus, whitelistStatus, whitelistSummary
+} from './whitelist.js';
+import { logEvent } from './logging.js';
 
 const CHANNEL_TYPES = new Set(
   ['text', 'voice', 'stage', 'category', 'thread']);
@@ -104,8 +113,19 @@ export function createDashboardAdapter({
   // () -> { status: aiStackStatus rows } live free-AI usage
   // (index.js injects brain's; default resolves env only).
   aiStatus = null,
+  // () -> guildKeys.allStatus() rows [{guildId,groq,gemini,
+  // updatedAt}] — booleans only, never key material. Injected
+  // (index.js) so this adapter stays store-free; default = none.
+  guildKeysStatus = null,
   // () -> live takeover sessions (index.js injects the registry)
   takeoverSessions = () => [],
+  // () -> { clientId, name, username, avatarUrl, online } for the
+  // mother bot (index.js, from mother.user). Client id only —
+  // never a token. Invite page + access buttons read this.
+  motherInfo = () => null,
+  // () -> { id, username, avatarUrl } for the bot owner
+  // (config.ownerId + runtime-fetched profile, index.js).
+  ownerInfo = () => null,
   // Runtime action hooks from index.js, keyed by action name:
   // (params) -> {ok,data?,error?} | value | Promise<...>.
   // Optional onForgetUser(userId) extra wipe (brain contexts).
@@ -136,6 +156,12 @@ export function createDashboardAdapter({
         name: str(s.name),
         iconUrl: str(s.iconUrl),
         memberCount: Number.isFinite(s.memberCount) ? s.memberCount : null,
+        ownerId: isClientId(s.ownerId) ? String(s.ownerId) : null,
+        ownerName: str(s.ownerName),
+        motherPresent: s.motherPresent !== false,
+        botsPresent: (Array.isArray(s.botsPresent) ? s.botsPresent : [])
+          .filter((b) => typeof b === 'string' && b.trim())
+          .map((b) => b.trim().slice(0, 64)).slice(0, 50),
         channels: (Array.isArray(s.channels) ? s.channels : [])
           .slice(0, MAX_CHANNELS_PER_SERVER)
           .filter((c) => c && c.id != null)
@@ -372,8 +398,9 @@ export function createDashboardAdapter({
   // Compact doctor summary (full !doctor stays in commands.js).
   function doctorLines({ live, asleep, voiceIds, serverList, stats }) {
     const channels = Object.values(state.channels ?? {});
+    // shareAiKey defaults off by design — not a system being off.
     const systemsOff = SYSTEM_KEYS
-      .filter((k) => !systemEnabled(state, k));
+      .filter((k) => k !== 'shareAiKey' && !systemEnabled(state, k));
     const backups = backupsList();
     const receipts = receiptsCounts();
     const lines = [
@@ -401,8 +428,9 @@ export function createDashboardAdapter({
 
   // Free-AI snapshot for the dashboard AI page: mode reflects the
   // dashboard toggle (systems.freeAi) over env resolution; provider
-  // rows are usage only, never keys.
-  function aiSnapshot() {
+  // rows are usage only, never keys. shareAiKey (default OFF) +
+  // per-server key status (set-or-not booleans only) ride along.
+  function aiSnapshot(serverList = []) {
     const resolved = resolveAiConfig(process.env);
     let rows = [];
     try { rows = aiStatus?.()?.status ?? []; } catch { rows = []; }
@@ -421,9 +449,141 @@ export function createDashboardAdapter({
       ? rows.reduce((n, r) => n + (r.exhausted || !r.budget
         ? 0 : Math.max(0, r.budget - (r.attempts ?? r.used))), 0)
       : null;
+    // Per-server keys: every known server (directory) plus any
+    // guild with a key that is no longer in the directory.
+    // Booleans only — a key value must never reach this snapshot
+    // (dashboard.js sanitizes again as a second line).
+    let keyRows = [];
+    try {
+      const raw = typeof guildKeysStatus === 'function'
+        ? guildKeysStatus() : guildKeysStatus;
+      if (Array.isArray(raw)) keyRows = raw;
+    } catch { keyRows = []; }
+    const keyByGuild = new Map(keyRows
+      .filter((r) => r && r.guildId != null)
+      .map((r) => [String(r.guildId), r]));
+    const guildIds = new Set([
+      ...serverList.map((s) => s.id), ...keyByGuild.keys()
+    ]);
+    const nameByGuild = new Map(serverList.map((s) => [s.id, s.name]));
+    const guildKeys = [...guildIds].slice(0, 100).map((guildId) => {
+      const r = keyByGuild.get(guildId);
+      return {
+        guildId,
+        name: nameByGuild.get(guildId) ?? null,
+        groq: r?.groq === true,
+        gemini: r?.gemini === true,
+        updatedAt: Number.isFinite(r?.updatedAt) ? r.updatedAt : null
+      };
+    });
     return {
       mode, auto: resolved.auto, configured,
-      providers: rows, remaining, lines
+      providers: rows, remaining, lines,
+      shareAiKey: state.systems?.shareAiKey === true,
+      guildKeys
+    };
+  }
+
+  // Invite page data: mother + every army bot with a known client
+  // id (rec.discordId from the store, mother from index.js).
+  // Invite URLs carry minimal per-role permissions (invite.js);
+  // tokens never appear here.
+  function invitesSnapshot(live) {
+    let mother = null;
+    try { mother = motherInfo() ?? null; } catch { mother = null; }
+    let owner = null;
+    try { owner = ownerInfo() ?? null; } catch { owner = null; }
+    const str = (v) => (typeof v === 'string' && v.trim()
+      ? v.trim().slice(0, 100) : null);
+    const motherId = isClientId(mother?.clientId)
+      ? String(mother.clientId) : null;
+    const ownerId = isClientId(owner?.id) ? String(owner.id) : null;
+    return {
+      owner: ownerId ? {
+        id: ownerId,
+        username: str(owner.username),
+        avatarUrl: str(owner.avatarUrl),
+        profileUrl: userProfileUrl(ownerId)
+      } : null,
+      mother: {
+        clientId: motherId,
+        name: str(mother?.name) ?? str(mother?.username) ?? 'mother',
+        username: str(mother?.username),
+        avatarUrl: str(mother?.avatarUrl),
+        online: mother?.online === true,
+        inviteUrl: motherId ? motherInviteUrl(motherId) : null,
+        permissions: invitePermissions('mother').bits
+      },
+      army: store.all().map((rec) => {
+        let avatarUrl = null;
+        try { avatarUrl = botAvatar ? botAvatar(rec) : null; }
+        catch { avatarUrl = null; }
+        const clientId = isClientId(rec.discordId)
+          ? String(rec.discordId) : null;
+        return {
+          botId: rec.id,
+          label: rec.label,
+          displayName: rec.displayName ?? null,
+          username: rec.discordUsername ?? null,
+          avatarUrl: avatarUrl ?? rec.customAvatarUrl ?? null,
+          clientId,
+          online: live.has(rec.id),
+          inviteUrl: clientId ? armyInviteUrl(clientId) : null
+        };
+      }),
+      armyPermissions: invitePermissions('army').bits
+    };
+  }
+
+  // Servers page data: every guild the bots are in (directory)
+  // merged with every whitelist record (incl. guilds they left),
+  // pending first so decisions surface at the top.
+  function serverAccessSnapshot(serverList) {
+    ensureWhitelistState(state);
+    const byId = new Map();
+    for (const s of serverList) {
+      byId.set(s.id, {
+        guildId: s.id,
+        name: s.name,
+        iconUrl: s.iconUrl,
+        memberCount: s.memberCount,
+        ownerId: s.ownerId ?? null,
+        ownerName: s.ownerName ?? null,
+        motherPresent: s.motherPresent !== false,
+        botsPresent: s.botsPresent ?? [],
+        present: true
+      });
+    }
+    for (const [guildId, entry] of
+      Object.entries(state.serverWhitelist)) {
+      const row = byId.get(guildId) ?? {
+        guildId, name: entry.name ?? null, iconUrl: null,
+        memberCount: null, ownerId: entry.ownerId ?? null,
+        ownerName: null, motherPresent: false, botsPresent: [],
+        present: false
+      };
+      row.name ??= entry.name ?? null;
+      row.ownerId ??= entry.ownerId ?? null;
+      byId.set(guildId, row);
+    }
+    const rank = { pending: 0, denied: 1, unknown: 2, approved: 3 };
+    const servers = [...byId.values()].map((row) => {
+      const entry = state.serverWhitelist[row.guildId] ?? null;
+      return {
+        ...row,
+        status: whitelistStatus(state, row.guildId),
+        at: entry?.at ?? null,
+        by: entry?.by ?? null,
+        leftAt: entry?.leftAt ?? null
+      };
+    }).sort((a, b) => rank[a.status] - rank[b.status]
+      || String(a.name ?? '').localeCompare(String(b.name ?? '')));
+    return {
+      config: { ...state.whitelistConfig },
+      migratedAt: state.whitelistMigratedAt,
+      summary: whitelistSummary(state),
+      servers,
+      audit: [...state.whitelistAudit].reverse().slice(0, 50)
     };
   }
 
@@ -518,15 +678,17 @@ export function createDashboardAdapter({
     const stats = statsToday();
     return {
       meta: {
-        version: process.env.npm_package_version || '3.6.5',
+        version: process.env.npm_package_version || '3.7.0',
         uptimeSec: Math.floor(process.uptime())
       },
       servers: serverList,
+      invites: invitesSnapshot(live),
+      whitelist: serverAccessSnapshot(serverList),
       features: {
         ragebait: normalizeRagebait(state.ragebaitConfig),
         religionHelp: systemEnabled(state, 'religionHelp'),
         receipts: receiptsCounts(),
-        ai: aiSnapshot()
+        ai: aiSnapshot(serverList)
       },
       stats,
       global: {
@@ -537,8 +699,13 @@ export function createDashboardAdapter({
         scheduleForceOff: state.scheduleForceOff === true
       },
       automation: normalizeAutomation(state.automation),
-      systems: Object.fromEntries(
-        SYSTEM_KEYS.map((k) => [k, systemEnabled(state, k)])),
+      systems: {
+        ...Object.fromEntries(
+          SYSTEM_KEYS.map((k) => [k, systemEnabled(state, k)])),
+        // shareAiKey defaults OFF (unlike the kill switches):
+        // only an explicit true counts.
+        shareAiKey: state.systems?.shareAiKey === true
+      },
       channels,
       guilds,
       bots: store.all().map((rec) => {
@@ -617,6 +784,17 @@ export function createDashboardAdapter({
   }
 
   async function updateSettings(patch = {}) {
+    // shareAiKey rides in state.systems (v3 default OFF). Capture
+    // + re-apply it after every other section, so an unrelated
+    // toggle/save can never reset sharing either way.
+    let shareAiKey = state.systems?.shareAiKey === true
+      ? true : undefined;
+    if (typeof patch.systems?.shareAiKey === 'boolean') {
+      shareAiKey = patch.systems.shareAiKey;
+    }
+    if (typeof patch.features?.ai?.shareAiKey === 'boolean') {
+      shareAiKey = patch.features.ai.shareAiKey;
+    }
     // Global
     if (patch.global) {
       const g = patch.global;
@@ -646,9 +824,10 @@ export function createDashboardAdapter({
         ...patch.automation
       });
     }
-    // Systems kill switches
+    // Systems kill switches (shareAiKey handled above/below)
     if (patch.systems) {
       for (const [key, on] of Object.entries(patch.systems)) {
+        if (key === 'shareAiKey') continue;
         setSystemEnabled(state, key, on);
       }
     }
@@ -797,6 +976,15 @@ export function createDashboardAdapter({
           await onBotPatch(store.byId(id) ?? rec, entry);
         }
       }
+    }
+    // Server whitelist auto-leave config (toggle + grace hours).
+    if (patch.whitelistConfig) {
+      setWhitelistConfig(state, patch.whitelistConfig);
+    }
+    if (shareAiKey !== undefined) {
+      state.systems = (state.systems && typeof state.systems === 'object')
+        ? state.systems : {};
+      state.systems.shareAiKey = shareAiKey;
     }
     save();
     refresh();
@@ -1102,6 +1290,40 @@ export function createDashboardAdapter({
         case 'forgetUser':
           if (!p.userId) return { ok: false, error: 'userId required' };
           return forgetUser(p.userId);
+        case 'whitelistApprove':
+        case 'whitelistDeny':
+        case 'whitelistRemove': {
+          const guildId = isClientId(p.guildId)
+            ? String(p.guildId) : null;
+          if (!guildId) return { ok: false, error: 'guildId required' };
+          ensureWhitelistState(state);
+          const known = servers().find((s) => s.id === guildId);
+          const name = known?.name
+            ?? state.serverWhitelist[guildId]?.name ?? null;
+          if (action === 'whitelistRemove') {
+            if (!removeWhitelist(state, guildId, { by: 'dashboard' })) {
+              return { ok: false, error: 'no whitelist record for that server' };
+            }
+          } else {
+            setWhitelistStatus(state, guildId,
+              action === 'whitelistApprove' ? 'approved' : 'denied',
+              { by: 'dashboard', name, ownerId: known?.ownerId ?? null });
+          }
+          save();
+          refresh();
+          logEvent(action === 'whitelistRemove'
+            ? 'whitelist-remove'
+            : action === 'whitelistApprove'
+              ? 'whitelist-approve' : 'whitelist-deny',
+          { detail: `guild ${guildId} via dashboard` });
+          return {
+            ok: true,
+            data: {
+              guildId, name,
+              status: whitelistStatus(state, guildId)
+            }
+          };
+        }
         default:
           return { ok: false, error: `unknown action ${action}` };
       }

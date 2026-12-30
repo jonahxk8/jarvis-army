@@ -174,17 +174,31 @@ export function setProgressionEnabled(state, enabled) {
   return state.progression.enabled;
 }
 
-// Bound every store: evict least-recently-updated records first.
+// Bound every store, fair-share per guild: evict the
+// least-recently-updated record of whichever guild holds the
+// most records, so one busy guild's XP table never evicts
+// another guild's users at the global cap.
 export function pruneProgression(state, {
   now = Date.now(), maxUsers = MAX_PROGRESSION_USERS,
   maxOnboarding = MAX_ONBOARDING
 } = {}) {
   let removed = 0;
   const prune = (obj, cap, stampOf) => {
-    const keys = Object.keys(obj ?? {});
-    if (keys.length <= cap) return;
-    keys.sort((a, b) => stampOf(obj[a]) - stampOf(obj[b]));
-    for (const k of keys.slice(0, keys.length - cap)) { delete obj[k]; removed++; }
+    if (!obj) return;
+    while (Object.keys(obj).length > cap) {
+      const counts = new Map();
+      for (const k of Object.keys(obj)) {
+        const g = splitKey(k).guildId;
+        counts.set(g, (counts.get(g) ?? 0) + 1);
+      }
+      const biggest = [...counts.entries()]
+        .sort((a, b) => b[1] - a[1])[0][0];
+      const victim = Object.keys(obj)
+        .filter((k) => splitKey(k).guildId === biggest)
+        .sort((a, b) => stampOf(obj[a]) - stampOf(obj[b]))[0];
+      delete obj[victim];
+      removed++;
+    }
   };
   prune(state?.progression?.users, maxUsers, (u) => num(u?.updatedAt) || num(u?.lastSeenAt));
   prune(state?.onboarding, maxOnboarding, (o) => num(o?.lastTouchAt) || num(o?.joinedAt));

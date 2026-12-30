@@ -24,10 +24,11 @@
 //
 // State shape (created lazily on whatever object the parent passes):
 //   state.lore = {
-//     channels: { [id]: { lastAt, topics: { [t]: {count, lastAt, people[]} },
-//                         takes: [{userId, name, topic, stance, at}],
+//     channels: { [id]: { guildId, lastAt,
+//                         topics: { [t]: {count, lastAt, people[]} },
+//                         takes: [{userId, guildId, name, topic, stance, at}],
 //                         jokes: [{phrase, count, people[], firstAt, lastAt}],
-//                         events: [{userId, name, kind, text, at}],
+//                         events: [{userId, guildId, name, kind, text, at}],
 //                         story: {...} | null } },
 //     people: { [`${guildId}:${userId}`]: { name, topics: [], takes: [] } }
 //   }
@@ -71,24 +72,44 @@ export function ensureLore(state) {
 
 const personKey = (guildId, userId) => (guildId ? `${guildId}:${userId}` : String(userId));
 
-function ensureChannel(lore, channelId, at) {
+function ensureChannel(lore, channelId, at, guildId = null) {
   let ch = lore.channels[channelId];
   if (!ch) {
-    ch = { lastAt: at, topics: {}, takes: [], jokes: [], events: [], story: null };
+    ch = {
+      guildId: guildId != null ? String(guildId) : null,
+      lastAt: at, topics: {}, takes: [], jokes: [], events: [], story: null
+    };
     lore.channels[channelId] = ch;
-    // Evict least-recently-active channels past the cap.
-    const ids = Object.keys(lore.channels);
-    if (ids.length > LORE_LIMITS.channels) {
-      ids.sort((a, b) => (lore.channels[a].lastAt ?? 0) - (lore.channels[b].lastAt ?? 0));
-      for (const id of ids.slice(0, ids.length - LORE_LIMITS.channels)) {
-        delete lore.channels[id];
+    // Fair-share cap: evict the least-recently-active channel of
+    // whichever guild holds the most lore channels, so one busy
+    // guild never flushes another guild's channel lore.
+    while (Object.keys(lore.channels).length > LORE_LIMITS.channels) {
+      const counts = new Map();
+      for (const c of Object.values(lore.channels)) {
+        const g = c.guildId ?? 'untagged';
+        counts.set(g, (counts.get(g) ?? 0) + 1);
       }
+      const biggest = [...counts.entries()]
+        .sort((a, b) => b[1] - a[1])[0][0];
+      const victim = Object.keys(lore.channels)
+        .filter((id) => (lore.channels[id].guildId ?? 'untagged') === biggest)
+        .sort((a, b) => (lore.channels[a].lastAt ?? 0)
+          - (lore.channels[b].lastAt ?? 0))[0];
+      delete lore.channels[victim];
     }
   }
+  if (guildId != null && ch.guildId == null) ch.guildId = String(guildId);
   ch.topics ??= {}; ch.takes ??= []; ch.jokes ??= []; ch.events ??= [];
   ch.lastAt = Math.max(ch.lastAt ?? 0, at);
   return ch;
 }
+
+// Guild guard for channel reads: a channel tagged with another
+// guild is invisible; untagged legacy channels stay readable by
+// channelId (their origin is unknown, the id is the scope).
+const channelVisibleIn = (ch, guildId) => guildId == null
+  || ch?.guildId == null
+  || String(ch.guildId) === String(guildId);
 
 function ensurePerson(lore, guildId, userId, name) {
   const key = personKey(guildId, userId);
@@ -96,11 +117,20 @@ function ensurePerson(lore, guildId, userId, name) {
   if (!person) {
     person = { name: name ?? null, topics: [], takes: [] };
     lore.people[key] = person;
-    const keys = Object.keys(lore.people);
-    if (keys.length > LORE_LIMITS.people) {
-      for (const k of keys.slice(0, keys.length - LORE_LIMITS.people)) {
-        delete lore.people[k];
+    // Fair-share cap per guild (key prefix), oldest-inserted first
+    // within the guild holding the most people records.
+    while (Object.keys(lore.people).length > LORE_LIMITS.people) {
+      const guildOfKey = (k) => (k.includes(':')
+        ? k.slice(0, k.lastIndexOf(':')) : 'dm');
+      const counts = new Map();
+      for (const k of Object.keys(lore.people)) {
+        counts.set(guildOfKey(k), (counts.get(guildOfKey(k)) ?? 0) + 1);
       }
+      const biggest = [...counts.entries()]
+        .sort((a, b) => b[1] - a[1])[0][0];
+      const victim = Object.keys(lore.people)
+        .find((k) => guildOfKey(k) === biggest);
+      delete lore.people[victim];
     }
   }
   if (name) person.name = name;
@@ -581,7 +611,7 @@ export function recordLore(state, {
     return { recorded: false, skipped: 'support' };
   }
   const lore = ensureLore(state);
-  const ch = ensureChannel(lore, String(channelId), at);
+  const ch = ensureChannel(lore, String(channelId), at, guildId);
   const { person } = ensurePerson(lore, guildId, userId, name);
   const body = String(text ?? '');
   // Privacy door: sensitive/slur content records NOTHING here (topic,
@@ -626,7 +656,11 @@ export function recordLore(state, {
 
   let take = null;
   if (stance) {
-    take = { userId: String(userId), name: name ?? null, topic: stance.topic, stance: stance.stance, at };
+    take = {
+      userId: String(userId),
+      guildId: guildId != null ? String(guildId) : null,
+      name: name ?? null, topic: stance.topic, stance: stance.stance, at
+    };
     if (stance.detail) take.detail = stance.detail;
     // One live take per person per topic: a changed mind replaces it.
     ch.takes = ch.takes.filter((t) => !(t.userId === take.userId && t.topic === take.topic));
@@ -712,7 +746,9 @@ export function recordLore(state, {
       entry.importance = Math.max(entry.importance ?? 1, candidate.importance);
     } else {
       entry = {
-        userId: String(userId), name: name ?? null,
+        userId: String(userId),
+        guildId: guildId != null ? String(guildId) : null,
+        name: name ?? null,
         kind: candidate.kind, label: candidate.label,
         text: candidate.label, episodic: true, status: 'pending',
         eventAt: candidate.eventAt, askAfter: candidate.askAfter,
@@ -743,7 +779,11 @@ export function recordLore(state, {
           .replace(/\s+/g, ' ').trim().slice(0, LORE_LIMITS.eventChars) }
     : (episodic.length ? null : detectEvent(body));
   if (detected && detected.text && !isSensitive(detected.text)) {
-    recordedEvent = { userId: String(userId), name: name ?? null, ...detected, at };
+    recordedEvent = {
+      userId: String(userId),
+      guildId: guildId != null ? String(guildId) : null,
+      name: name ?? null, ...detected, at
+    };
     ch.events.push(recordedEvent);
   }
   while (ch.events.length > LORE_LIMITS.eventsPerChannel) ch.events.shift();
@@ -760,12 +800,12 @@ export function recordLore(state, {
 const CALLBACK_MIN_AGE = 12 * 3_600_000;
 
 export function callbackLines(state, {
-  channelId, userId = null, now = Date.now(), rng = Math.random, limit = 3,
-  text = null, returning = false, gapMs = 0
+  channelId, guildId = null, userId = null, now = Date.now(),
+  rng = Math.random, limit = 3, text = null, returning = false, gapMs = 0
 } = {}) {
   const lore = ensureLore(state);
   const ch = channelId ? lore.channels[String(channelId)] : null;
-  if (!ch) return [];
+  if (!ch || !channelVisibleIn(ch, guildId)) return [];
   const lines = [];
   const ageDays = (at) => Math.max(1, Math.round((now - at) / DAY));
 
@@ -826,16 +866,24 @@ export const callbackLine = (state, opts = {}) => callbackLines(state, { ...opts
 
 // --- Debate memory -----------------------------------------------------
 // Who said what stance on a topic (substring match), newest first.
-export function debateMemory(state, topic, { channelId = null } = {}) {
+export function debateMemory(state, topic,
+  { channelId = null, guildId = null } = {}) {
   const lore = ensureLore(state);
   const wanted = cleanTopic(topic) ?? String(topic ?? '').toLowerCase();
   if (!wanted) return [];
-  const channels = channelId
+  // With a guildId, other guilds' channels/takes don't count
+  // (untagged legacy entries stay visible for back-compat).
+  // Unscoped keeps the old everywhere view (owner/debug).
+  const channels = (channelId
     ? [lore.channels[String(channelId)]].filter(Boolean)
-    : Object.values(lore.channels);
+    : Object.values(lore.channels))
+    .filter((ch) => channelVisibleIn(ch, guildId));
   const out = [];
   for (const ch of channels) {
     for (const take of ch.takes ?? []) {
+      const takeGuild = take.guildId ?? ch.guildId;
+      if (guildId != null && takeGuild
+        && String(takeGuild) !== String(guildId)) continue;
       if (take.topic.includes(wanted) || wanted.includes(take.topic)) out.push({ ...take });
     }
   }
@@ -948,10 +996,11 @@ export function recordStoryBeat(state, channelId, beatOpts = {}) {
 
 // --- Summary + privacy -------------------------------------------------
 // Compact bounded summary for context / optional AI prompt.
-export function channelLoreSummary(state, channelId, { maxChars = 600 } = {}) {
+export function channelLoreSummary(state, channelId,
+  { maxChars = 600, guildId = null } = {}) {
   const lore = ensureLore(state);
   const ch = channelId ? lore.channels[String(channelId)] : null;
-  if (!ch) return '';
+  if (!ch || !channelVisibleIn(ch, guildId)) return '';
   const parts = [];
   const topics = Object.entries(ch.topics ?? {})
     .sort((a, b) => b[1].count - a[1].count).slice(0, 6)
@@ -973,24 +1022,31 @@ export function channelLoreSummary(state, channelId, { maxChars = 600 } = {}) {
   return parts.join('. ').slice(0, Math.max(0, maxChars));
 }
 
-// Privacy wipe: forget everything about one user, everywhere —
-// people record, takes, events (incl. episodic mirror), joke/topic
-// mentions. Accepts (state, guildId, userId) or (state, userId);
-// guildId is accepted for call-site symmetry but channel entries
-// carry no guild key, so the wipe is deliberately everywhere
-// (forget-me errs on the side of forgetting).
+// Privacy wipe: forget everything about one user — people
+// record, takes, events (incl. episodic mirror), joke/topic
+// mentions. Accepts (state, guildId, userId) or (state, userId).
+// With a guildId the wipe is scoped to that guild's people record
+// and channels (untagged legacy channels, origin unknown, are
+// wiped too — forget-me errs on the side of forgetting); other
+// guilds' records stand. No guildId wipes everywhere.
 export function forgetLoreUser(state, guildId, userId) {
   if (userId === undefined) { userId = guildId; guildId = null; }
   const lore = ensureLore(state);
   const id = String(userId);
   const removed = { people: 0, takes: 0, events: 0, episodic: 0, jokeMentions: 0, topicMentions: 0 };
   for (const key of Object.keys(lore.people)) {
-    if (key === id || key.endsWith(`:${id}`)) {
-      delete lore.people[key];
-      removed.people += 1;
-    }
+    const splitAt = key.lastIndexOf(':');
+    const keyGuild = splitAt > -1 ? key.slice(0, splitAt) : null;
+    const keyUser = splitAt > -1 ? key.slice(splitAt + 1) : key;
+    if (keyUser !== id) continue;
+    if (guildId != null && keyGuild != null
+      && keyGuild !== String(guildId)) continue;
+    delete lore.people[key];
+    removed.people += 1;
   }
   for (const ch of Object.values(lore.channels)) {
+    if (guildId != null && ch.guildId != null
+      && String(ch.guildId) !== String(guildId)) continue;
     const beforeTakes = (ch.takes ?? []).length;
     ch.takes = (ch.takes ?? []).filter((t) => t.userId !== id);
     removed.takes += beforeTakes - ch.takes.length;

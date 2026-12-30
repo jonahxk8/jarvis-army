@@ -143,8 +143,10 @@ const botName = (ctx, id) => {
 };
 const systemsOff = (state) => {
   const systems = normalizeSystems(state.systems);
-  return SYSTEM_KEYS.filter((key) => !systems[key]
-    || (key === 'progression' && state.progression?.enabled === false));
+  // shareAiKey defaults off by design — never counts as "off".
+  return SYSTEM_KEYS.filter((key) => key !== 'shareAiKey'
+    && (!systems[key]
+      || (key === 'progression' && state.progression?.enabled === false)));
 };
 const engineLabel = (ctx) =>
   ctx.extras?.engine ?? ctx.extras?.activityEngine ?? ctx.extras?.brain ?? null;
@@ -170,7 +172,7 @@ function conflictsFor(ctx) {
   const warnings = channelAccessConflicts(access, {
     jtcChannelId: g.jtc?.channelId ?? null,
     welcomeChannelId: g.welcome?.channelId ?? null,
-    homeChannelIds: listGroups(ctx.state)
+    homeChannelIds: listGroups(ctx.state, ctx.guildId ?? null)
       .map((group) => group.settings.homeChannelId).filter(Boolean)
   });
   if (access.mode === 'allowlist' && g.autoJoin?.channelId
@@ -244,7 +246,7 @@ function mainView(ctx) {
     title: 'jarvis-army config',
     description: [
       `${toggleGlyph(live > 0)} ${live}/${total} bots online · vibe **${setting(ctx, 'vibe')}** here · speed **${speedLabel(setting(ctx, 'speed'))}**`,
-      `${toggleGlyph(a.autoMode)} auto mode ${a.autoMode ? 'on — army runs itself' : 'off'} · ${listGroups(s).length} group(s) · ${presetNames(s).length} presets`,
+      `${toggleGlyph(a.autoMode)} auto mode ${a.autoMode ? 'on — army runs itself' : 'off'} · ${listGroups(s, ctx.guildId ?? null).length} group(s) · ${presetNames(s, ctx.guildId ?? null).length} presets`,
       summary,
       'Pick a category. Changes apply immediately and persist.'
     ].join('\n'),
@@ -407,8 +409,8 @@ function voiceView(ctx) {
   const g = guild(ctx);
   const aj = g.autoJoin;
   const jtc = g.jtc;
-  const groups = listGroups(ctx.state);
-  const jtcGroup = jtc?.groupName ? getGroup(ctx.state, jtc.groupName) : null;
+  const groups = listGroups(ctx.state, ctx.guildId ?? null);
+  const jtcGroup = jtc?.groupName ? getGroup(ctx.state, jtc.groupName, ctx.guildId ?? null) : null;
   const leaderId = jtcGroup ? leaderOf(jtcGroup) : null;
   const warnings = [
     allowWarning(ctx, jtc?.channelId, 'voice', 'jtc lobby'),
@@ -589,7 +591,7 @@ function automationView(ctx) {
 }
 
 function groupsView(ctx) {
-  const groups = listGroups(ctx.state);
+  const groups = listGroups(ctx.state, ctx.guildId ?? null);
   return {
     page: 'groups',
     title: 'Groups',
@@ -653,7 +655,7 @@ function groupConflicts(ctx, group) {
 }
 
 function groupView(ctx, name) {
-  const group = getGroup(ctx.state, name);
+  const group = getGroup(ctx.state, name, ctx.guildId ?? null);
   if (!group) return groupsView(ctx);
   const s = group.settings;
   const leaderId = leaderOf(group);
@@ -715,7 +717,7 @@ function groupView(ctx, name) {
 }
 
 function groupChannelsView(ctx, name) {
-  const group = getGroup(ctx.state, name);
+  const group = getGroup(ctx.state, name, ctx.guildId ?? null);
   if (!group) return groupsView(ctx);
   const s = group.settings;
   const restricted = s.channels ?? { text: [], voice: [] };
@@ -771,7 +773,8 @@ const botSelect = (ctx, selectedId = null) => select(
 
 function personalityListView(ctx) {
   const records = ctx.records ?? [];
-  const candidates = slangCandidates(ctx.state, { all: true, limit: 25 });
+  const candidates = slangCandidates(ctx.state,
+    { all: true, limit: 25, guildId: ctx.guildId ?? null });
   return {
     page: 'personality',
     title: 'Personality',
@@ -786,7 +789,7 @@ function personalityListView(ctx) {
       })),
       {
         name: 'Slang',
-        value: `${candidates.length} candidate(s) · ${approvedSlang(ctx.state).length} approved · learning ${systemEnabled(ctx.state, 'slangLearning') ? 'on' : 'off'}`,
+        value: `${candidates.length} candidate(s) · ${approvedSlang(ctx.state, ctx.guildId ?? null).length} approved · learning ${systemEnabled(ctx.state, 'slangLearning') ? 'on' : 'off'}`,
         inline: false
       }
     ].slice(0, 25),
@@ -977,8 +980,9 @@ function personalityVoiceView(ctx, botId) {
 }
 
 function slangView(ctx) {
-  const candidates = slangCandidates(ctx.state, { all: true, limit: 25 });
-  const approved = approvedSlang(ctx.state);
+  const candidates = slangCandidates(ctx.state,
+    { all: true, limit: 25, guildId: ctx.guildId ?? null });
+  const approved = approvedSlang(ctx.state, ctx.guildId ?? null);
   const top = candidates[0] ?? null;
   const rows = [[categorySelect('personality')]];
   if (candidates.length) {
@@ -1208,7 +1212,24 @@ function activityEventsView(ctx) {
 }
 
 function progressionView(ctx) {
-  const stats = progressionStats(ctx.state);
+  // Stats shown in a server are that server's only.
+  const stats = ctx.guildId
+    ? (() => {
+      const users = Object.entries(ctx.state.progression?.users ?? {})
+        .filter(([key]) => key.startsWith(`${ctx.guildId}:`))
+        .map(([, u]) => u);
+      return {
+        users: users.length,
+        totalXp: users.reduce((n, u) => n + (Number(u?.xp) || 0), 0),
+        totalClout: users.reduce((n, u) => n + (Number(u?.clout) || 0), 0),
+        topLevel: users.reduce(
+          (n, u) => Math.max(n, Number(u?.level) || 0), 0),
+        achievementsUnlocked: users.reduce(
+          (n, u) => n + (Array.isArray(u?.achievements)
+            ? u.achievements.length : 0), 0)
+      };
+    })()
+    : progressionStats(ctx.state);
   const enabled = systemEnabled(ctx.state, 'progression');
   const board = ctx.guildId
     ? leaderboard(ctx.state, ctx.guildId, { limit: 5 }) : [];
@@ -1272,7 +1293,7 @@ const SYSTEM_LABELS = {
   retention: 'Retention', voiceLife: 'Voice life',
   slangLearning: 'Slang learning', progression: 'Progression',
   engine: 'Engine', religionHelp: 'Religion', freeAi: 'Free AI',
-  aiChat: 'AI chat'
+  aiChat: 'AI chat', shareAiKey: 'Share AI key'
 };
 
 const compactStats = (obj, keys) => {
@@ -1356,12 +1377,13 @@ function systemsView(ctx) {
 }
 
 function presetsView(ctx) {
-  const custom = Object.keys(ctx.state.customPresets ?? {});
   const builtin = Object.keys(BUILTIN_PRESETS);
+  const custom = presetNames(ctx.state, ctx.guildId ?? null)
+    .filter((name) => !builtin.includes(name));
   return {
     page: 'presets',
     title: 'Presets',
-    description: 'One-tap bundles. Buttons apply channel settings here; the select applies guild-wide (channels, automation, systems, activity, progression).',
+    description: 'One-tap bundles. Buttons apply channel settings here; the select applies server-wide (this server\'s channels, defaults, welcome, activity).',
     fields: [
       ...builtin.map((name) => ({
         name, value: BUILTIN_PRESETS[name].description, inline: true
@@ -1374,8 +1396,9 @@ function presetsView(ctx) {
       [categorySelect('presets')],
       builtin.slice(0, 5).map((n) => btn(`cfg:preset:${n}:channel`, n)),
       builtin.slice(5, 10).map((n) => btn(`cfg:preset:${n}:channel`, n)),
-      [select('cfg:preset:global', 'Apply a preset guild-wide (global)',
-        presetNames(ctx.state).slice(0, 25).map((n) => ({ label: n, value: n })))],
+      [select('cfg:preset:global', 'Apply a preset server-wide',
+        presetNames(ctx.state, ctx.guildId ?? null).slice(0, 25)
+          .map((n) => ({ label: n, value: n })))],
       [
         btn('cfg:preset:save', 'Save current as preset'),
         ...custom.slice(0, 3).map((n) => btn(`cfg:preset:${n}:channel`, n, 'primary')),
@@ -1511,7 +1534,7 @@ export function handlePanelAction(ctx, customId, values = []) {
       if (!needChannel()) { page = 'chat'; break; }
       const key = args[0];
       const next = !setting(c, key);
-      setChannelSetting(state, c.channelId, key, next);
+      setChannelSetting(state, c.channelId, key, next, c.guildId ?? null);
       notice = `${key} ${next ? 'on' : 'off'} here`;
       page = 'chat';
       effects.push('refresh');
@@ -1521,7 +1544,7 @@ export function handlePanelAction(ctx, customId, values = []) {
       if (!needChannel()) { page = 'chat'; break; }
       const cur = setting(c, 'autoChat');
       const next = cur === null ? true : cur === true ? false : null;
-      setChannelSetting(state, c.channelId, 'autoChat', next);
+      setChannelSetting(state, c.channelId, 'autoChat', next, c.guildId ?? null);
       notice = `banter ${autoChatLabel(next).toLowerCase()} here`;
       page = 'chat';
       effects.push('refresh');
@@ -1531,7 +1554,8 @@ export function handlePanelAction(ctx, customId, values = []) {
       if (!needChannel()) { page = 'chat'; break; }
       const key = args[0];
       const v = setChannelSetting(state, c.channelId, key,
-        key === 'speed' && value !== 'instant' ? Number(value) : value);
+        key === 'speed' && value !== 'instant' ? Number(value) : value,
+        c.guildId ?? null);
       notice = v === undefined ? 'could not set that' : `${key} set here`;
       page = 'chat';
       effects.push('refresh');
@@ -1593,26 +1617,37 @@ export function handlePanelAction(ctx, customId, values = []) {
         break;
       }
       if (args[0] === 'global') { // select: value is preset name
-        const result = applyPreset(state, value, 'global', c);
-        notice = result.ok ? `preset ${result.name} applied guild-wide` : result.error;
+        // From inside a server, "server-wide" means THIS server
+        // (guild scope) — never army-wide systems/automation or
+        // other servers' channels. DM panel keeps global scope.
+        const scope = c.guildId ? 'guild' : 'global';
+        const result = applyPreset(state, value, scope, c);
+        notice = result.ok ? `preset ${result.name} applied server-wide` : result.error;
         page = 'presets';
         if (result.ok) {
-          effects.push('refresh', 'presence', 'sleep',
-            'systemsChanged', 'activityChanged', 'progressionChanged');
+          effects.push('refresh', 'activityChanged');
+          if (scope === 'global') {
+            effects.push('presence', 'sleep', 'systemsChanged',
+              'progressionChanged');
+          }
         }
         break;
       }
-      const [name, scope] = args;
+      const [name, rawScope] = args;
+      const scope = rawScope === 'global' && c.guildId
+        ? 'guild' : rawScope;
       if (scope === 'channel' && !needChannel()) { page = 'presets'; break; }
       const result = applyPreset(state, name, scope ?? 'channel', c);
       notice = result.ok
-        ? `preset ${result.name} applied ${scope === 'global' ? 'guild-wide' : 'here'}`
+        ? `preset ${result.name} applied ${scope === 'guild' || scope === 'global' ? 'server-wide' : 'here'}`
         : result.error;
       page = scope === 'global' && name === 'auto' ? 'automation' : 'presets';
       if (result.ok) {
-        effects.push('refresh', 'presence', 'sleep');
+        effects.push('refresh');
+        if (scope === 'guild') effects.push('activityChanged');
         if (scope === 'global') {
-          effects.push('systemsChanged', 'activityChanged', 'progressionChanged');
+          effects.push('presence', 'sleep', 'systemsChanged',
+            'activityChanged', 'progressionChanged');
         }
       }
       break;
@@ -1698,7 +1733,7 @@ export function handlePanelAction(ctx, customId, values = []) {
         if (kind === 'speak') {
           if (!needChannel()) break;
           const next = !setting(c, 'speakReplies');
-          setChannelSetting(state, c.channelId, 'speakReplies', next);
+          setChannelSetting(state, c.channelId, 'speakReplies', next, c.guildId ?? null);
           notice = `speak replies ${next ? 'on' : 'off'} here`;
           effects.push(`voiceChanged:${rec.id}`, 'refresh');
           break;
@@ -1728,8 +1763,11 @@ export function handlePanelAction(ctx, customId, values = []) {
           void groupName;
           g.jtc = rest;
           notice = 'jtc group cleared';
-        } else if (getGroup(state, value)) {
-          g.jtc = { ...g.jtc, groupName: getGroup(state, value).name };
+        } else if (getGroup(state, value, c.guildId ?? null)) {
+          g.jtc = {
+            ...g.jtc,
+            groupName: getGroup(state, value, c.guildId ?? null).name
+          };
           notice = `jtc group: ${g.jtc.groupName}`;
         } else {
           notice = `no group ${value}`;
@@ -1855,17 +1893,19 @@ export function handlePanelAction(ctx, customId, values = []) {
       const kind = args[0];
       let phrase = value ?? (args.length > 1 ? args.slice(1).join(':') : null);
       if (kind === 'approveTop' || kind === 'rejectTop') {
-        phrase = slangCandidates(state, { all: true, limit: 1 })[0]?.phrase ?? null;
+        phrase = slangCandidates(state,
+          { all: true, limit: 1, guildId: c.guildId ?? null })[0]?.phrase ?? null;
         if (!phrase) { notice = 'no slang candidates'; break; }
       }
       if (kind === 'approve' || kind === 'approveTop') {
         const botNames = (c.records ?? [])
           .flatMap((r) => [r.label, r.displayName].filter(Boolean));
-        const result = approveSlang(state, phrase, { botNames });
+        const result = approveSlang(state, phrase,
+          { botNames, guildId: c.guildId ?? null });
         notice = result.ok ? `slang approved: "${result.phrase}"` : 'could not approve that';
         if (result.ok) effects.push('slangChanged');
       } else if (kind === 'reject' || kind === 'rejectTop') {
-        const result = rejectSlang(state, phrase);
+        const result = rejectSlang(state, phrase, { guildId: c.guildId ?? null });
         notice = result.ok ? `slang rejected: "${result.phrase}"` : 'could not reject that';
         if (result.ok) effects.push('slangChanged');
       } else {
@@ -1954,7 +1994,11 @@ export function handlePanelAction(ctx, customId, values = []) {
         notice = `${SYSTEM_LABELS[key] ?? key} ${next ? 'on' : 'off'}`;
         effects.push('systemsChanged', 'refresh');
       } else if (args[0] === 'allOn' || (args[0] === 'all' && args[1] === 'on')) {
-        for (const key of SYSTEM_KEYS) setSystemEnabled(state, key, true);
+        // Kill switches only: "all on" must never start sharing
+        // the owner's AI key — that toggle is explicit-only.
+        for (const key of SYSTEM_KEYS) {
+          if (key !== 'shareAiKey') setSystemEnabled(state, key, true);
+        }
         notice = 'all systems on';
         effects.push('systemsChanged', 'refresh');
       } else {
@@ -1964,7 +2008,8 @@ export function handlePanelAction(ctx, customId, values = []) {
     }
     case 'group': // select: open a group page (or leader select alias)
       if (args[0] === 'leader' && args[1]) {
-        const result = setGroupLeader(state, args[1], value, c.records);
+        const result = setGroupLeader(state, args[1], value, c.records,
+          c.guildId ?? null);
         notice = result.ok
           ? `${args[1]} leader: ${botName(c, result.leaderId)}` : result.error;
         page = `group:${args[1]}`;
@@ -1975,16 +2020,17 @@ export function handlePanelAction(ctx, customId, values = []) {
       break;
     case 'gleader': {
       const name = args.join(':');
-      const result = setGroupLeader(state, name, value, c.records);
+      const result = setGroupLeader(state, name, value, c.records,
+        c.guildId ?? null);
       notice = result.ok
         ? `${name} leader: ${botName(c, result.leaderId)}` : result.error;
-      page = getGroup(state, name) ? `group:${name}` : 'groups';
+      page = getGroup(state, name, c.guildId ?? null) ? `group:${name}` : 'groups';
       if (result.ok) effects.push('refresh');
       break;
     }
     case 'gtgl': {
       const [name, key] = args;
-      const group = getGroup(state, name);
+      const group = getGroup(state, name, c.guildId ?? null);
       if (group) {
         if (GROUP_AUTOMATION_KEYS.includes(key)) {
           group.automation[key] = !group.automation[key];
@@ -2004,16 +2050,16 @@ export function handlePanelAction(ctx, customId, values = []) {
     }
     case 'gset': {
       const [name, key] = args;
-      const result = setGroupSetting(state, name, key, value);
+      const result = setGroupSetting(state, name, key, value, c.guildId ?? null);
       notice = result.ok ? `${name} ${key} = ${result.value}` : result.error;
-      page = getGroup(state, name) ? `group:${name}` : 'groups';
+      page = getGroup(state, name, c.guildId ?? null) ? `group:${name}` : 'groups';
       if (result.ok) effects.push('refresh');
       break;
     }
     case 'gchan': {
       const [name, kind] = args;
       if (value) {
-        const result = setGroupSetting(state, name, kind, value);
+        const result = setGroupSetting(state, name, kind, value, c.guildId ?? null);
         notice = result.ok ? `${name} ${kind} channel set` : result.error;
         if (result.ok) effects.push('channelsChanged', 'refresh');
       } else {
@@ -2021,16 +2067,17 @@ export function handlePanelAction(ctx, customId, values = []) {
       }
       page = c.page === `group:${name}:channels`
         ? `group:${name}:channels` : `group:${name}`;
-      if (!getGroup(state, name)) page = 'groups';
+      if (!getGroup(state, name, c.guildId ?? null)) page = 'groups';
       break;
     }
     case 'gchannels': {
       const [name, kind] = args;
-      const group = getGroup(state, name);
+      const group = getGroup(state, name, c.guildId ?? null);
       if (!group) { notice = `no group ${name}`; page = 'groups'; break; }
       page = `group:${name}:channels`;
       if (kind === 'clear') {
-        const result = setGroupSetting(state, name, 'channels', 'none');
+        const result = setGroupSetting(state, name, 'channels', 'none',
+          c.guildId ?? null);
         notice = result.ok ? `${name} channel restrictions cleared` : result.error;
         if (result.ok) effects.push('channelsChanged', 'refresh');
       } else if (kind === 'text' || kind === 'voice') {
@@ -2040,7 +2087,8 @@ export function handlePanelAction(ctx, customId, values = []) {
           text: [...current.text], voice: [...current.voice]
         };
         if (!next[kind].includes(String(value))) next[kind].push(String(value));
-        const result = setGroupSetting(state, name, 'channels', next);
+        const result = setGroupSetting(state, name, 'channels', next,
+          c.guildId ?? null);
         notice = result.ok
           ? `${name} ${kind} restriction updated` : result.error;
         if (result.ok) effects.push('channelsChanged', 'refresh');
@@ -2051,6 +2099,11 @@ export function handlePanelAction(ctx, customId, values = []) {
     }
     case 'geffect': {
       const [name, kind] = args;
+      if (!getGroup(state, name, c.guildId ?? null)) {
+        notice = `no group ${name}`;
+        page = 'groups';
+        break;
+      }
       effects.push(`group:${kind}:${name}`);
       notice = kind === 'summon'
         ? `summoning group ${name} to your VC`

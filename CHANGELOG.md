@@ -1,0 +1,118 @@
+# Changelog
+
+All notable changes to jarvis-army. Versions before 3.7.0 are
+summarized from the README release sections (the historical record);
+3.7.0 is the first release with a dedicated changelog entry.
+Nothing here claims live verification — see
+`docs/AUDIT-ENTERPRISE.md` for what is and is not verified.
+
+## 3.7.0 — multi-server, per-server keys, observability
+
+### Multi-server
+- The same army can serve multiple guilds with isolation between
+  them: per-guild config/presets/groups, channel allow/blacklist,
+  people memory, receipts, lore, long-term memory, progression and
+  familiarity budgets, and panel scoping are keyed by guild
+  (`test/multiserver.test.js`).
+- Shared by design: the bot pool, personalities, and owner systems
+  toggles. One process, one replica — guilds are isolated in data,
+  not in process.
+
+### Per-server free AI keys (`/aikey`)
+- A guild owner/admin can bring their own free Groq/Gemini key so
+  that server's AI turns run on **their** quota and daily budget
+  (`ai-budget-guild-<id>.json`), not the army owner's.
+- Keys are entered only through the private `/aikey set` modal —
+  never paste a key in chat (pasted keys are deleted with a
+  warning). `!aikey status|test|remove [groq|gemini]` manages it;
+  status surfaces show booleans only, never key values.
+- Keys persist in `DATA_DIR/guild-keys.json`, sealed with
+  AES-256-GCM when `TOKENS_KEY` is set (same as bot tokens).
+- **Share-my-key is OFF by default.** A guild without its own key
+  stays on the local engine and cannot drain the owner's free
+  quota. The owner can opt in via the dashboard
+  (`systems.shareAiKey`); turning it on shares the owner's global
+  free key — and its daily budget — with every guild the army is
+  in. An exhausted/bad guild key falls back to local, never to the
+  owner's key. `AI_MODE=off` remains a hard off for every stack,
+  guild keys included.
+- `!setup` walks a new server owner through invite, channels, and
+  optional `/aikey set`.
+
+### Media / attachments
+- Attachment-aware turns: attachment-only messages are understood
+  as "sent an attachment" (instead of silence/hello), attachment
+  count/types feed reaction decisions (image reactions), and
+  ambient chime-ins never fire on attachment-only messages.
+- Honest limit: there is no vision model — bots do not see image
+  contents. Media understanding beyond attachment awareness is
+  not in this release.
+
+### Observability & enterprise readiness
+- Structured logs: entries carry `ts`, `severity`, `component`,
+  `event`, and `correlationId` alongside the legacy
+  `at/level/kind/bot/detail` shape (`!logs` and dashboard
+  unchanged). Redaction extended (Gemini `AIza…`/`AQ.…` key shapes,
+  Bearer headers, `KEY=value`, nested secret-named fields);
+  content-named fields are omitted, length only.
+- Metrics: bounded in-process counters + latency histograms
+  (`metricsSnapshot()` in `src/logging.js`) — replies, quality-gate
+  rejections, fallbacks, failures, backups auto-counted from log
+  events; `alertMetrics()` counters view in `src/alerts.js`.
+  Dashboard/doctor surfacing is not wired yet (see audit §9).
+- `docs/AUDIT-ENTERPRISE.md`: full audit — dependency map, data
+  flow, security, reliability, dashboard control inventory, QA
+  inventory, risks, and defects flagged for follow-up.
+- README: multi-server + `/aikey` setup, share-my-key warning,
+  deploy/env/recovery/rollback/health-check sections.
+
+### Known gaps carried into 3.7.0 (see audit §8/§10)
+- `guild-keys.json` is not yet included in backups.
+- Quality gate covers directed replies; ambient/banter paths rely
+  on send-boundary sanitization only, and the gate fails open on
+  exception.
+- Backups live on the same volume as state (no off-box copy).
+
+## 3.6.x — conversation simulation & hardening (summary)
+- v3.6 conversation simulation/eval suites, free-stack budget
+  accounting fixes (attempts vs used), dashboard live-chat and
+  takeover refinements. (Summarized; no per-patch record kept.)
+
+## 3.5.0 — unified intelligence
+- Reference resolution, contextual intent taxonomy, length-by-
+  situation, continuity, silence decisions; personality depth;
+  short/long/episodic memory with due callbacks; emotion and
+  per-bot×user relationships; structured context package with
+  candidate ranking; intelligence eval suite. Audit:
+  `docs/AUDIT-v3.5.md`, architecture: `docs/ARCHITECTURE.md`.
+- v3.5.1: free AI auto-enables when a free key is pasted;
+  `AI_MODE=off` hard off.
+
+## 3.4.0 — dashboard overhaul + Discord-native + conversation state
+- Professional dashboard (sidebar, server selector, users page,
+  per-user controls, backups/alerts/logs/doctor), Discord-native
+  actions (people-only pings, react/edit/delete-own/pin, VC),
+  directed detection, persistent people profiles, conversation
+  state (menus, topic stack, anti-repeat).
+
+## 3.3.0 — comprehension engine overhaul
+- Meaning-first intent/safety layer, topic engagement, religion
+  help/debate via Quran.com API with embedded fallback, channel
+  blacklist, autonomous VC join, greeting/welcome banks.
+
+## 3.2.0 — memory, ears, schedules, resilience
+- Long-term memory, free-AI polish + VC ears (Groq Whisper),
+  per-bot schedules, crash recovery (at-most-once resume), health
+  alerts (owner DM, rate-limited + digest), rotating backups with
+  corrupt-state fallback, optional web dashboard.
+
+## 3.1.0 — voice quality emergency pass
+- Short-by-default replies, greeting/topic separation, delimiter
+  guarantee, sparse current slang with dead-slang blocklist,
+  112-case golden voice evaluation.
+
+## 3.0.0 — twelve systems
+- Realism, deep conversation, personality/emotion, social graph,
+  activity engine, events, progression, conversation joining,
+  voice life, content/trends, retention/onboarding, control/
+  safety/analytics — each with a kill switch.

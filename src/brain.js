@@ -7,6 +7,7 @@ import { personalityFor, personalityPrompt, styleLine } from './personality.js';
 import {
   aiDoctorInfo, createFreeStack, describeStack, fileBudgetStore
 } from './freestack.js';
+import { guildKeys } from './guild-keys.js';
 import {
   forgetMemoryLongUser, markEpisodicCallback, memoryCallbackDecision,
   memoryLongSnippet
@@ -159,6 +160,163 @@ function freeStack() {
 export const aiStackStatus = () =>
   (config.llm ? freeStack().status() : []);
 
+// --- per-server free AI keys (v3.7) -----------------------------------
+// Stack selection for a turn, in order:
+//   guild has its OWN key (guild-keys.js) -> that guild's stack,
+//     its own quota + budget file (ai-budget-guild-<id>.json);
+//     exhausted/bad own key falls back LOCAL, never to the
+//     owner's key.
+//   no guild key + DM (no guildId) -> global stack (owner's key).
+//   no guild key + guild turn -> global stack ONLY when the owner
+//     opted in with systems.shareAiKey === true (dashboard toggle,
+//     default OFF); otherwise local only, so other servers cannot
+//     drain the owner's free quota.
+//   AI_MODE=off (or any unrecognized explicit mode) is a hard off
+//     for every stack, guild keys included. AI_MODE unset/auto/
+//     free lets a guild key work even with no global key at all.
+// systems.freeAi === false stays the master kill in thinkWithMeta
+// (aiRouteDecision), above this selection.
+// Returns { stack|null, source: 'guild'|'global'|'local', reason,
+// guildId }. Injectable (keys/fetchImpl/budgetDir/globalStack/
+// hasGlobal/hardOff) so selection + budget isolation are testable
+// without env or Discord.
+const guildStacks = new Map(); // guildId -> { fingerprint, stack }
+export function resetGuildStackCache() { guildStacks.clear(); }
+
+// Tiny non-crypto fingerprint so a rotated key rebuilds the stack
+// (new key, same budget file) without keeping the key itself in
+// the cache map. In-memory only, never logged.
+const fingerprintOf = (providers) => providers.map((p) => {
+  let h = 5381;
+  const s = `${p.id}:${p.key}`;
+  for (let i = 0; i < s.length; i++) h = ((h << 5) + h + s.charCodeAt(i)) >>> 0;
+  return `${p.id}.${h.toString(36)}.${p.key.length}`;
+}).join('|');
+
+function guildStackFor(guildId, providers, { fetchImpl, budgetDir }) {
+  const fingerprint = fingerprintOf(providers);
+  const cached = guildStacks.get(guildId);
+  if (cached?.fingerprint === fingerprint) return cached.stack;
+  const safeId = String(guildId).replace(/[^A-Za-z0-9_-]/g, '_');
+  const stack = createFreeStack({
+    providers,
+    ...(fetchImpl ? { fetchImpl } : {}),
+    store: fileBudgetStore(budgetDir, `ai-budget-guild-${safeId}.json`),
+    timeoutMs: LLM_TIMEOUT_MS,
+    onEvent: (e) => logFallback(
+      `guild ${guildId} ${e.provider}/${e.model} ${e.type}`
+      + `${e.status ? ` ${e.status}` : ''}`)
+  });
+  guildStacks.set(guildId, { fingerprint, stack });
+  return stack;
+}
+
+export function resolveStackForGuild(guildId, {
+  state = null,
+  keys = guildKeys,
+  fetchImpl = null,
+  budgetDir = config.dataDir,
+  globalStack = null,
+  hasGlobal = Boolean(config.llm),
+  hardOff = null,
+  env = process.env
+} = {}) {
+  const gid = guildId == null || guildId === '' ? null : String(guildId);
+  const rawMode = String(env?.AI_MODE ?? '').trim().toLowerCase();
+  const off = hardOff ?? !['', 'auto', 'free'].includes(rawMode);
+  if (off) {
+    return { stack: null, source: 'local', reason: 'ai-mode-off', guildId: gid };
+  }
+  if (gid) {
+    let providers = [];
+    try { providers = keys.providersFor(gid, env) ?? []; } catch { providers = []; }
+    if (providers.length) {
+      return {
+        stack: guildStackFor(gid, providers, { fetchImpl, budgetDir }),
+        source: 'guild', reason: 'guild-key', guildId: gid
+      };
+    }
+    if (state?.systems?.shareAiKey !== true) {
+      return {
+        stack: null, source: 'local',
+        reason: 'no-guild-key-share-off', guildId: gid
+      };
+    }
+    if (!hasGlobal) {
+      return {
+        stack: null, source: 'local',
+        reason: 'no-global-key', guildId: gid
+      };
+    }
+    return {
+      stack: globalStack ?? freeStack(), source: 'global',
+      reason: 'shared-global-key', guildId: gid
+    };
+  }
+  // DM / no guild context: owner's global stack, share toggle
+  // does not apply (there is no other server to protect).
+  if (!hasGlobal) {
+    return {
+      stack: null, source: 'local', reason: 'no-global-key', guildId: null
+    };
+  }
+  return {
+    stack: globalStack ?? freeStack(), source: 'global',
+    reason: 'dm-global-key', guildId: null
+  };
+}
+
+// !aikey test / dashboard: one tiny call on THIS guild's own key
+// (never the global stack — the point is proving their key works).
+// -> { ok, provider?, model?, reply?, status? } | { ok:false, error }
+export async function testGuildAi(guildId, state = null, opts = {}) {
+  if (state?.systems?.freeAi === false) {
+    return { ok: false, error: 'free ai toggled off in dashboard' };
+  }
+  const resolved = resolveStackForGuild(guildId, { state, ...opts });
+  if (resolved.source !== 'guild' || !resolved.stack) {
+    return {
+      ok: false,
+      error: resolved.reason === 'ai-mode-off'
+        ? 'AI_MODE=off on the host — hard off, guild keys unused'
+        : 'no key saved for this server yet'
+    };
+  }
+  const { hit, errors } = await resolved.stack.tryChatDetailed([
+    { role: 'system', content: 'Reply with exactly: ok' },
+    { role: 'user', content: 'ping' }
+  ], { temperature: 0, maxTokens: 5 })
+    .catch((e) => ({ hit: null, errors: [{ type: 'network', message: e.message }] }));
+  // Provider error text must never carry the guild's key back out.
+  const scrub = (s) => {
+    let out = String(s ?? '');
+    try {
+      const own = (opts.keys ?? guildKeys).get(guildId) ?? {};
+      for (const k of [own.groq, own.gemini]) {
+        if (k) out = out.split(k).join('«key»');
+      }
+    } catch { /* scrub is best-effort */ }
+    return out;
+  };
+  if (!hit) {
+    const detail = errors.length
+      ? errors.map((e) => `${e.provider}/${e.model} -> `
+        + `${e.status ?? e.type}${e.message ? `: ${scrub(e.message)}` : ''}`)
+        .join(' | ')
+      : 'no provider had budget left today (all spent/parked)';
+    return {
+      ok: false,
+      error: `guild free ai test failed: ${detail} — local engine covering`,
+      data: { errors, status: resolved.stack.status() }
+    };
+  }
+  return {
+    ok: true, provider: hit.provider, model: hit.model,
+    reply: String(hit.text).trim().slice(0, 80),
+    status: resolved.stack.status()
+  };
+}
+
 // !doctor diagnosis: exactly what's missing (mode off / no key /
 // budget spent) as plain strings, never a key value. Coordinator
 // wires `.lines` into the doctor output.
@@ -174,6 +332,23 @@ export const aiDoctor = (state = null) => {
         ...info.lines]
     };
   }
+  // Per-server keys: counts + share state only, never a key value.
+  try {
+    const rows = guildKeys.allStatus();
+    const share = state?.systems?.shareAiKey === true;
+    if (rows.length || share) {
+      const groq = rows.filter((r) => r.groq).length;
+      const gemini = rows.filter((r) => r.gemini).length;
+      return {
+        ...info,
+        lines: [...info.lines,
+          `per-server keys: ${rows.length} server(s) with own key `
+          + `(groq ${groq}, gemini ${gemini}) · share my key with `
+          + `other servers: ${share ? 'ON' : 'off'}`
+          + (share ? '' : ' — servers without a key stay local')]
+      };
+    }
+  } catch { /* doctor never dies on the guild-key store */ }
   return info;
 };
 
@@ -1326,7 +1501,13 @@ export function localThinkWithMeta(rec, opts = {}) {
         });
         if (receipt) {
           pickedOut = { ...pickedOut, text: receipt, parts: [receipt] };
-          logEvent('receipt-callback', { bot: rec.label, detail: receipt });
+          // Ids/length only — never message/reply content in logs (D3).
+          logEvent('receipt-callback', {
+            bot: rec.label,
+            detail: `len=${receipt.length}`,
+            userId: String(opts.userId ?? opts.authorId ?? ''),
+            guildId: String(opts.guildId ?? '')
+          });
         }
       }
     } catch { /* receipts never break replies */ }
@@ -1482,23 +1663,38 @@ export async function thinkWithMeta(rec, opts = {}) {
       });
     }
   }
-  // Free AI gates, in order: configured stack (auto-enabled from a
-  // key or AI_MODE=free; AI_MODE=off never builds one, zero calls),
-  // dashboard toggles (systems.freeAi master, systems.aiChat for
-  // conversational AI), per-turn routing (directed chat is
-  // AI-primary, ambient casual + greetings/insults stay local,
-  // budget reserve protects the last calls for questions), then
-  // per-user/channel rate limits. Every gate falls back local.
+  // Free AI gates, in order: stack selection (guild's own key ->
+  // guild stack; DM -> global; guild without a key -> global only
+  // when systems.shareAiKey, else local; AI_MODE=off = hard off
+  // for all), dashboard toggles (systems.freeAi master,
+  // systems.aiChat for conversational AI), per-turn routing
+  // (directed chat is AI-primary, ambient casual +
+  // greetings/insults stay local, budget reserve protects the
+  // last calls for questions), then per-user/channel rate limits.
+  // Every gate falls back local. Callers pass opts.guildId
+  // (null/absent = DM) + opts.state for the share toggle.
+  const guildId = opts.guildId ?? idOf(opts.guild) ?? null;
+  const resolved = resolveStackForGuild(guildId, {
+    state: opts.state ?? null, fetchImpl: opts.fetchImpl ?? null
+  });
   let budgetStatus = opts.budgetStatus ?? opts.aiBudgetStatus ?? null;
-  if (!budgetStatus && config.llm) {
-    try { budgetStatus = freeStack().status(); } catch { budgetStatus = null; }
+  if (!budgetStatus && resolved.stack) {
+    try { budgetStatus = resolved.stack.status(); } catch { budgetStatus = null; }
   }
   const route = aiRouteDecision({ ...opts, budgetStatus });
-  if (!config.llm || opts.state?.systems?.freeAi === false
+  if (!resolved.stack || opts.state?.systems?.freeAi === false
     || (opts.state?.systems?.aiChat === false && route.kind === 'chat')
     || !route.useAi) {
     const { text: out, meta } = localThinkWithMeta(rec, opts);
-    return finish(out, { ...meta, aiRoute: route.reason });
+    return finish(out, {
+      ...meta,
+      // A turn that wanted AI but had no stack says why (share
+      // off / no key / hard off); a local-routed turn keeps its
+      // routing reason.
+      aiRoute: route.useAi && !resolved.stack
+        ? resolved.reason : route.reason,
+      aiSource: resolved.source
+    });
   }
   const rate = aiChatRateLimitDecision({
     userId,
@@ -1509,7 +1705,8 @@ export async function thinkWithMeta(rec, opts = {}) {
   if (!rate.allowed) {
     const { text: out, meta } = localThinkWithMeta(rec, opts);
     return finish(out,
-      { ...meta, aiRoute: rate.reason, rateLimited: true });
+      { ...meta, aiRoute: rate.reason, rateLimited: true,
+        aiSource: resolved.source });
   }
 
   const kind = route.kind;
@@ -1524,7 +1721,7 @@ export async function thinkWithMeta(rec, opts = {}) {
   // Local candidate first: ranking needs something to beat, and it
   // is the seamless fallback on 429/timeout/rejected output.
   const local = localThinkWithMeta(rec, opts);
-  const hit = await freeStack().tryChat([
+  const hit = await resolved.stack.tryChat([
     { role: 'system', content: sys },
     ...past,
     { role: 'user', content: `${speaker}: ${text}` }
@@ -1568,6 +1765,7 @@ export async function thinkWithMeta(rec, opts = {}) {
           source: 'free-ai', category: null, style: null, parts,
           archetype: rich.profile?.archetype ?? null,
           aiKind: kind, aiRoute: route.reason, directed: route.directed,
+          aiSource: resolved.source,
           aiProvider: hit.provider ?? null, aiModel: hit.model ?? null,
           memoryCallback: memoryLine
         });
@@ -1579,7 +1777,9 @@ export async function thinkWithMeta(rec, opts = {}) {
       ? 'free ai reply rejected by voice filter'
       : 'free stack exhausted or down');
   }
-  return finish(local.text, { ...local.meta, aiRoute: route.reason });
+  return finish(local.text, {
+    ...local.meta, aiRoute: route.reason, aiSource: resolved.source
+  });
 }
 
 export async function think(rec, opts = {}) {

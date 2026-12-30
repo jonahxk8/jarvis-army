@@ -7,7 +7,8 @@
 // filter below also drops them defensively.
 //
 // Pure logic, no Discord imports: shaping reuses takeover's
-// shapeFeedMessage, buffer/filter/activity are unit tested.
+// shapeFeedMessage (attachments/stickers/embeds/media unfurls
+// ride along in the row), buffer/filter/activity are unit tested.
 
 import { shapeFeedMessage } from './takeover.js';
 
@@ -49,14 +50,30 @@ export function createLiveBuffer({
   maxChannels = LIVE_MAX_CHANNELS,
   now = () => Date.now()
 } = {}) {
-  const channels = new Map(); // channelId -> { meta, rows: Map }
+  // Keyed guild+channel: a channel id alone never mixes two
+  // guilds' rows (defense in depth — snowflakes are unique, but
+  // the buffer must not rely on that for isolation).
+  const channels = new Map(); // `${guildId}:${channelId}` -> { meta, rows }
+  const keyOf = (guildId, channelId) =>
+    `${guildId != null ? String(guildId) : 'dm'}:${channelId}`;
 
   const pruneChannels = () => {
-    if (channels.size <= maxChannels) return;
-    const sorted = [...channels.entries()]
-      .sort((a, b) => (a[1].meta.lastAtMs ?? 0) - (b[1].meta.lastAtMs ?? 0));
-    for (const [id] of sorted.slice(0, channels.size - maxChannels)) {
-      channels.delete(id);
+    // Fair-share per guild: evict the stalest channel of whichever
+    // guild holds the most buffered channels, so one busy guild
+    // cannot flush another guild's live view.
+    while (channels.size > maxChannels) {
+      const counts = new Map();
+      for (const entry of channels.values()) {
+        const g = entry.meta.guildId ?? 'dm';
+        counts.set(g, (counts.get(g) ?? 0) + 1);
+      }
+      const biggest = [...counts.entries()]
+        .sort((a, b) => b[1] - a[1])[0][0];
+      const victim = [...channels.entries()]
+        .filter(([, e]) => (e.meta.guildId ?? 'dm') === biggest)
+        .sort((a, b) => (a[1].meta.lastAtMs ?? 0)
+          - (b[1].meta.lastAtMs ?? 0))[0];
+      channels.delete(victim[0]);
     }
   };
 
@@ -66,12 +83,14 @@ export function createLiveBuffer({
     record(row) {
       if (!row || row.id == null || !row.channelId) return false;
       const channelId = String(row.channelId);
-      let entry = channels.get(channelId);
+      const guildId = row.guildId != null ? String(row.guildId) : null;
+      const key = keyOf(guildId, channelId);
+      let entry = channels.get(key);
       if (!entry) {
-        entry = { meta: { channelId }, rows: new Map() };
-        channels.set(channelId, entry);
+        entry = { meta: { channelId, guildId }, rows: new Map() };
+        channels.set(key, entry);
       }
-      const clean = { ...row, id: String(row.id), channelId };
+      const clean = { ...row, id: String(row.id), channelId, guildId };
       entry.rows.set(clean.id, clean);
       if (entry.rows.size > perChannel) {
         const sorted = [...entry.rows.values()].sort(compareRows);
@@ -82,7 +101,7 @@ export function createLiveBuffer({
       entry.meta = {
         channelId,
         channelName: clean.channelName ?? entry.meta.channelName ?? null,
-        guildId: clean.guildId ?? entry.meta.guildId ?? null,
+        guildId: entry.meta.guildId ?? null,
         guildName: clean.guildName ?? entry.meta.guildName ?? null,
         blacklisted: Boolean(clean.blacklisted),
         lastAtMs: Math.max(entry.meta.lastAtMs ?? 0, atMs(clean) || now())
@@ -104,7 +123,12 @@ export function createLiveBuffer({
           continue;
         }
         if (guildId && entry.meta.guildId !== String(guildId)) continue;
-        out.push(...entry.rows.values());
+        for (const row of entry.rows.values()) {
+          if (guildId && String(row.guildId ?? '') !== String(guildId)) {
+            continue;
+          }
+          out.push(row);
+        }
       }
       return out.sort(compareRows).slice(-cap);
     },
@@ -133,21 +157,45 @@ export function createLiveBuffer({
       return out.sort((a, b) =>
         String(b.lastAt ?? '').localeCompare(String(a.lastAt ?? '')));
     },
-    has(channelId) {
-      return channels.get(String(channelId))?.rows.size > 0;
+    has(channelId, guildId = null) {
+      for (const entry of channels.values()) {
+        if (entry.meta.channelId !== String(channelId)) continue;
+        if (guildId != null
+          && entry.meta.guildId !== String(guildId)) continue;
+        if (entry.rows.size > 0) return true;
+      }
+      return false;
     },
-    removeMessage(channelId, messageId) {
-      return channels.get(String(channelId))?.rows
-        .delete(String(messageId)) ?? false;
+    removeMessage(channelId, messageId, guildId = null) {
+      let removed = false;
+      for (const entry of channels.values()) {
+        if (entry.meta.channelId !== String(channelId)) continue;
+        if (guildId != null
+          && entry.meta.guildId !== String(guildId)) continue;
+        removed = entry.rows.delete(String(messageId)) || removed;
+      }
+      return removed;
     },
     // Channel blacklisted after messages were buffered: drop them.
-    purgeChannel(channelId) {
-      return channels.delete(String(channelId));
+    // Guild-scoped when guildId is given.
+    purgeChannel(channelId, guildId = null) {
+      let purged = false;
+      for (const [key, entry] of [...channels.entries()]) {
+        if (entry.meta.channelId !== String(channelId)) continue;
+        if (guildId != null
+          && entry.meta.guildId !== String(guildId)) continue;
+        channels.delete(key);
+        purged = true;
+      }
+      return purged;
     },
-    // Forget-me reaches the live buffer too.
-    removeAuthor(authorId) {
+    // Forget-me reaches the live buffer too. Guild-scoped when
+    // guildId is given; bare call (DM forget-me) wipes everywhere.
+    removeAuthor(authorId, guildId = null) {
       let removed = 0;
       for (const entry of channels.values()) {
+        if (guildId != null
+          && entry.meta.guildId !== String(guildId)) continue;
         for (const [id, row] of entry.rows) {
           if (String(row.authorId) === String(authorId)) {
             entry.rows.delete(id);
@@ -185,7 +233,13 @@ export function filterLiveMessages(messages, {
       return false;
     }
     if (!q) return true;
-    return [m.content, m.authorName, m.channelName, m.guildName]
+    const mediaText = [
+      ...(m.attachments ?? []).map((a) => a?.name),
+      ...(m.stickers ?? []).map((st) => st?.name),
+      ...(m.embeds ?? []).flatMap((e) => [e?.title, e?.description])
+    ];
+    return [m.content, m.authorName, m.channelName, m.guildName,
+      ...mediaText]
       .some((v) => String(v ?? '').toLowerCase().includes(q));
   });
 }

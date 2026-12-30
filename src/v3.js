@@ -5,6 +5,7 @@
 // this file owns the shared state shape and the cross-system rules
 // every runtime surface must agree on:
 //   state.systems                 kill switches, all default on
+//                                 (shareAiKey defaults OFF)
 //   state.guilds[id].channelAccess allowlist (channels.js)
 //   state.guilds[id].activity      activity/events (activity.js)
 //   state.progression/onboarding   progression.js
@@ -38,15 +39,22 @@ import { normalizePersonality, personalityFor } from './personality.js';
 import {
   engineStats, ensureEngineState, forgetEngineUser
 } from './engine.js';
+import { ensureWhitelistState, guildApproved } from './whitelist.js';
+
+export { guildApproved };
 
 export const SYSTEM_KEYS = Object.freeze([
   'activity', 'events', 'converse', 'advanced', 'realism', 'content',
   'retention', 'voiceLife', 'slangLearning', 'progression', 'engine',
-  'religionHelp', 'freeAi', 'aiChat'
+  'religionHelp', 'freeAi', 'aiChat',
+  // Share the owner's global free AI key with guilds that have no
+  // key of their own. Not a kill switch: defaults OFF, only an
+  // explicit true shares (brain.js resolveStackForGuild).
+  'shareAiKey'
 ]);
 
-export const SYSTEM_DEFAULTS = Object.freeze(
-  Object.fromEntries(SYSTEM_KEYS.map((key) => [key, true])));
+export const SYSTEM_DEFAULTS = Object.freeze(Object.fromEntries(
+  SYSTEM_KEYS.map((key) => [key, key !== 'shareAiKey'])));
 
 export function normalizeSystems(raw) {
   const out = { ...SYSTEM_DEFAULTS };
@@ -80,6 +88,9 @@ export function ensureV3State(state, { now } = {}) {
     ? s.converse : {};
   ensureConverseState(s.converse);
   ensureEngineState(s);
+  // Server whitelist slice (additive; migration itself is an
+  // explicit boot step in index.js with the live guild list).
+  ensureWhitelistState(s);
   for (const guild of Object.values(s.guilds ?? {})) {
     if (!guild || typeof guild !== 'object') continue;
     guild.defaults = guild.defaults && typeof guild.defaults === 'object'
@@ -143,10 +154,15 @@ export const guildActivity = (state, guildId) =>
 
 // The one allowlist decision every surface uses. DMs always pass.
 // A group restriction intersects with the guild allowlist.
+// Server whitelist first: a pending/denied (or post-migration
+// unknown) guild is silent everywhere — chat, banter, welcome,
+// reactions, VC joins, autopilot all funnel through here.
 export function channelGate(state, {
   guildId = null, channelId = null, kind = 'text', group = null
 } = {}) {
-  if (!guildId || !channelId) return true;
+  if (!guildId) return true;
+  if (!guildApproved(state, guildId)) return false;
+  if (!channelId) return true;
   const guild = state?.guilds?.[guildId];
   const access = guild?.channelAccess;
   return group

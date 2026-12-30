@@ -244,8 +244,7 @@ export function shapeMentionMember(member) {
       ? cleanMentionName(user.username) : null,
     globalName: user.globalName
       ? cleanMentionName(user.globalName) : null,
-    avatarUrl: typeof avatarUrl === 'string'
-      && avatarUrl.startsWith('https://') ? avatarUrl : null,
+    avatarUrl: cleanDiscordCdnUrl(avatarUrl),
     bot: Boolean(user.bot ?? member.bot)
   };
 }
@@ -448,6 +447,252 @@ export function serializeComposeMentions(text, mentions = [], {
   };
 }
 
+
+// --- feed media -----------------------------------------------------
+// Attachments, stickers, embeds, and Tenor/Giphy link unfurls for
+// the dashboard feeds. Every URL that can reach an <img>/<video>
+// src or a media link must be https on this exact host allowlist
+// (CSP in dashboard.js mirrors it); anything else is dropped to
+// null at shaping time and again in the dashboard sanitizer.
+
+export const MEDIA_HOSTS = Object.freeze([
+  'cdn.discordapp.com', 'media.discordapp.net',
+  'media.tenor.com', 'tenor.com',
+  'i.giphy.com', 'media.giphy.com', 'giphy.com'
+]);
+const MEDIA_HOST_SET = new Set(MEDIA_HOSTS);
+const DISCORD_CDN_HOSTS = new Set(
+  ['cdn.discordapp.com', 'media.discordapp.net']);
+const UNFURL_HOSTS = new Set([
+  'tenor.com', 'www.tenor.com', 'media.tenor.com',
+  'giphy.com', 'www.giphy.com', 'i.giphy.com', 'media.giphy.com'
+]);
+
+export function cleanMediaUrl(value, hosts = MEDIA_HOST_SET) {
+  if (typeof value !== 'string' || value.length > 1000) return null;
+  try {
+    const url = new URL(value);
+    if (url.protocol !== 'https:' || !hosts.has(url.hostname)
+      || url.username || url.password) return null;
+    return url.href;
+  } catch { return null; }
+}
+export const cleanDiscordCdnUrl = (value) =>
+  cleanMediaUrl(value, DISCORD_CDN_HOSTS);
+
+const cleanDim = (v) => {
+  const n = Math.floor(Number(v));
+  return Number.isFinite(n) && n > 0 && n <= 20_000 ? n : null;
+};
+const cleanSize = (v) => {
+  const n = Math.floor(Number(v));
+  return Number.isFinite(n) && n >= 0 && n <= 500_000_000 ? n : null;
+};
+const cleanText = (v, max) => (typeof v === 'string' && v.trim()
+  ? v.trim().slice(0, max) : null);
+
+// discord.js Collections, Maps, and plain arrays all shape the same.
+const collectionValues = (v) => {
+  if (!v) return [];
+  if (Array.isArray(v)) return v;
+  if (typeof v.values === 'function') {
+    try { return [...v.values()]; } catch { return []; }
+  }
+  return [];
+};
+
+const IMAGE_EXTS = new Set(
+  ['png', 'jpg', 'jpeg', 'gif', 'webp', 'avif', 'bmp']);
+const VIDEO_EXTS = new Set(['mp4', 'webm', 'mov', 'm4v']);
+const AUDIO_EXTS = new Set(['mp3', 'ogg', 'wav', 'm4a', 'flac', 'opus']);
+const extOf = (value) => {
+  const clean = String(value ?? '').split(/[?#]/)[0];
+  const dot = clean.lastIndexOf('.');
+  return dot > 0 ? clean.slice(dot + 1).toLowerCase() : '';
+};
+
+// image (GIFs included — they animate in an <img>), video, audio,
+// or a plain downloadable file. Content type wins; extension is
+// the fallback when Discord omits it.
+export function mediaKindFor({ contentType, name, url } = {}) {
+  const type = String(contentType ?? '').toLowerCase();
+  if (type.startsWith('image/') && type !== 'image/svg+xml') {
+    return 'image';
+  }
+  if (type.startsWith('video/')) return 'video';
+  if (type.startsWith('audio/')) return 'audio';
+  const ext = extOf(name) || extOf(url);
+  if (IMAGE_EXTS.has(ext)) return 'image';
+  if (VIDEO_EXTS.has(ext)) return 'video';
+  if (AUDIO_EXTS.has(ext)) return 'audio';
+  return 'file';
+}
+
+export function shapeAttachment(a) {
+  if (!a || typeof a !== 'object') return null;
+  const name = cleanText(a.name, 120) ?? 'attachment';
+  const url = cleanMediaUrl(a.url) ?? cleanMediaUrl(a.proxyURL)
+    ?? cleanMediaUrl(a.proxyUrl);
+  const contentType = cleanText(a.contentType, 60);
+  return {
+    id: a.id != null ? String(a.id) : null,
+    name,
+    description: cleanText(a.description, 300),
+    contentType,
+    size: cleanSize(a.size),
+    width: cleanDim(a.width),
+    height: cleanDim(a.height),
+    url,
+    proxyUrl: cleanMediaUrl(a.proxyURL ?? a.proxyUrl),
+    spoiler: Boolean(a.spoiler) || name.startsWith('SPOILER_'),
+    kind: mediaKindFor({ contentType, name, url })
+  };
+}
+
+const STICKER_FORMATS = { 1: 'png', 2: 'apng', 3: 'lottie', 4: 'gif' };
+
+export function shapeSticker(sticker) {
+  if (!sticker || typeof sticker !== 'object') return null;
+  const id = sticker.id != null && /^\d{5,25}$/.test(String(sticker.id))
+    ? String(sticker.id) : null;
+  const format = typeof sticker.format === 'string'
+    ? sticker.format.toLowerCase().slice(0, 10)
+    : STICKER_FORMATS[sticker.format] ?? null;
+  // discord.js exposes .url; otherwise the CDN path is derivable
+  // from the id (GIF stickers keep animating, APNG rides .png).
+  const derived = id
+    ? `https://cdn.discordapp.com/stickers/${id}.${
+      format === 'gif' ? 'gif' : format === 'lottie' ? 'json' : 'png'}`
+    : null;
+  return {
+    id,
+    name: cleanText(sticker.name, 60) ?? 'sticker',
+    format,
+    url: cleanMediaUrl(sticker.url) ?? cleanMediaUrl(derived)
+  };
+}
+
+const shapeEmbedMedia = (m) => {
+  if (!m || typeof m !== 'object') return null;
+  const url = cleanMediaUrl(m.url) ?? cleanMediaUrl(m.proxyURL)
+    ?? cleanMediaUrl(m.proxyUrl);
+  if (!url) return null;
+  return { url, width: cleanDim(m.width), height: cleanDim(m.height) };
+};
+
+const cleanEmbedColor = (v) => {
+  if (typeof v === 'number' && Number.isFinite(v)
+    && v >= 0 && v <= 0xffffff) {
+    return `#${Math.floor(v).toString(16).padStart(6, '0')}`;
+  }
+  return typeof v === 'string' && /^#[0-9a-f]{6}$/i.test(v.trim())
+    ? v.trim().toLowerCase() : null;
+};
+
+export function shapeEmbed(embed) {
+  if (!embed || typeof embed !== 'object') return null;
+  const author = embed.author && typeof embed.author === 'object'
+    ? {
+      name: cleanText(embed.author.name, 120),
+      url: cleanMediaUrl(embed.author.url),
+      iconUrl: cleanMediaUrl(embed.author.iconURL
+        ?? embed.author.iconUrl ?? embed.author.proxyIconURL)
+    } : null;
+  const footer = embed.footer && typeof embed.footer === 'object'
+    ? {
+      text: cleanText(embed.footer.text, 200),
+      iconUrl: cleanMediaUrl(embed.footer.iconURL
+        ?? embed.footer.iconUrl ?? embed.footer.proxyIconURL)
+    } : null;
+  const shaped = {
+    type: cleanText(embed.type, 20),
+    title: cleanText(embed.title, 256),
+    description: cleanText(embed.description, 1000),
+    url: cleanMediaUrl(embed.url),
+    color: cleanEmbedColor(embed.color),
+    provider: cleanText(embed.provider?.name ?? embed.provider, 80),
+    author: author?.name || author?.iconUrl ? author : null,
+    footer: footer?.text || footer?.iconUrl ? footer : null,
+    image: shapeEmbedMedia(embed.image
+      ?? (embed.imageUrl ? { url: embed.imageUrl } : null)),
+    thumbnail: shapeEmbedMedia(embed.thumbnail
+      ?? (embed.thumbnailUrl ? { url: embed.thumbnailUrl } : null)),
+    video: shapeEmbedMedia(embed.video
+      ?? (embed.videoUrl ? { url: embed.videoUrl } : null)),
+    fields: (Array.isArray(embed.fields) ? embed.fields : [])
+      .slice(0, 10)
+      .map((f) => ({
+        name: cleanText(f?.name, 100),
+        value: cleanText(f?.value, 500),
+        inline: f?.inline === true
+      }))
+      .filter((f) => f.name || f.value)
+  };
+  const hasContent = shaped.title || shaped.description
+    || shaped.image || shaped.thumbnail || shaped.video
+    || shaped.author || shaped.footer || shaped.fields.length;
+  return hasContent ? shaped : null;
+}
+
+// Tenor/Giphy links in message text -> media rows. Direct media
+// hosts render inline; a giphy.com page link derives its direct
+// GIF; a tenor.com page link cannot be derived, so it stays a
+// link row (Discord's own gifv embed, when present, carries the
+// playable media and the duplicate link row is dropped by the
+// caller). www. page hosts normalize onto the allowlisted host.
+export function extractMediaLinks(content) {
+  const out = [];
+  const seen = new Set();
+  const text = String(content ?? '');
+  for (const match of text.matchAll(/https:\/\/[^\s<>()[\]{}"'`|]+/g)) {
+    if (out.length >= 5) break;
+    // <url> is Discord's suppress-embed syntax: honor it.
+    if (text[match.index - 1] === '<'
+      && text[match.index + match[0].length] === '>') continue;
+    const raw = match[0].replace(/[.,!?;:'"]+$/, '');
+    let url;
+    try { url = new URL(raw); } catch { continue; }
+    if (!UNFURL_HOSTS.has(url.hostname) || url.username) continue;
+    const source = url.hostname.endsWith('tenor.com')
+      ? 'tenor' : 'giphy';
+    const direct = ['media.tenor.com', 'i.giphy.com', 'media.giphy.com']
+      .includes(url.hostname);
+    const ext = extOf(url.pathname);
+    let row = null;
+    if (direct || IMAGE_EXTS.has(ext) || VIDEO_EXTS.has(ext)) {
+      row = {
+        url: cleanMediaUrl(url.href),
+        pageUrl: null,
+        kind: VIDEO_EXTS.has(ext) ? 'video' : 'image',
+        source
+      };
+    } else if (source === 'giphy') {
+      const segments = url.pathname.split('/').filter(Boolean);
+      const last = segments[segments.length - 1] ?? '';
+      const token = last.includes('-')
+        ? last.slice(last.lastIndexOf('-') + 1) : last;
+      const idLike = /^[A-Za-z0-9]{8,32}$/.test(token)
+        && (/[0-9]/.test(token) || /[A-Z]/.test(token));
+      const page = cleanMediaUrl(
+        `https://giphy.com${url.pathname}`);
+      row = idLike
+        ? {
+          url: `https://i.giphy.com/media/${token}/giphy.gif`,
+          pageUrl: page, kind: 'image', source
+        }
+        : { url: page, pageUrl: page, kind: 'link', source };
+    } else {
+      const page = cleanMediaUrl(
+        `https://tenor.com${url.pathname}`);
+      row = { url: page, pageUrl: page, kind: 'link', source };
+    }
+    if (!row?.url || seen.has(row.url)) continue;
+    seen.add(row.url);
+    out.push(row);
+  }
+  return out;
+}
+
 // --- feed shaping ---------------------------------------------------
 // One Discord message (discord.js Message or a plain fake) ->
 // dashboard-safe row. Content is the owner's own server chat,
@@ -478,20 +723,25 @@ export function shapeFeedMessage(msg, { botDiscordId = null } = {}) {
       });
     }
   }
-  const attachments = [];
-  const attCache = msg.attachments;
-  const attList = attCache && typeof attCache.values === 'function'
-    ? [...attCache.values()]
-    : Array.isArray(attCache) ? attCache : [];
-  for (const a of attList.slice(0, 5)) {
-    attachments.push({
-      name: String(a.name ?? 'attachment').slice(0, 80),
-      contentType: typeof a.contentType === 'string'
-        ? a.contentType.slice(0, 60) : null,
-      url: typeof a.url === 'string' && a.url.startsWith('https://')
-        ? a.url : null
-    });
+  const attachments = collectionValues(msg.attachments)
+    .slice(0, 10).map(shapeAttachment).filter(Boolean);
+  const stickers = collectionValues(msg.stickers)
+    .slice(0, 3).map(shapeSticker).filter(Boolean);
+  const embeds = (Array.isArray(msg.embeds) ? msg.embeds : [])
+    .slice(0, 10).map(shapeEmbed).filter(Boolean);
+  const content = String(msg.content ?? '').slice(0, TAKEOVER_MAX_CHARS);
+  // Unfurl rows that Discord already embedded (tenor gifv embeds
+  // carry the playable file) or that duplicate an attachment
+  // would render twice — drop them, keep the richer copy.
+  const covered = new Set();
+  for (const e of embeds) {
+    for (const u of [e.url, e.image?.url, e.thumbnail?.url,
+      e.video?.url]) if (u) covered.add(u);
   }
+  for (const a of attachments) if (a.url) covered.add(a.url);
+  const media = extractMediaLinks(content)
+    .filter((m) => !covered.has(m.url)
+      && !(m.pageUrl && covered.has(m.pageUrl)));
   const created = msg.createdAt instanceof Date
     ? msg.createdAt.getTime()
     : Number(msg.createdTimestamp ?? msg.at) || null;
@@ -502,17 +752,19 @@ export function shapeFeedMessage(msg, { botDiscordId = null } = {}) {
       msg.member?.displayName ?? author.displayName
       ?? author.globalName ?? author.username ?? 'someone'
     ).slice(0, 80),
-    avatarUrl: typeof avatarUrl === 'string'
-      && avatarUrl.startsWith('https://') ? avatarUrl : null,
+    avatarUrl: cleanDiscordCdnUrl(avatarUrl),
     bot: Boolean(author.bot),
     own: Boolean(botDiscordId && author.id != null
       && String(author.id) === String(botDiscordId)),
-    content: String(msg.content ?? '').slice(0, TAKEOVER_MAX_CHARS),
+    content,
     at: created ? new Date(created).toISOString() : null,
     replyToId: msg.reference?.messageId != null
       ? String(msg.reference.messageId) : null,
     edited: Boolean(msg.editedTimestamp ?? msg.editedAt),
     attachments,
+    stickers,
+    embeds,
+    media,
     reactions
   };
 }

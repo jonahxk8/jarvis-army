@@ -78,7 +78,7 @@ test('auth required: no token and wrong token both 401', async () => {
   const body = await ok.json();
   assert.equal(body.settings.global.sleepEnabled, true);
   assert.ok(body.csrfToken);
-  assert.equal(body.settings.categories.length, 13); // + Live Chat page (v3.6.3)
+  assert.equal(body.settings.categories.length, 15); // + Servers + Invite pages
 });
 
 test('token fields never appear in any response', async () => {

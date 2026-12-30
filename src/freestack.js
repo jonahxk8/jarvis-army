@@ -84,8 +84,13 @@ export function providersFromEnv(env = process.env) {
 
 // Persisted counters: DATA_DIR/ai-budget.json, tiny and bounded
 // (one entry per configured model, reset when the UTC day rolls).
-export function fileBudgetStore(dataDir) {
-  const file = path.join(dataDir || './data', 'ai-budget.json');
+// Per-guild stacks pass their own filename
+// (ai-budget-guild-<id>.json) so one server's key budget can
+// never drain or be drained by another's; basename-only so a
+// guild id can never escape the data dir.
+export function fileBudgetStore(dataDir, filename = 'ai-budget.json') {
+  const file = path.join(dataDir || './data',
+    path.basename(String(filename || 'ai-budget.json')));
   return {
     load() {
       try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return null; }

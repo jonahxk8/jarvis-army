@@ -57,6 +57,7 @@ export function recordReceipt(state, {
   if (name) person.name = name;
   const item = {
     text: raw.slice(0, 160), tag: tagReceipt(raw), at,
+    guildId: guildId != null ? String(guildId) : null,
     topic: raw.toLowerCase().replace(/[^a-z0-9 ]/g, ' ')
       .split(/\s+/).filter((w) => w.length > 3).slice(0, 4).join(' ')
   };
@@ -64,11 +65,20 @@ export function recordReceipt(state, {
   person.items.push(item);
   person.items = person.items.slice(-MAX_PER_PERSON);
   receipts.people[key] = person;
-  const keys = Object.keys(receipts.people);
-  if (keys.length > MAX_PEOPLE) {
-    for (const k of keys.slice(0, keys.length - MAX_PEOPLE)) {
-      delete receipts.people[k];
+  // Fair-share bound: over cap, evict oldest-inserted people from
+  // whichever guild holds the most records, so one busy guild's
+  // receipts never evict another guild's (per-guild budget).
+  while (Object.keys(receipts.people).length > MAX_PEOPLE) {
+    const counts = new Map();
+    for (const k of Object.keys(receipts.people)) {
+      const g = k.slice(0, k.lastIndexOf(':'));
+      counts.set(g, (counts.get(g) ?? 0) + 1);
     }
+    const biggest = [...counts.entries()]
+      .sort((a, b) => b[1] - a[1])[0][0];
+    const victim = Object.keys(receipts.people)
+      .find((k) => k.slice(0, k.lastIndexOf(':')) === biggest);
+    delete receipts.people[victim];
   }
   return item;
 }
@@ -119,14 +129,21 @@ export function receiptsFor(state, { guildId = null, userId } = {}) {
   return receipts.people[keyOf(guildId, userId)]?.items ?? [];
 }
 
+// Guild-scoped when guildId is given (a forget/clear in one guild
+// must not wipe the same person's receipts in another); no guildId
+// (DM forget-me / owner clear) wipes every guild + DM record.
 export function forgetReceipts(state, { guildId = null, userId } = {}) {
   const receipts = ensureReceipts(state);
+  if (userId == null || String(userId) === '') return 0;
   let removed = 0;
   for (const key of Object.keys(receipts.people)) {
-    if (key === keyOf(guildId, userId) || key.endsWith(`:${userId}`)) {
-      delete receipts.people[key];
-      removed++;
-    }
+    const splitAt = key.lastIndexOf(':');
+    const keyGuild = splitAt > -1 ? key.slice(0, splitAt) : 'dm';
+    const keyUser = splitAt > -1 ? key.slice(splitAt + 1) : key;
+    if (keyUser !== String(userId)) continue;
+    if (guildId != null && keyGuild !== String(guildId)) continue;
+    delete receipts.people[key];
+    removed++;
   }
   return removed;
 }

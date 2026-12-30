@@ -76,10 +76,21 @@ const DEFAULTS = {
   emojis: ['🐰', '😂', '💀', '🔥', '👀', '🤖', '😭', '🫡']
 };
 
-export function cfg(channelId) {
+// cfg(channelId, guildId?): pass guildId wherever the caller knows
+// it so the channel record is tagged with its guild — that tag is
+// what scoped presets / !quiet / counts use to stay inside one
+// server. Untagged legacy channels keep working (global scope).
+export function cfg(channelId, guildId = null) {
+  const isNew = !state.channels[channelId];
   state.channels[channelId] ??= { ...DEFAULTS, emojis: [...DEFAULTS.emojis] };
   const c = state.channels[channelId];
+  if (guildId != null) c.guildId = String(guildId);
   c.emojis ??= [...DEFAULTS.emojis];
+  // A brand-new channel inherits its guild's interact default
+  // (set by a guild-scoped !interact all) before the global one.
+  if (c.interact === undefined && isNew && guildId != null) {
+    c.interact = state.guilds?.[guildId]?.defaults?.interact;
+  }
   c.interact ??= state.interactDefault;
   if (c.autoChat === undefined) c.autoChat = null;
   if (!['chill', 'normal', 'chaotic'].includes(c.vibe)) c.vibe = 'normal';
@@ -120,8 +131,10 @@ export function guildCfg(guildId) {
 
 // Channels autopilot should watch: any mode on, or interaction on
 // (banter-auto channels). Banter itself re-checks eligibility.
-export const liveChannels = () =>
+export const liveChannels = (guildId = null) =>
   Object.entries(state.channels)
+    .filter(([, c]) => guildId == null
+      || String(c.guildId ?? '') === String(guildId))
     .filter(([, c]) => c.reply || c.react || c.autoChat === true || c.interact !== false)
     .map(([id]) => id);
 
@@ -249,9 +262,14 @@ export const autoJoinGuilds = () =>
   Object.entries(state.guilds).filter(([, g]) => g.autoJoin?.channelId).map(([id, g]) => ({ guildId: id, ...g.autoJoin }));
 
 // Counts for !doctor: channels with each mode on, autojoin guilds.
-export function modeCounts() {
+// Guild-scoped when guildId is given (only channels tagged with
+// that guild count; untagged legacy channels are global-only).
+export function modeCounts(guildId = null) {
   const counts = { reply: 0, react: 0, autoChat: 0, banterAuto: 0, banterOff: 0, autoJoin: 0, interact: 0, interactOff: 0, vibeChill: 0, vibeNormal: 0, vibeChaotic: 0, speedOverrides: 0, repeatOn: 0, repeatOff: 0 };
   for (const c of Object.values(state.channels)) {
+    if (guildId != null && String(c.guildId ?? '') !== String(guildId)) {
+      continue;
+    }
     if (c.reply) counts.reply++;
     if (c.react) counts.react++;
     if (c.autoChat === true) counts.autoChat++;
@@ -266,12 +284,28 @@ export function modeCounts() {
     if (c.repeatEnabled === false) counts.repeatOff++;
     else counts.repeatOn++;
   }
-  counts.autoJoin = autoJoinGuilds().length;
+  counts.autoJoin = guildId == null
+    ? autoJoinGuilds().length
+    : (state.guilds?.[guildId]?.autoJoin?.channelId ? 1 : 0);
   return counts;
 }
 
 // !interact all on|off: global default plus every known channel.
-export function setInteractAll(on) {
+// Guild-scoped with { guildId }: only that guild's tagged channels
+// flip, and its guild default seeds future channels there — other
+// guilds and the global default are untouched.
+export function setInteractAll(on, { guildId = null } = {}) {
+  if (guildId != null) {
+    const g = guildCfg(guildId);
+    g.defaults.interact = Boolean(on);
+    for (const c of Object.values(state.channels)) {
+      if (String(c.guildId ?? '') === String(guildId)) {
+        c.interact = Boolean(on);
+      }
+    }
+    saveState();
+    return Boolean(on);
+  }
   state.interactDefault = Boolean(on);
   for (const c of Object.values(state.channels)) c.interact = Boolean(on);
   saveState();
@@ -279,27 +313,41 @@ export function setInteractAll(on) {
 }
 
 // !quiet: every mode, interaction, and autojoin off everywhere.
-// Returns what was on.
-export function clearAllModes() {
-  const was = modeCounts();
-  state.interactDefault = false;
+// Guild-scoped with { guildId }: silences only that guild (its
+// tagged channels + its autojoin + its interact default), leaving
+// other guilds running. Returns what was on.
+export function clearAllModes({ guildId = null } = {}) {
+  const was = modeCounts(guildId);
+  if (guildId == null) state.interactDefault = false;
+  else guildCfg(guildId).defaults.interact = false;
   for (const c of Object.values(state.channels)) {
+    if (guildId != null && String(c.guildId ?? '') !== String(guildId)) {
+      continue;
+    }
     // autoChat back to auto (null): interaction off is what silences
     // banter, so !interact all on fully undoes a !quiet.
     c.reply = false; c.react = false; c.autoChat = null; c.interact = false;
   }
-  for (const g of Object.values(state.guilds)) g.autoJoin = null;
+  if (guildId == null) {
+    for (const g of Object.values(state.guilds)) g.autoJoin = null;
+  } else if (state.guilds[guildId]) {
+    state.guilds[guildId].autoJoin = null;
+  }
   saveState();
   return was;
 }
 
-// Welcome-squad config summary for !doctor.
-export function welcomeCounts() {
+// Welcome-squad config summary for !doctor (guild-scoped when
+// guildId is given).
+export function welcomeCounts(guildId = null) {
   let on = 0, off = 0, pinned = 0;
-  for (const g of Object.values(state.guilds)) {
+  const guilds = guildId == null
+    ? Object.values(state.guilds)
+    : [state.guilds?.[guildId]].filter(Boolean);
+  for (const g of guilds) {
     if (g.welcome?.enabled === false) off++;
     else on++;
     if (g.welcome?.channelId) pinned++;
   }
-  return { on, off, pinned, guilds: Object.keys(state.guilds).length };
+  return { on, off, pinned, guilds: guilds.length };
 }

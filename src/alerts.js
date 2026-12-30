@@ -474,3 +474,30 @@ export function alertsStatus(state, { now = Date.now() } = {}) {
     ].join('\n')
   };
 }
+
+// Metrics-shaped view of alert state for the dashboard/doctor
+// (v3.7 observability): counters only, no subjects/details, so it
+// can ride a metrics snapshot without leaking operator context.
+export function alertMetrics(state) {
+  ensureAlertsState(state);
+  const a = state.alerts;
+  const byKind = {};
+  let active = 0;
+  for (const issue of Object.values(a.issues)) {
+    if (!issue.active) continue;
+    active++;
+    byKind[issue.kind] = (byKind[issue.kind] ?? 0) + 1;
+  }
+  return {
+    enabled: a.enabled !== false,
+    active,
+    pendingDigest: a.pendingDigest.length,
+    counters: {
+      'alerts.raised': a.stats.raised,
+      'alerts.suppressed': a.stats.suppressed,
+      'alerts.sent': a.stats.sent,
+      'alerts.digests': a.stats.digests
+    },
+    activeByKind: byKind
+  };
+}

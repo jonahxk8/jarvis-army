@@ -226,7 +226,10 @@ test('AI on subprocess: directed casual uses AI, fallbacks stay local', () => {
     };
     const brain = await import(${JSON.stringify(brainUrl)});
     const rec = { id: 'bchat', label: 'jarvis' };
-    const base = { speaker: 'sam', guildId: 'g1', state: {} };
+    // shareAiKey on: this probe exercises the owner's global key
+    // in a guild (share-off default would stay local by design).
+    const base = { speaker: 'sam', guildId: 'g1',
+      state: { systems: { shareAiKey: true } } };
     const snap = (out) => ({
       text: out.text, source: out.meta.source,
       aiRoute: out.meta.aiRoute, calls
@@ -249,7 +252,7 @@ test('AI on subprocess: directed casual uses AI, fallbacks stay local', () => {
     const aiChatOff = snap(await brain.thinkWithMeta(rec, { ...base,
       text: 'ranked queue been cooking me all night', directed: true,
       contextId: 'text:c1', channelId: 'c1', userId: 'u2',
-      state: { systems: { aiChat: false } } }));
+      state: { systems: { aiChat: false, shareAiKey: true } } }));
 
     reply = 'wait whats glorpmaxxing mean, never heard that one';
     const unknown = snap(await brain.thinkWithMeta(rec, { ...base,

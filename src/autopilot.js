@@ -33,6 +33,7 @@ import { config, log } from './core.js';
 import { parseEnvInt } from './util.js';
 import { normalizeVcAuto, vcAutoDecision } from './vc-auto.js';
 import { logEvent } from './logging.js';
+import { guildApproved } from './whitelist.js';
 import { awakeRecords, markActivityFor } from './alive.js';
 import {
   actingLeader, automationAllows, dutyGroup, listGroups,
@@ -528,7 +529,7 @@ async function banterTick() {
       nextBanterAt.set(channelId, now + 60_000); // allowlist wins
       continue;
     }
-    const c = cfg(channelId);
+    const c = cfg(channelId, channel.guildId);
     if (!banterAllowed(c, { humanActive: humanActive(channelId, now) })) {
       nextBanterAt.set(channelId, now + 30_000);
       continue;
@@ -592,7 +593,7 @@ async function groupAutomationTick() {
         && !greetingRecentlyAnswered(channel.id, now)
         && !isBusy(channel.id)
         && textGate(state, channel.guildId, channel.id, group)
-        && banterAllowed(cfg(channel.id), { humanActive: humanActive(channel.id, now) })) {
+        && banterAllowed(cfg(channel.id, channel.guildId), { humanActive: humanActive(channel.id, now) })) {
         const cast = castOrder
           .filter((e) => e.client.guilds.cache.has(channel.guildId))
           .slice(0, 3);
@@ -673,7 +674,7 @@ async function executeIntervention(guild, channel, kind, signals, now) {
   const [lead, second] = cast;
   const topic = contextStore.currentTopic(channel.id, now)
     ?? lastHumanTopic(channel.id) ?? null;
-  const vibe = cfg(channel.id).vibe ?? 'normal';
+  const vibe = cfg(channel.id, guild.id).vibe ?? 'normal';
   let executed = kind;
   let lines = []; // [{entry, text}]
   let reactions = null;
@@ -842,7 +843,7 @@ async function activityTick() {
     const serverState = readServerStateDetailed(signals);
     const channel = chooseTextChannel(guild, signals);
     if (!channel) continue;
-    const vibe = cfg(channel.id).vibe ?? guildCfg(guild.id).defaults?.vibe ?? 'normal';
+    const vibe = cfg(channel.id, guild.id).vibe ?? guildCfg(guild.id).defaults?.vibe ?? 'normal';
     const chaos = systemEnabled(state, 'events')
       && isChaosHour(activity, now, { timeZone: config.sleepTz });
     const pickResult = pickIntervention(serverState, {
@@ -1174,6 +1175,8 @@ export async function checkGuildMilestones(guild, { announce = true } = {}) {
 // Index calls this on member join: onboarding record + milestone.
 export async function noteMemberJoined(member) {
   if (!member?.guild || !member.user || member.user.bot) return;
+  // Unapproved server: no onboarding record, no milestone line.
+  if (!guildApproved(state, member.guild.id)) return;
   try {
     onboardingStep(state, {
       guildId: member.guild.id, userId: member.user.id,

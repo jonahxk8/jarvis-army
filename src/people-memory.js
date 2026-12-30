@@ -9,9 +9,19 @@
 //     likes: [string], dislikes: [string], bits: [string],
 //     relationship: 'fan'|'hater'|'favorite'|'neutral',
 //     toneNotes: string,
-//     callbacks: [{ kind, topic, at, refs }],
+//     callbacks: [{ kind, topic, at, refs, guildIds }],
+//     guildTags: { 'like:<topic>': [guildId|'dm'], ... },
 //     sentiment: { score, positive, negative }  // toward the bot
 //   }
+//
+// Multi-guild isolation: the profile is keyed by user (identity,
+// relationship and sentiment travel with the person), but every
+// learned like/dislike/bit/callback/nickname is tagged with the
+// guild it was learned in. Reads that pass { guildId } only see
+// entries tagged for that guild (or legacy untagged entries from
+// before tagging, origin unknown) — entries tagged for a
+// DIFFERENT guild never surface here. Callers in a guild
+// MUST pass guildId to recordInteraction and to the read helpers.
 //
 // This is the SHORT-TERM layer of the P3 memory architecture
 // (long-term semantic = memory-long.js items, episodic = dated
@@ -101,9 +111,25 @@ function callbackList(raw) {
     out.push({
       kind, topic,
       at: Number.isFinite(Number(entry.at)) ? Number(entry.at) : 0,
-      refs: Math.min(99, Math.max(1, Math.round(Number(entry.refs) || 1)))
+      refs: Math.min(99, Math.max(1, Math.round(Number(entry.refs) || 1))),
+      ...(Array.isArray(entry.guildIds) && entry.guildIds.length
+        ? { guildIds: [...new Set(entry.guildIds.map(String))].slice(0, 10) }
+        : {})
     });
     if (out.length >= PEOPLE_PROFILE_LIMITS.callbacks) break;
+  }
+  return out;
+}
+
+function guildTagMap(raw) {
+  const out = {};
+  if (!isObj(raw)) return out;
+  for (const [key, value] of Object.entries(raw)) {
+    if (!/^(like|dislike|bit):.+/.test(key) && key !== 'nickname') continue;
+    const ids = (Array.isArray(value) ? value : [value])
+      .filter((id) => id != null && String(id) !== '')
+      .map(String);
+    if (ids.length) out[key.slice(0, 80)] = [...new Set(ids)].slice(0, 10);
   }
   return out;
 }
@@ -128,6 +154,10 @@ function repairProfile(raw, now = 0) {
       ? p.relationship : 'neutral',
     toneNotes: clampText(p.toneNotes, PEOPLE_PROFILE_LIMITS.toneNotesChars) ?? '',
     callbacks: callbackList(p.callbacks),
+    // Only present once something is guild-tagged, so legacy
+    // profile shape is unchanged until tagging actually happens.
+    ...(Object.keys(guildTagMap(p.guildTags)).length
+      ? { guildTags: guildTagMap(p.guildTags) } : {}),
     sentiment: {
       score: Math.max(-99, Math.min(99, num(sentiment.score, 0))),
       positive: Math.max(0, Math.round(num(sentiment.positive, 0))),
@@ -157,9 +187,42 @@ export function ensurePeopleProfiles(state) {
   return s.peopleProfiles;
 }
 
-export function getProfile(state, userId) {
+export function getProfile(state, userId, guildId = null) {
   if (!isObj(state) || userId == null) return null;
-  return ensurePeopleProfiles(state)[String(userId)] ?? null;
+  const profile = ensurePeopleProfiles(state)[String(userId)] ?? null;
+  if (!profile || guildId == null) return profile;
+  return scopedProfile(profile, guildId);
+}
+
+// Entries visible in one guild: tagged for that guild, plus
+// legacy untagged entries (learned before tagging; origin
+// unknown, kept visible for back-compat). Entries tagged only
+// for other guilds are hidden.
+const taggedFor = (profile, kind, topic, guildId) => {
+  const ids = profile.guildTags?.[`${kind}:${topic}`] ?? [];
+  return !ids.length || ids.includes(String(guildId));
+};
+
+export function scopedProfile(profile, guildId = null) {
+  const p = repairProfile(profile);
+  if (guildId == null) return p;
+  const gid = String(guildId);
+  p.likes = p.likes.filter((t) => taggedFor(p, 'like', t, gid));
+  p.dislikes = p.dislikes.filter((t) => taggedFor(p, 'dislike', t, gid));
+  p.bits = p.bits.filter((t) => taggedFor(p, 'bit', t, gid));
+  p.callbacks = p.callbacks.filter((c) =>
+    !c.guildIds?.length || c.guildIds.includes(gid));
+  const nickIds = p.guildTags?.nickname ?? [];
+  if (nickIds.length && !nickIds.includes(gid)) p.nickname = null;
+  // toneNotes may quote a bit from another guild; drop that part
+  // unless the bit itself is visible here.
+  if (p.toneNotes.includes('bit:')) {
+    p.toneNotes = p.toneNotes.split('; ')
+      .filter((part) => !part.startsWith('bit:')
+        || p.bits.includes(part.slice(4).trim()))
+      .join('; ');
+  }
+  return p;
 }
 
 // fan / hater / favorite / neutral, from sentiment toward the bot
@@ -199,9 +262,10 @@ export function relationshipWeight(profile) {
 // Normalized short-term layer for retrieval/context builders:
 // [{ layer:'short', kind, topic, refs, at, importance }], deduped
 // by kind+topic, strongest first, bounded.
-export function shortTermMemories(profile, { limit = 12 } = {}) {
+export function shortTermMemories(profile,
+  { limit = 12, guildId = null } = {}) {
   if (!isObj(profile)) return [];
-  const p = repairProfile(profile);
+  const p = scopedProfile(profile, guildId);
   const pool = [
     ...p.callbacks.map((c) => ({
       kind: c.kind, topic: c.topic, refs: c.refs, at: c.at
@@ -331,44 +395,139 @@ function toneNotesFor(profile, lastText) {
   return notes.join('; ').slice(0, PEOPLE_PROFILE_LIMITS.toneNotesChars);
 }
 
-function bumpString(list, value, cap) {
+const tagEntry = (profile, kind, topic, guildTag) => {
+  if (!guildTag) return;
+  profile.guildTags ??= {};
+  const key = `${kind}:${topic}`;
+  const ids = profile.guildTags[key] ?? [];
+  if (!ids.includes(guildTag)) ids.push(guildTag);
+  profile.guildTags[key] = ids.slice(-10);
+};
+
+// Fair-share cap: drop the oldest entry of whichever guild holds
+// the most entries in this list, so one guild's likes/bits never
+// evict another guild's from the shared profile.
+function capTaggedList(profile, kind, list, cap) {
+  while (list.length > cap) {
+    const bucketOf = (topic) =>
+      profile.guildTags?.[`${kind}:${topic}`]?.[0] ?? 'untagged';
+    const counts = new Map();
+    for (const topic of list) {
+      counts.set(bucketOf(topic), (counts.get(bucketOf(topic)) ?? 0) + 1);
+    }
+    const biggest = [...counts.entries()]
+      .sort((a, b) => b[1] - a[1])[0][0];
+    for (let i = list.length - 1; i >= 0; i--) {
+      if (bucketOf(list[i]) === biggest) {
+        const [dropped] = list.splice(i, 1);
+        if (profile.guildTags) delete profile.guildTags[`${kind}:${dropped}`];
+        break;
+      }
+    }
+  }
+}
+
+function bumpString(profile, kind, list, value, cap, guildTag) {
   if (!value) return false;
   const existing = list.indexOf(value);
   if (existing >= 0) list.splice(existing, 1);
   list.unshift(value);
-  list.length = Math.min(list.length, cap);
+  tagEntry(profile, kind, value, guildTag);
+  capTaggedList(profile, kind, list, cap);
   return existing < 0;
 }
 
-function bumpCallback(profile, kind, topic, now) {
+// A changed mind in one guild untags that guild from the opposite
+// list; the entry survives for other guilds that still hold it.
+// Untagged legacy entries (unknown origin) are removed outright.
+function untagOpposite(profile, kind, list, topic, guildTag) {
+  const key = `${kind}:${topic}`;
+  const ids = profile.guildTags?.[key];
+  if (!guildTag || !ids?.length) {
+    const i = list.indexOf(topic);
+    if (i >= 0) list.splice(i, 1);
+    if (profile.guildTags) delete profile.guildTags[key];
+    return;
+  }
+  profile.guildTags[key] = ids.filter((id) => id !== guildTag);
+  if (!profile.guildTags[key].length) {
+    const i = list.indexOf(topic);
+    if (i >= 0) list.splice(i, 1);
+    delete profile.guildTags[key];
+  }
+}
+
+function bumpCallback(profile, kind, topic, now, guildTag) {
   if (!topic) return;
   const existing = profile.callbacks.find(
     (c) => c.kind === kind && c.topic === topic);
   if (existing) {
     existing.refs = Math.min(99, existing.refs + 1);
     existing.at = now;
+    if (guildTag) {
+      existing.guildIds ??= [];
+      if (!existing.guildIds.includes(guildTag)) {
+        existing.guildIds.push(guildTag);
+      }
+    }
   } else {
-    profile.callbacks.unshift({ kind, topic, at: now, refs: 1 });
+    profile.callbacks.unshift({
+      kind, topic, at: now, refs: 1,
+      ...(guildTag ? { guildIds: [guildTag] } : {})
+    });
   }
   profile.callbacks.sort((a, b) => b.refs - a.refs || b.at - a.at);
-  profile.callbacks.length = Math.min(
-    profile.callbacks.length, PEOPLE_PROFILE_LIMITS.callbacks);
+  while (profile.callbacks.length > PEOPLE_PROFILE_LIMITS.callbacks) {
+    const bucketOf = (c) => c.guildIds?.[0] ?? 'untagged';
+    const counts = new Map();
+    for (const c of profile.callbacks) {
+      counts.set(bucketOf(c), (counts.get(bucketOf(c)) ?? 0) + 1);
+    }
+    const biggest = [...counts.entries()]
+      .sort((a, b) => b[1] - a[1])[0][0];
+    for (let i = profile.callbacks.length - 1; i >= 0; i--) {
+      if (bucketOf(profile.callbacks[i]) === biggest) {
+        profile.callbacks.splice(i, 1);
+        break;
+      }
+    }
+  }
 }
 
 function evictProfiles(profiles, keepUserId) {
-  const ids = Object.keys(profiles);
-  if (ids.length <= PEOPLE_PROFILE_LIMITS.profiles) return;
-  ids.sort((a, b) => (profiles[a].lastSeen ?? 0) - (profiles[b].lastSeen ?? 0));
-  for (const id of ids.slice(0, ids.length - PEOPLE_PROFILE_LIMITS.profiles)) {
-    if (id !== keepUserId) delete profiles[id];
+  // Fair-share: evict LRU from the guild bucket holding the most
+  // profiles (bucket = first guild any entry was learned in).
+  while (Object.keys(profiles).length > PEOPLE_PROFILE_LIMITS.profiles) {
+    const bucketOf = (id) => {
+      for (const ids of Object.values(profiles[id]?.guildTags ?? {})) {
+        if (ids?.length) return ids[0];
+      }
+      return 'untagged';
+    };
+    const counts = new Map();
+    for (const id of Object.keys(profiles)) {
+      counts.set(bucketOf(id), (counts.get(bucketOf(id)) ?? 0) + 1);
+    }
+    const biggest = [...counts.entries()]
+      .sort((a, b) => b[1] - a[1])[0][0];
+    const victim = Object.keys(profiles)
+      .filter((id) => id !== keepUserId && bucketOf(id) === biggest)
+      .sort((a, b) => (profiles[a].lastSeen ?? 0)
+        - (profiles[b].lastSeen ?? 0))[0]
+      ?? Object.keys(profiles).find((id) => id !== keepUserId);
+    if (!victim) return;
+    delete profiles[victim];
   }
 }
 
 // Record one interaction. Call it for directed messages (and any
 // message where remembering the person is wanted); pass directed
 // from directedScore so sentiment is attributed correctly.
-//   recordInteraction(state, { userId, name, nickname, text,
-//     botLabel, botNames, now, reactions, directed, supportOnly })
+//   recordInteraction(state, { userId, guildId, name, nickname,
+//     text, botLabel, botNames, now, reactions, directed,
+//     supportOnly })
+// guildId tags everything learned (null = DM, undefined = origin
+// unknown/legacy-untagged). Guild callers must pass it.
 // -> { profile, isNew, returning, gapMs, relationship,
 //      learned: { likes, dislikes, bits, nickname, sentiment } }
 // learned lists only what THIS message added (sentiment is the
@@ -381,6 +540,8 @@ export function recordInteraction(state, opts = {}) {
     directed = undefined, supportOnly = false
   } = opts;
   const botNames = [].concat(opts.botNames ?? botLabel ?? []).filter(Boolean);
+  const guildTag = opts.guildId === undefined ? null
+    : opts.guildId == null ? 'dm' : String(opts.guildId);
   const learned = { likes: [], dislikes: [], bits: [], nickname: null, sentiment: 0 };
   if (!isObj(state) || userId == null || String(userId) === '') {
     return { profile: null, isNew: false, returning: false, gapMs: 0, relationship: 'neutral', learned };
@@ -400,7 +561,15 @@ export function recordInteraction(state, opts = {}) {
   const cleanName = clampText(name, PEOPLE_PROFILE_LIMITS.nameChars);
   if (cleanName && !containsSlur(cleanName)) profile.name = cleanName;
   const cleanNickname = safeStored(nickname, PEOPLE_PROFILE_LIMITS.nicknameChars);
-  if (cleanNickname) profile.nickname = cleanNickname;
+  if (cleanNickname) {
+    profile.nickname = cleanNickname;
+    if (guildTag) {
+      profile.guildTags ??= {};
+      const ids = profile.guildTags.nickname ?? [];
+      if (!ids.includes(guildTag)) ids.push(guildTag);
+      profile.guildTags.nickname = ids.slice(-10);
+    }
+  }
   profiles[id] = profile;
 
   const body = String(text ?? '');
@@ -411,6 +580,15 @@ export function recordInteraction(state, opts = {}) {
     if (nick && nick !== profile.nickname) {
       profile.nickname = nick;
       learned.nickname = nick;
+      if (guildTag) {
+        profile.guildTags ??= {};
+        profile.guildTags.nickname = [guildTag];
+      }
+    } else if (nick && guildTag) {
+      profile.guildTags ??= {};
+      const ids = profile.guildTags.nickname ?? [];
+      if (!ids.includes(guildTag)) ids.push(guildTag);
+      profile.guildTags.nickname = ids.slice(-10);
     }
     // Likes/dislikes, minus the bot itself ("i love cash" is
     // sentiment, not a like called "cash").
@@ -422,28 +600,32 @@ export function recordInteraction(state, opts = {}) {
     for (const like of prefs.likes) {
       const topic = cleanPref(like);
       if (!topic || botTokens.has(topic)) continue;
-      if (bumpString(profile.likes, topic, PEOPLE_PROFILE_LIMITS.likes)) {
+      if (bumpString(profile, 'like', profile.likes, topic,
+        PEOPLE_PROFILE_LIMITS.likes, guildTag)) {
         learned.likes.push(topic);
       }
-      bumpCallback(profile, 'like', topic, now);
-      // A changed mind moves the topic, it doesn't duplicate it.
-      profile.dislikes = profile.dislikes.filter((d) => d !== topic);
+      bumpCallback(profile, 'like', topic, now, guildTag);
+      // A changed mind moves the topic in this guild; another
+      // guild's opposite take on it stands.
+      untagOpposite(profile, 'dislike', profile.dislikes, topic, guildTag);
     }
     for (const dislike of prefs.dislikes) {
       const topic = cleanPref(dislike);
       if (!topic || botTokens.has(topic)) continue;
-      if (bumpString(profile.dislikes, topic, PEOPLE_PROFILE_LIMITS.dislikes)) {
+      if (bumpString(profile, 'dislike', profile.dislikes, topic,
+        PEOPLE_PROFILE_LIMITS.dislikes, guildTag)) {
         learned.dislikes.push(topic);
       }
-      bumpCallback(profile, 'dislike', topic, now);
-      profile.likes = profile.likes.filter((l) => l !== topic);
+      bumpCallback(profile, 'dislike', topic, now, guildTag);
+      untagOpposite(profile, 'like', profile.likes, topic, guildTag);
     }
     const bit = extractBit(body, reactions);
     if (bit) {
-      if (bumpString(profile.bits, bit, PEOPLE_PROFILE_LIMITS.bits)) {
+      if (bumpString(profile, 'bit', profile.bits, bit,
+        PEOPLE_PROFILE_LIMITS.bits, guildTag)) {
         learned.bits.push(bit);
       }
-      bumpCallback(profile, 'bit', bit, now);
+      bumpCallback(profile, 'bit', bit, now, guildTag);
     }
     const delta = botSentiment(body, { botNames, directed });
     if (delta !== 0) {
@@ -479,14 +661,14 @@ export function greetingFor(profile, opts = {}) {
   if (!isObj(profile)) return null;
   const now = opts.now ?? Date.now();
   const interactions = Number(profile.interactions) || 0;
-  const name = displayNameOf(repairProfile(profile));
+  const name = displayNameOf(scopedProfile(profile, opts.guildId ?? null));
   if (interactions < 3) return null;
   const gapMs = opts.gapMs ?? (profile.lastSeen
     ? Math.max(0, now - profile.lastSeen) : 0);
   const returning = opts.returning ?? gapMs >= 4 * 60 * 60_000;
   const regular = interactions >= 10 || returning;
   if (!regular && interactions < 5) return null;
-  const p = repairProfile(profile);
+  const p = scopedProfile(profile, opts.guildId ?? null);
   const who = name ? ` ${name}` : '';
   const relationship = relationshipFor(p);
   const memory = p.bits[0]
@@ -541,7 +723,7 @@ export function greetingFor(profile, opts = {}) {
 // just finds the material, it doesn't rate-limit.
 export function callbackFor(profile, topic = null, opts = {}) {
   if (!isObj(profile)) return null;
-  const p = repairProfile(profile);
+  const p = scopedProfile(profile, opts.guildId ?? null);
   const wanted = topic ? safeStored(topic, PEOPLE_PROFILE_LIMITS.bitChars) : null;
   const wantedTokens = new Set(wanted ? wanted.split(' ') : []);
   const matchesTopic = (candidate) => {
@@ -578,10 +760,12 @@ export function callbackFor(profile, topic = null, opts = {}) {
 // Forget-me across ALL memory layers: short-term profile (here) +
 // long-term items AND episodic events (memory-long.js) + channel
 // lore (lore.js: takes, events incl. episodic mirror, joke/topic
-// mentions). Scope: pass { guildId } for one guild's long/lore
-// records (profile is global, always wiped), or { allGuilds: true }
-// / no scope for everywhere (DM forget-me; forget-me errs on the
-// side of forgetting). Returns per-layer counts.
+// mentions). Scope: pass { guildId } to strip that guild's tagged
+// profile entries (plus untagged legacy entries of unknown
+// origin) and that guild's long/lore records, leaving entries
+// learned in other guilds; the profile itself is deleted when
+// nothing remains. { allGuilds: true } / no scope wipes
+// everywhere (DM forget-me). Returns per-layer counts.
 export function forgetPersonEverywhere(state, {
   userId, guildId = null, allGuilds = false
 } = {}) {
@@ -595,18 +779,64 @@ export function forgetPersonEverywhere(state, {
   const id = String(isObj(userId) ? (userId.userId ?? '') : (userId ?? ''));
   if (!id) return counts;
   const profiles = ensurePeopleProfiles(state);
+  const scopedGuild = !allGuilds && guildId != null
+    ? String(guildId) : null;
   for (const key of Object.keys(profiles)) {
-    if (key === id || key.endsWith(`:${id}`)) {
+    if (key !== id && !key.endsWith(`:${id}`)) continue;
+    if (!scopedGuild || key !== id) {
+      // Unscoped wipe, or a legacy guild-keyed profile row: the
+      // row itself is the scope, delete it whole.
+      if (!scopedGuild || key.startsWith(`${scopedGuild}:`)) {
+        delete profiles[key];
+        counts.profiles += 1;
+      }
+      continue;
+    }
+    // Guild-scoped: strip this guild's (and untagged legacy)
+    // entries; other guilds' entries keep the profile alive.
+    const profile = repairProfile(profiles[key]);
+    profile.guildTags ??= {};
+    const strip = (kind, list) => list.filter((topic) => {
+      const ids = profile.guildTags[`${kind}:${topic}`] ?? [];
+      const kept = ids.filter((g) => g !== scopedGuild);
+      if (kept.length) {
+        profile.guildTags[`${kind}:${topic}`] = kept;
+        return true;
+      }
+      delete profile.guildTags[`${kind}:${topic}`];
+      return false;
+    });
+    profile.likes = strip('like', profile.likes);
+    profile.dislikes = strip('dislike', profile.dislikes);
+    profile.bits = strip('bit', profile.bits);
+    profile.callbacks = profile.callbacks.filter((c) => {
+      c.guildIds = (c.guildIds ?? []).filter((g) => g !== scopedGuild);
+      if (!c.guildIds.length) delete c.guildIds;
+      return Boolean(c.guildIds?.length);
+    });
+    const nickIds = (profile.guildTags.nickname ?? [])
+      .filter((g) => g !== scopedGuild);
+    if (nickIds.length) profile.guildTags.nickname = nickIds;
+    else {
+      profile.nickname = null;
+      delete profile.guildTags.nickname;
+    }
+    if (!profile.likes.length && !profile.dislikes.length
+      && !profile.bits.length && !profile.callbacks.length
+      && !profile.nickname) {
       delete profiles[key];
       counts.profiles += 1;
+    } else {
+      if (!Object.keys(profile.guildTags).length) delete profile.guildTags;
+      profiles[key] = profile;
+      counts.profileStripped = true;
     }
   }
   counts.memoryLong = forgetMemoryLongUser(state, {
     guildId, userId: id, allGuilds: allGuilds || !guildId
   });
-  // forgetLoreUser wipes the user from every channel (channel lore
-  // has no guild key on entries); guildId is accepted for symmetry.
-  counts.lore = forgetLoreUser(state, guildId, id);
+  counts.lore = forgetLoreUser(state,
+    allGuilds ? null : guildId, id);
   return counts;
 }
 
@@ -627,7 +857,7 @@ export function forgetPerson(state, userId, opts = {}) {
 export function summaryForDashboard(profile, opts = {}) {
   if (!isObj(profile)) return null;
   const now = opts.now ?? Date.now();
-  const p = repairProfile(profile);
+  const p = scopedProfile(profile, opts.guildId ?? null);
   return {
     userId: opts.userId != null ? String(opts.userId) : null,
     name: p.name,
@@ -651,9 +881,9 @@ export function summaryForDashboard(profile, opts = {}) {
 
 // One-liner for brain context/prompts — who this is to the bot,
 // never a dossier. profileSnippet(profile) -> string | null.
-export function profileSnippet(profile) {
+export function profileSnippet(profile, { guildId = null } = {}) {
   if (!isObj(profile)) return null;
-  const p = repairProfile(profile);
+  const p = scopedProfile(profile, guildId);
   const bits = [];
   const relationship = relationshipFor(p);
   if (relationship !== 'neutral') bits.push(relationship);

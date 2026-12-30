@@ -110,6 +110,26 @@ import { shouldBypassSchedule } from './schedule.js';
 import { bumpUserStat, userControlsFor } from './ragebait.js';
 import { qualityGate, reasonTurn } from './reasoning.js';
 import { isTakeoverPaused, takeovers } from './takeover.js';
+import {
+  accessPayload, accessRuntime, accessText, fetchOwnerProfile,
+  isAccessAsk
+} from './access.js';
+import { guildApproved, whitelistStatus } from './whitelist.js';
+import {
+  ActionRowBuilder, ButtonBuilder, ButtonStyle, EmbedBuilder
+} from 'discord.js';
+import * as discordBuilders from 'discord.js';
+
+const ACCESS_BUILDERS = {
+  EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle,
+  ContainerBuilder: discordBuilders.ContainerBuilder,
+  TextDisplayBuilder: discordBuilders.TextDisplayBuilder,
+  MediaGalleryBuilder: discordBuilders.MediaGalleryBuilder,
+  MediaGalleryItemBuilder: discordBuilders.MediaGalleryItemBuilder,
+  MessageFlags: discordBuilders.MessageFlags
+};
+// One access embed per channel per minute — helpful, not spammy.
+const accessEmbedAt = new Map();
 
 // --- send-boundary delimiter + light-touch (greeting) guards --------
 // `|||` is an internal split marker (brain parts, absence/callback
@@ -494,9 +514,9 @@ onSleepTransition(async (t) => {
     .filter(([, v]) => now - v.at < HUMAN_ACTIVE_MS)
     .sort((a, b) => b[1].at - a[1].at);
   for (const [channelId] of candidates) {
-    const c = cfg(channelId);
-    if (c.interact === false) continue;
     const knownGuildId = humanActivity.get(channelId)?.guildId;
+    const c = cfg(channelId, knownGuildId ?? null);
+    if (c.interact === false) continue;
     if (knownGuildId && !textGate(state, knownGuildId, channelId)) continue;
     if (!budget.allow(channelId, now)) continue;
     const channel = await channelFor(t.client, channelId, null);
@@ -554,8 +574,8 @@ export const gateAllows = (guildId, channelId) =>
   !guildId || !channelId || textGate(state, guildId, channelId);
 
 const sysOn = (key) => systemEnabled(state, key);
-const approvedSlangList = () =>
-  (sysOn('slangLearning') ? approvedSlang(state) : []);
+const approvedSlangList = (guildId = null) =>
+  (sysOn('slangLearning') ? approvedSlang(state, guildId) : []);
 
 function recordThreadMessage(channelId, entry) {
   if (!channelId || !entry?.text) return;
@@ -869,7 +889,7 @@ function resumedLoopLine({ guildId, channelId, rec, topic = null, quietMs = 25 *
     opts: {
       state, guildId, channelId, botId: rec?.id ?? null, topic,
       channelAllowed: gateAllows(guildId, channelId),
-      interact: cfg(channelId).interact !== false,
+      interact: cfg(channelId, guildId).interact !== false,
       budgetRoom: budget.allow(channelId, Date.now()),
       cooldownReady: true, openLoopDue: true,
       quietMs, humansActive,
@@ -1000,7 +1020,7 @@ function maybeSpeak(client, rec, {
   try {
     if (!client || !rec?.id || !guildId || !channelId) return false;
     if (!gateAllows(guildId, channelId)) return false;
-    if (!explicitVc && cfg(channelId).speakReplies !== true) return false;
+    if (!explicitVc && cfg(channelId, guildId).speakReplies !== true) return false;
     const spoken = speakEligibleText(text, { sentiment });
     if (!spoken) return false;
     const presence = voicePresenceFor(rec.id, guildId);
@@ -1072,7 +1092,9 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // cooldowns are untouched, so instant can't become spam.
 // channelId null (DMs) = global speed.
 export const speedFor = (channelId) =>
-  effectiveSpeed(channelId ? cfg(channelId) : null, state.chatSpeed);
+  effectiveSpeed(channelId
+    ? cfg(channelId, state.channels?.[channelId]?.guildId ?? null)
+    : null, state.chatSpeed);
 const paceSleep = (channelId, ms) => sleep(scaleDelay(ms, speedFor(channelId)));
 const humanDelay = (t, channelId = null) =>
   scaleDelay(Math.min(4000, 400 + t.length * 22) + Math.random() * 700,
@@ -1357,7 +1379,7 @@ export async function startPack(pool, channel, target, rounds = 10,
       setMood(state, rec.id, 'hyped', { cause: 'pack', intensity: 0.6 });
     }
   }
-  const vibe = cfg(channel.id)?.vibe ?? 'normal';
+  const vibe = cfg(channel.id, guildId)?.vibe ?? 'normal';
   // Live session: registered for target messages (stop/upset/
   // clapbacks). Twin session: drained up front into the recovery
   // plan so a crash mid-pack resumes the exact remaining script.
@@ -1464,7 +1486,8 @@ export async function startPack(pool, channel, target, rounds = 10,
       text: `${target.name} survived the pack`
     });
     recordChannelMemory(state, {
-      channelId: channel.id, event: `${target.name} survived the pack`
+      channelId: channel.id, guildId,
+      event: `${target.name} survived the pack`
     });
     saveState();
   }
@@ -1597,7 +1620,7 @@ async function planFor(client, rec, msg) {
   const sleeping = new Set([...sleepStateById.values()]
     .filter((x) => x.asleep).map((x) => x.bot.id));
   const isDM = !msg.guildId;
-  const c = isDM ? null : cfg(msg.channelId);
+  const c = isDM ? null : cfg(msg.channelId, msg.guildId);
   const allowed = isDM || gateAllows(msg.guildId, msg.channelId);
   const pinned = isDM ? null : sessionOf(msg.channelId, msg.author.id);
   // Wake by name anywhere: a bot's label/display name/old label said
@@ -1685,7 +1708,7 @@ async function planFor(client, rec, msg) {
     dialogue: null, dialogueUpdated: false, debate: null,
     entryStyle: null, familiarity: null, absenceLine: null,
     loreSummary: '', channelMemorySummary: '',
-    approvedSlang: approvedSlangList(),
+    approvedSlang: approvedSlangList(msg.guildId),
     // Wake diagnostics snapshot (recorded by the driving handler).
     // Fresh channels default interact on (state.interactDefault) and
     // allowlist-all (channelGate), so both read true unless the
@@ -1700,6 +1723,18 @@ async function planFor(client, rec, msg) {
     asleepTarget: namedEntry ? sleeping.has(namedEntry.id) : null,
     targetLabel: namedEntry?.label ?? namedEntry?.rec?.label ?? null
   };
+
+  // Server whitelist beats everything in a guild: pending/denied
+  // servers get total silence (no chat, reactions, banter,
+  // welcome, VC) and nothing is recorded. DMs always work —
+  // forget-me and access asks included.
+  if (!isDM && !guildApproved(state, msg.guildId)) {
+    return {
+      ...basePlan, action: 'ignore', reason: 'server-not-whitelisted',
+      reactAllowed: false,
+      whitelistStatus: whitelistStatus(state, msg.guildId)
+    };
+  }
 
   // Privacy first: "jarvis forget me" / !forgetme always works —
   // disallowed channel, interaction off, sleeping army. The
@@ -1769,6 +1804,39 @@ async function planFor(client, rec, msg) {
   }
 
   const replyToId = isDM || pinned ? null : await replyToBotId(msg, pool);
+
+  // Access ask: "how do i get this bot" / "can i add jarvis" /
+  // directed "invite link?" — one access embed (add the owner +
+  // add the bot buttons), never a topic take. Respects interact
+  // off, the message budget, and a per-channel cooldown.
+  const directedAtBot = isDM || Boolean(wake) || Boolean(namedEntry)
+    || mentionedIds.size > 0 || Boolean(replyToId) || Boolean(pinned);
+  if ((isDM || c?.interact !== false)
+    && isAccessAsk(msg.content, { names: botNames, directed: directedAtBot })) {
+    const lastAccess = accessEmbedAt.get(msg.channelId) ?? 0;
+    if (now - lastAccess < 60_000
+      || (!isDM && !budget.allow(msg.channelId, now))) {
+      return { ...basePlan, action: 'ignore', reason: 'access-cooldown' };
+    }
+    const mentionedAwake = pool.filter((e) => mentionedIds.has(e.discordId)
+      && !sleeping.has(e.id));
+    const entry = (namedEntry && !sleeping.has(namedEntry.id)
+      ? namedEntry : null)
+      ?? mentionedAwake[0]
+      ?? electResponder(awake.length ? awake : pool, { lastSpokeAt })
+      ?? pool[0];
+    if (entry) {
+      accessEmbedAt.set(msg.channelId, now);
+      pruneMap(accessEmbedAt, { maxAgeMs: CLAIM_TTL, maxSize: CLAIM_MAX, now });
+      return {
+        ...basePlan, action: 'access', reason: 'access-ask',
+        targetBotId: entry.id,
+        targetLabel: entry.label ?? entry.rec?.label ?? null,
+        asleepTarget: sleeping.has(entry.id)
+      };
+    }
+  }
+
   const partnerKey = `${msg.channelId}:${msg.author.id}`;
   const recent = partner.get(partnerKey);
   const thread = threads.get(msg.channelId, msg.author.id, now);
@@ -1878,7 +1946,8 @@ async function planFor(client, rec, msg) {
         ?? contextStore.currentTopic(msg.channelId, now);
       if (sysOn('slangLearning')) {
         observeSlang(state, {
-          text: msg.content, userId: msg.author.id, at: now,
+          text: msg.content, userId: msg.author.id,
+          guildId: msg.guildId, at: now,
           botNames: identities.flatMap((i) => [
             i.label, i.displayName, i.discordUsername, i.username,
             i.globalName, i.nickname, i.guildNickname, ...i.aliases,
@@ -1893,7 +1962,7 @@ async function planFor(client, rec, msg) {
       });
       if (sysOn('advanced')) {
         recordChannelMemory(state, {
-          channelId: msg.channelId, topic: topic0,
+          channelId: msg.channelId, guildId: msg.guildId, topic: topic0,
           joke: lore?.joke?.confirmed ? lore.joke.phrase : null,
           event: lore?.event?.text ?? null, at: now
         });
@@ -2028,9 +2097,10 @@ async function planFor(client, rec, msg) {
     dialogueUpdated: Boolean(dialogue),
     threadAnalysis,
     recentLines: isDM ? [] : threadOf(msg.channelId).slice(-12),
-    loreSummary: isDM ? '' : channelLoreSummary(state, msg.channelId),
+    loreSummary: isDM ? ''
+      : channelLoreSummary(state, msg.channelId, { guildId: msg.guildId }),
     channelMemorySummary: isDM || !sysOn('advanced') ? ''
-      : channelMemorySummaryFor(state, msg.channelId)
+      : channelMemorySummaryFor(state, msg.channelId, msg.guildId)
   };
 
   // Wake-word retention: jarvis profile [@user] / leaderboard /
@@ -2324,7 +2394,8 @@ async function planFor(client, rec, msg) {
     if (joined.debate) {
       plan.debate = {
         topic, stance: joined.stance, debate: joined.debate,
-        summary: debateSummary(state, topic, { channelId: msg.channelId })
+        summary: debateSummary(state, topic,
+          { channelId: msg.channelId, guildId: msg.guildId })
       };
       closeLoop('debate', {
         guildId: msg.guildId, channelId: msg.channelId, topic
@@ -2419,7 +2490,7 @@ export async function onMessage(client, rec, msg) {
     const tracked = botMessages.get(msg.id);
     if (tracked && tracked.kind !== 'reply') return;
     if (/^\*\*[^*]+:\*\*/.test(msg.content ?? '')) return; // labelled fallback lines
-    const c = cfg(msg.channelId);
+    const c = cfg(msg.channelId, msg.guildId);
     if (!banterAllowed(c, { humanActive: humanActive(msg.channelId) })) return;
     if (isLightTouchText(msg.content)
       || greetingRecentlyAnswered(msg.channelId)) return;
@@ -2455,10 +2526,12 @@ export async function onMessage(client, rec, msg) {
         speakerName: msg.author.username, sentiment: readSentiment(msg.content),
         topic: extractTopic(msg.content), vibe: c.vibe,
         recentLines: threadOf(msg.channelId).slice(-12),
-        threadAnalysis: thread, approvedSlang: approvedSlangList(),
-        loreSummary: channelLoreSummary(state, msg.channelId),
+        threadAnalysis: thread,
+        approvedSlang: approvedSlangList(msg.guildId),
+        loreSummary: channelLoreSummary(state, msg.channelId,
+          { guildId: msg.guildId }),
         channelMemorySummary: sysOn('advanced')
-          ? channelMemorySummaryFor(state, msg.channelId) : ''
+          ? channelMemorySummaryFor(state, msg.channelId, msg.guildId) : ''
       }
     });
     if (reply && authorEntry) {
@@ -2623,7 +2696,7 @@ async function driveHumanMessage({ source, client, rec, msg, limited = false }) 
   if (!msg.author.bot && (!msg.guildId || gateAllows(msg.guildId, msg.channelId))) {
     try {
       recordInteraction(state, {
-        userId: msg.author.id,
+        userId: msg.author.id, guildId: msg.guildId ?? null,
         name: msg.member?.displayName ?? msg.author.username,
         text: msg.content, botLabel: rec?.label ?? null
       });
@@ -2847,6 +2920,7 @@ async function treatPlan({ source, client, rec, msg, plan }) {
   if (openStory?.game === 'story' && plan.action === 'ignore'
     && !plan.lightTouch
     && plan.reason !== 'command' && plan.reason !== 'channel-not-allowed'
+    && plan.reason !== 'server-not-whitelisted'
     && Math.random() < 0.6
     && awake.length
     && budget.allow(msg.channelId, Date.now())) {
@@ -2869,7 +2943,8 @@ async function treatPlan({ source, client, rec, msg, plan }) {
 
   if (plan.action === 'ignore') {
     if (msg.guildId && plan.reason !== 'command'
-      && plan.reason !== 'channel-not-allowed') {
+      && plan.reason !== 'channel-not-allowed'
+      && plan.reason !== 'server-not-whitelisted') {
       // Repeat mode first (rare), then greetings/proactive, then
       // conversation joining/debate, then progression announcement.
       // Each elects its own sender from the pool; the driver client/
@@ -2884,7 +2959,7 @@ async function treatPlan({ source, client, rec, msg, plan }) {
     // Roll first, claim second — a failed roll must not burn one of
     // the message's reaction slots. The reactor is an awake army
     // bot reacting through its own client, never mother.
-    const c = msg.guildId ? cfg(msg.channelId) : null;
+    const c = msg.guildId ? cfg(msg.channelId, msg.guildId) : null;
     const reactor = awake.find((e) => e.id === rec.id) ?? awake[0] ?? null;
     if (plan.reactAllowed && c && reactor
       && Math.random() < c.reactRate
@@ -2927,6 +3002,39 @@ async function treatPlan({ source, client, rec, msg, plan }) {
     const sent = await sendDirect(text);
     noteBotMessage(sent?.id, entry.rec.id, 'forget', {
       channelId: msg.channelId, speaker: entry.rec.label, text,
+      guildId: msg.guildId ?? null, userId: msg.author.id
+    });
+    if (msg.guildId && sent) budget.record(msg.channelId);
+    return Boolean(sent);
+  }
+
+  if (plan.action === 'access') {
+    // Access embed: owner username/avatar fetched at runtime,
+    // profile + mother-invite link buttons. Plain-text fallback
+    // if the embed send is refused for any reason.
+    const owner = await fetchOwnerProfile(entry.client, config.ownerId)
+      .catch(() => ({ id: config.ownerId, username: null, avatarUrl: null }));
+    const motherClientId = accessRuntime().motherClientId;
+    let sent = null;
+    if (actingChannel) {
+      sent = await actingChannel.send({
+        ...accessPayload({
+          owner, ownerId: config.ownerId, motherClientId,
+          builders: ACCESS_BUILDERS
+        }),
+        reply: { messageReference: msg.id, failIfNotExists: false },
+        allowedMentions: { parse: [] }
+      }).catch(() => null);
+    }
+    if (!sent) {
+      sent = await sendDirect(accessText({
+        ownerId: config.ownerId, ownerUsername: owner.username,
+        motherClientId
+      }));
+    }
+    noteBotMessage(sent?.id, entry.rec.id, 'access', {
+      channelId: msg.channelId, speaker: entry.rec.label,
+      text: 'access embed',
       guildId: msg.guildId ?? null, userId: msg.author.id
     });
     if (msg.guildId && sent) budget.record(msg.channelId);
@@ -3165,7 +3273,7 @@ async function maybeConverse(client, rec, msg, plan) {
   if (!msg.guildId || !sysOn('converse')) return false;
   if (plan.lightTouch || isLightTouchText(msg.content, plan.botNames ?? [])
     || greetingRecentlyAnswered(msg.channelId)) return false;
-  const c = cfg(msg.channelId);
+  const c = cfg(msg.channelId, msg.guildId);
   if (c.interact === false || !gateAllows(msg.guildId, msg.channelId)) {
     return false;
   }
@@ -3185,14 +3293,15 @@ async function maybeConverse(client, rec, msg, plan) {
     || (existingDebate.heat ?? 0) >= 0.9
     || (existingDebate.turns ?? 0) > 40)) {
     const summary = debateSummary(state, existingDebate.topic,
-      { channelId: msg.channelId });
+      { channelId: msg.channelId, guildId: msg.guildId });
     const drop = dropItDecision(state.converse, {
       channelId: msg.channelId, thread, now
     });
     if (drop.drop) {
       if (summary && sysOn('advanced')) {
         recordChannelMemory(state, {
-          channelId: msg.channelId, topic: existingDebate.topic,
+          channelId: msg.channelId, guildId: msg.guildId,
+          topic: existingDebate.topic,
           event: summary.slice(0, 120), at: now
         });
       }
@@ -3328,7 +3437,8 @@ async function maybeConverse(client, rec, msg, plan) {
         setMood(state, entry.id, 'salty',
           { cause: 'debate', intensity: 0.45 });
         recordChannelMemory(state, {
-          channelId: msg.channelId, topic: debateInfo.topic, at: now
+          channelId: msg.channelId, guildId: msg.guildId,
+          topic: debateInfo.topic, at: now
         });
       }
     }
@@ -3445,7 +3555,7 @@ async function maybeChimeIn(client, rec, msg, replyText) {
   // after a greeting was answered.
   if (isLightTouchText(msg.content) || isLightTouchText(replyText)
     || greetingRecentlyAnswered(msg.channelId)) return;
-  const c = cfg(msg.channelId);
+  const c = cfg(msg.channelId, msg.guildId);
   if (c.interact === false || !gateAllows(msg.guildId, msg.channelId)) return;
   const now = Date.now();
   if (now < (chimeNextAt.get(msg.channelId) ?? 0)) return;
@@ -3482,7 +3592,8 @@ async function maybeChimeIn(client, rec, msg, replyText) {
       topic: extractTopic(replyText), vibe: c.vibe,
       ownerTrends: state.trends ?? [], state,
       guildId: msg.guildId, channelId: msg.channelId,
-      userId: msg.author.id, approvedSlang: approvedSlangList(),
+      userId: msg.author.id,
+      approvedSlang: approvedSlangList(msg.guildId),
       recentLines: threadOf(msg.channelId).slice(-12),
       role: roles[entry.id] ?? null
     });
@@ -3507,6 +3618,9 @@ async function channelFor(client, channelId, fallback = null) {
 export async function line(client, rec, msg, text,
   { replyTo = true, kind = 'reply', plan = null } = {}) {
   const isDM = !msg.guildId;
+  // Whitelist is absolute in guilds — even forget-me confirmations
+  // (DMs always work for those).
+  if (!isDM && !guildApproved(state, msg.guildId)) return null;
   if (!isDM && kind !== 'forget'
     && !gateAllows(msg.guildId, msg.channelId)) return null;
   // Dashboard takeover: owner is driving this bot in this channel
@@ -3589,7 +3703,8 @@ export async function line(client, rec, msg, text,
       channelId: msg.channelId,
       userId: msg.author.id,
       isDM, full: isDM,
-      approvedSlang: plan?.approvedSlang ?? approvedSlangList(),
+      approvedSlang: plan?.approvedSlang
+        ?? approvedSlangList(msg.guildId),
       recentLines: plan?.recentLines
         ?? (isDM ? [] : threadOf(msg.channelId).slice(-12)),
       dialogue: plan?.dialogue ?? null,
@@ -3660,9 +3775,11 @@ export async function line(client, rec, msg, text,
         reply = prependCallbackLine(plan.absenceLine, reply);
       } else if (!isDM && !support && Math.random() < 0.06) {
         const callback = loreCallbackLine(state, {
-          channelId: msg.channelId, userId: msg.author.id
+          channelId: msg.channelId, guildId: msg.guildId,
+          userId: msg.author.id
         }) ?? (sysOn('advanced')
-          ? channelCallback(state, msg.channelId) : null);
+          ? channelCallback(state, msg.channelId,
+            { guildId: msg.guildId }) : null);
         if (callback) reply = prependCallbackLine(callback, reply);
       }
       if (!isDM && !support) reply = shortenForBattery(reply, fx);
@@ -3840,7 +3957,7 @@ export async function runConvo(channel, recA, recB, turns,
   members = members.slice(0, 4);
   if (members.length < 2) return 0;
   markActivityFor(members, 'banter', 5 * 60_000);
-  const convoVibe = vibe ?? cfg(channel.id)?.vibe ?? 'normal';
+  const convoVibe = vibe ?? cfg(channel.id, guildId)?.vibe ?? 'normal';
   const roles = assignRoles(members,
     Object.fromEntries(members.map((m) => [m.id, profileOf(m)])));
   for (const member of members) {
@@ -3935,11 +4052,12 @@ export async function runConvo(channel, recA, recB, turns,
           personality: profileOf(cur), mood: moodEntryFor(cur),
           topic, vibe: convoVibe, ownerTrends: state.trends ?? [],
           state: guildId ? state : null, guildId,
-          channelId: channel.id, approvedSlang: approvedSlangList(),
+          channelId: channel.id, approvedSlang: approvedSlangList(guildId),
           recentLines: threadOf(channel.id).slice(-12),
-          loreSummary: guildId ? channelLoreSummary(state, channel.id) : '',
+          loreSummary: guildId
+            ? channelLoreSummary(state, channel.id, { guildId }) : '',
           channelMemorySummary: guildId && sysOn('advanced')
-            ? channelMemorySummaryFor(state, channel.id) : '',
+            ? channelMemorySummaryFor(state, channel.id, guildId) : '',
           battery: batteryFx(cur).battery,
           role: roles[cur.id] ?? null
         });
@@ -3977,7 +4095,7 @@ export async function runConvo(channel, recA, recB, turns,
       if (topic) goalHooks(member, 'start-topic');
     }
     if (guildId && topic && sysOn('advanced')) {
-      recordChannelMemory(state, { channelId: channel.id, topic });
+      recordChannelMemory(state, { channelId: channel.id, guildId, topic });
     }
     if (guildId && topic && done >= 4 && Math.random() < 0.3) {
       openLoop('topic', {
@@ -3997,6 +4115,9 @@ export async function sendAsBot(client, rec, channel, text, kind = 'reply',
   opts = {}) {
   try {
     const guildId = opts.guildId ?? channel.guildId ?? null;
+    // Whitelist beats every exemption: no kind of send lands in a
+    // pending/denied server.
+    if (guildId && !guildApproved(state, guildId)) return null;
     const exempt = opts.allowDisallowed
       || ['forget', 'owner', 'command', 'group'].includes(kind);
     if (guildId && !exempt && !gateAllows(guildId, channel.id)) {
@@ -4006,7 +4127,7 @@ export async function sendAsBot(client, rec, channel, text, kind = 'reply',
       return null;
     }
     let body = sanitizeBotOutput(String(text ?? ''), '');
-    logEvent('reply', { bot: rec.label, kind, detail: body.slice(0, 120) });
+    logEvent('reply', { bot: rec.label, kind, detail: `len=${body.length}` });
     if (!body.trim()) return null;
     if (opts.maxChars) body = shortenLightReply(body, opts.maxChars);
     // Approved slang, sparse, only on conversational kinds.
@@ -4014,7 +4135,7 @@ export async function sendAsBot(client, rec, channel, text, kind = 'reply',
       && ['entry', 'debate', 'chime', 'convo', 'proactive', 'game', 'follow-up']
         .includes(kind)
       && !['venting', 'sad', 'serious'].includes(opts.sentiment?.mood)) {
-      body = maybeSlangInsert(body, state, Math.random, 0.04);
+      body = maybeSlangInsert(body, state, Math.random, 0.04, guildId);
     }
     // Delimiter guarantee: split into separate messages when the
     // budget has room for them; otherwise merge to plain spaces.
@@ -4240,7 +4361,7 @@ async function maybeRepeat(client, rec, msg, plan) {
     if (['role-request', 'comprehension-check', 'command', 'question']
       .includes(r.type)) return false;
   } catch { /* repeat guard never breaks chat */ }
-  const c = cfg(msg.channelId);
+  const c = cfg(msg.channelId, msg.guildId);
   if (c.repeatEnabled === false || c.interact === false) return false;
   if (!gateAllows(msg.guildId, msg.channelId)) return false;
   if (plan.sentiment?.mood === 'venting' || plan.sentiment?.mood === 'sad') {
@@ -4313,6 +4434,8 @@ export async function handleMemberJoin(member, sourceClient = null) {
   if (!member?.guild || !member.user || member.user.bot) return false;
   ensureSlices();
   const guildId = member.guild.id;
+  // Unapproved server: no welcome, no onboarding record.
+  if (!guildApproved(state, guildId)) return false;
   const now = Date.now();
   if (sysOn('retention') || sysOn('progression')) {
     onboardingStep(state, {
@@ -4395,7 +4518,7 @@ async function flushWelcome(guildId) {
     log.warn(`welcome: no welcome channel in guild ${guildId} — set one with !welcome #channel`);
     return false;
   }
-  if (cfg(channel.id).interact === false && !welcomeCfg.channelId) return false;
+  if (cfg(channel.id, guildId).interact === false && !welcomeCfg.channelId) return false;
   if (!budget.allow(channel.id, Date.now())) return false;
 
   let lead;
@@ -4444,7 +4567,7 @@ async function flushWelcome(guildId) {
     setMood(state, lead.rec.id, 'chill',
       { cause: 'welcome', intensity: 0.4 });
     recordChannelMemory(state, {
-      channelId: channel.id,
+      channelId: channel.id, guildId,
       event: `${batch.map((j) => j.name).join(', ')} joined`
     });
   }
@@ -4631,9 +4754,10 @@ async function runGame(client, rec, msg, plan) {
       castHooks(debateCast, sideSet.size > 1 ? 'debateVs' : 'agreed');
       if (sysOn('advanced')) {
         recordChannelMemory(state, {
-          channelId: channel.id, topic: debateTopic,
+          channelId: channel.id, guildId: msg.guildId, topic: debateTopic,
           event: debateSummary(state, debateTopic,
-            { channelId: channel.id })?.slice(0, 120) ?? null
+            { channelId: channel.id, guildId: msg.guildId })
+            ?.slice(0, 120) ?? null
         });
       }
       openLoop('debate', {
@@ -4669,7 +4793,9 @@ async function runGame(client, rec, msg, plan) {
           recovery: { kind: 'game', topic } });
       castHooks(cast.slice(0, 4), 'banter');
       if (topic && sysOn('advanced')) {
-        recordChannelMemory(state, { channelId: channel.id, topic });
+        recordChannelMemory(state, {
+          channelId: channel.id, guildId: msg.guildId, topic
+        });
       }
       saveState();
     } else if (game === 'poll') {
@@ -4740,7 +4866,7 @@ async function runGame(client, rec, msg, plan) {
 // decision table ignored: welcome-backs, link/image/caps/long
 // reactions, and delayed answers to questions asked to the room.
 async function maybeProactive(client, rec, msg, plan) {
-  const c = cfg(msg.channelId);
+  const c = cfg(msg.channelId, msg.guildId);
   if (c.interact === false || !gateAllows(msg.guildId, msg.channelId)) {
     return false;
   }
@@ -4768,7 +4894,8 @@ async function maybeProactive(client, rec, msg, plan) {
         askedAt, now: Date.now(),
         waitMs: config.roomQuestionWaitMs, humanAnswered: answered
       });
-      if (!decision.answer || cfg(channelId).interact === false) return;
+      if (!decision.answer
+        || cfg(channelId, msg.guildId).interact === false) return;
       if (!gateAllows(msg.guildId, channelId)) return;
       if (!budget.allow(channelId, Date.now())) return;
       const pool = awakePool(poolFor(client, rec))
@@ -4874,9 +5001,9 @@ export async function revivalTick(mother) {
   const today = new Date(now).toDateString();
   let revived = 0;
   for (const channelId of [...contextStoreChannels()]) {
-    const c = cfg(channelId);
-    if (c.interact === false || c.autoChat === false || c.revival === false) continue;
     const guildId = humanActivity.get(channelId)?.guildId ?? null;
+    const c = cfg(channelId, guildId);
+    if (c.interact === false || c.autoChat === false || c.revival === false) continue;
     if (guildId && !gateAllows(guildId, channelId)) continue;
     const lastHuman = contextStore.lastHumanAt(channelId);
     if (!lastHuman) continue;
@@ -4940,8 +5067,10 @@ export async function revivalTick(mother) {
       if (text) kind = 'follow-up';
     }
     if (!text && Math.random() < 0.35) {
-      text = loreCallbackLine(state, { channelId })
-        ?? (sysOn('advanced') ? channelCallback(state, channelId) : null);
+      text = loreCallbackLine(state, { channelId, guildId: channel.guildId })
+        ?? (sysOn('advanced')
+          ? channelCallback(state, channelId,
+            { guildId: channel.guildId }) : null);
     }
     if (!text) {
       text = voiceFor(entry.rec).line('deadChat', {
@@ -4998,7 +5127,7 @@ export async function noteVoiceEvent({
   const now = Date.now();
   if (now < (vcEventNextAt.get(guildId) ?? 0)) return false;
   if (Math.random() >= 0.25) return false;
-  const c = cfg(channel.id);
+  const c = cfg(channel.id, guildId);
   if (c.interact === false) return false;
   if (!budget.allow(channel.id, now)) return false;
   const pool = awakePool(responderPool?.() ?? [])
@@ -5059,4 +5188,5 @@ export function resetChannelMemory() {
   followUpNextAt.clear(); announceNextAt.clear(); profileNextAt.clear();
   speakNextAt.clear(); speakChannelNextAt.clear(); speakQueues.clear();
   greetingAnsweredAt.clear();
+  accessEmbedAt.clear();
 }

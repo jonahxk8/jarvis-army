@@ -104,7 +104,8 @@
 // GET /api/settings (header x-csrf-token). Login attempts are
 // rate-limited per IP. No static files are served at all, so there
 // is no directory traversal surface; unknown routes 404. The only
-// external images allowed by CSP are Discord CDN avatars/icons.
+// external images/media allowed by CSP are the feed media hosts:
+// Discord's CDN plus Tenor/Giphy (avatars/icons stay Discord-only).
 //
 // Env: DASHBOARD_TOKEN (enables), PORT (Railway; default 3000),
 // DASHBOARD_PORT (override when PORT is taken by the health
@@ -133,6 +134,8 @@ export const DASHBOARD_CATEGORIES = Object.freeze([
   ['voice', 'Voice', 'auto-join voice + ears per bot'],
   ['personalities', 'Personalities', 'archetype + dialect per bot'],
   ['groups', 'Groups', 'squads and who is in them'],
+  ['servers', 'Servers', 'server access: approve, deny, auto-leave'],
+  ['invite', 'Invite', 'invite links for mother + the whole army'],
   ['religion', 'Religion', 'sourced, respectful religion answers'],
   ['ai', 'Free AI', 'free-tier ai mode, providers, daily budget'],
   ['logs', 'Logs', 'recent events from the army'],
@@ -142,7 +145,12 @@ export const DASHBOARD_CATEGORIES = Object.freeze([
 export const SYSTEM_KEYS = Object.freeze([
   'activity', 'events', 'converse', 'advanced', 'realism', 'content',
   'retention', 'voiceLife', 'slangLearning', 'progression', 'engine',
-  'religionHelp', 'freeAi', 'aiChat'
+  'religionHelp', 'freeAi', 'aiChat',
+  // Share the owner's global free key with servers that have no
+  // key of their own. Unlike the kill switches above this
+  // defaults OFF (only explicit true shares) and lives on the
+  // Free AI page, not the Settings systems list.
+  'shareAiKey'
 ]);
 
 export const LOG_LEVELS = Object.freeze(['debug', 'info', 'warn', 'error']);
@@ -154,8 +162,15 @@ const LOGIN_WINDOW_MS = 10 * 60_000;
 const SECRET_KEY_RE = /token|secret|password|passwd|api[-_]?key|auth|credential|private/i;
 const DISCORD_ID_RE = /^\d{5,25}$/;
 const BOT_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
-// Only Discord's own image CDN may reach an <img src> (CSP matches).
+// Only Discord's own image CDN may reach an avatar/icon <img src>.
+// Feed media (attachments, stickers, embed art, Tenor/Giphy
+// unfurls) may also use the Tenor/Giphy hosts. CSP mirrors both.
 const CDN_HOSTS = new Set(['cdn.discordapp.com', 'media.discordapp.net']);
+const MEDIA_HOSTS = new Set([
+  'cdn.discordapp.com', 'media.discordapp.net',
+  'media.tenor.com', 'tenor.com',
+  'i.giphy.com', 'media.giphy.com', 'giphy.com'
+]);
 
 const isObj = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
 const sha256 = (v) => crypto.createHash('sha256').update(String(v)).digest();
@@ -285,8 +300,13 @@ export const SETTINGS_SCHEMA = Object.freeze({
     welcomeBack: vBool, repeatMe: vBool, nickname: vNickname
   }),
   ragebait: Object.freeze({ enabled: vBool, rate: vNum(0.1, 3) }),
-  ai: Object.freeze({ mode: vEnum(['off', 'free']) }),
+  ai: Object.freeze({
+    mode: vEnum(['off', 'free']), shareAiKey: vBool
+  }),
   receipts: Object.freeze({ clearAll: vClearAll }),
+  whitelistConfig: Object.freeze({
+    autoLeave: vBool, graceHours: vInt(1, 24 * 30)
+  }),
   bot: Object.freeze({
     enabled: vBool, listener: vBool, schedule: vSchedule,
     pitch: vNum(0.5, 2), personality: vPersonalityPatch
@@ -295,12 +315,12 @@ export const SETTINGS_SCHEMA = Object.freeze({
 
 const WRITABLE_SECTIONS = new Set([
   'global', 'automation', 'systems', 'channels', 'guilds', 'bots',
-  'features', 'receipts', 'users'
+  'features', 'receipts', 'users', 'whitelistConfig'
 ]);
 const READONLY_SECTIONS = new Set([
   'groups', 'presets', 'status', 'categories', 'meta', 'servers',
   'stats', 'options', 'backups', 'alerts', 'doctor', 'trends',
-  'slangCandidates', 'quiet', 'takeover'
+  'slangCandidates', 'quiet', 'takeover', 'invites', 'whitelist'
 ]);
 
 // Validate a settings patch against the allowlist. Returns
@@ -331,7 +351,8 @@ export function validateSettingsPatch(raw) {
       errors.push(`${name} is not a dashboard setting`);
       continue;
     }
-    if (name === 'global' || name === 'automation' || name === 'systems') {
+    if (name === 'global' || name === 'automation' || name === 'systems'
+      || name === 'whitelistConfig') {
       const out = section(name, SETTINGS_SCHEMA[name], value);
       if (out) patch[name] = out;
     } else if (name === 'channels') {
@@ -449,14 +470,45 @@ const cleanCount = (v, max = 100_000_000) => {
     ? Math.min(max, Math.floor(n)) : null;
 };
 // Avatar/icon URLs: https on Discord's CDN only, nothing else.
-const cleanCdnUrl = (v) => {
-  if (typeof v !== 'string' || v.length > 500) return null;
+const cleanHostUrl = (v, hosts, max = 500) => {
+  if (typeof v !== 'string' || v.length > max) return null;
   try {
     const url = new URL(v);
-    if (url.protocol !== 'https:' || !CDN_HOSTS.has(url.hostname)
+    if (url.protocol !== 'https:' || !hosts.has(url.hostname)
       || url.username || url.password) return null;
     return url.href;
   } catch { return null; }
+};
+const cleanCdnUrl = (v) => cleanHostUrl(v, CDN_HOSTS);
+// Invite/profile links: only Discord's own OAuth2 authorize and
+// user profile shapes survive — nothing else can ride along.
+const cleanInviteUrl = (v) => {
+  if (typeof v !== 'string' || v.length > 500) return null;
+  try {
+    const url = new URL(v);
+    if (url.protocol !== 'https:' || url.hostname !== 'discord.com'
+      || url.pathname !== '/oauth2/authorize'
+      || !DISCORD_ID_RE.test(url.searchParams.get('client_id') ?? '')
+      || !/^\d+$/.test(url.searchParams.get('permissions') ?? '')) {
+      return null;
+    }
+    return url.href;
+  } catch { return null; }
+};
+const cleanProfileUrl = (v) => {
+  if (typeof v !== 'string' || v.length > 200) return null;
+  try {
+    const url = new URL(v);
+    if (url.protocol !== 'https:' || url.hostname !== 'discord.com'
+      || !/^\/users\/\d{5,25}$/.test(url.pathname)) return null;
+    return url.href;
+  } catch { return null; }
+};
+// Feed media URLs: https on the media allowlist only, else dropped.
+const cleanMediaUrl = (v) => cleanHostUrl(v, MEDIA_HOSTS, 1000);
+const cleanDim = (v) => {
+  const n = Math.floor(Number(v));
+  return Number.isFinite(n) && n > 0 && n <= 20_000 ? n : null;
 };
 const CHANNEL_TYPES = {
   0: 'text', 1: 'dm', 2: 'voice', 3: 'group-dm', 4: 'category',
@@ -506,7 +558,7 @@ function sanitizePrimitives(value, depth = 0) {
 function redactSafe(v, max = 1000) {
   return String(v)
     .replace(/[\w-]{24,}\.[\w-]{6,}\.[\w-]{27,}/g, '[redacted]')
-    .replace(/\b(sk|gsk|AIza|ghp|xox[bap])[-_][\w-]{10,}/g, '[redacted]')
+    .replace(/\b(sk|gsk|ghp|xox[bap])[-_][\w-]{10,}|\bAIza[\w-]{10,}|\bAQ\.[\w-]{10,}/g, '[redacted]')
     .slice(0, max);
 }
 
@@ -586,12 +638,28 @@ export function sanitizeSettings(raw) {
     slangCandidates: [],
     quiet: false,
     takeover: [],
+    invites: {
+      owner: null,
+      mother: {
+        clientId: null, name: 'mother', username: null,
+        avatarUrl: null, online: false, inviteUrl: null,
+        permissions: []
+      },
+      army: [], armyPermissions: []
+    },
+    whitelist: {
+      config: { autoLeave: false, graceHours: 24 },
+      migratedAt: null,
+      summary: { approved: 0, pending: 0, denied: 0 },
+      servers: [], audit: []
+    },
     features: {
       ragebait: { enabled: true, rate: 1 },
       religionHelp: null,
       receipts: { people: 0, entries: 0 },
       ai: { mode: 'off', auto: false, configured: false,
-        providers: [], remaining: null, lines: [] }
+        providers: [], remaining: null, lines: [],
+        shareAiKey: false, guildKeys: [] }
     },
     stats: {
       repliesToday: null, crashoutsToday: null,
@@ -622,6 +690,13 @@ export function sanitizeSettings(raw) {
         name: cleanString(server.name, 100) ?? 'Server',
         iconUrl: cleanCdnUrl(server.iconUrl),
         memberCount: cleanCount(server.memberCount),
+        ownerId: DISCORD_ID_RE.test(String(server.ownerId ?? ''))
+          ? String(server.ownerId) : null,
+        ownerName: cleanString(server.ownerName, 80),
+        motherPresent: server.motherPresent !== false,
+        botsPresent: (Array.isArray(server.botsPresent)
+          ? server.botsPresent : [])
+          .map((b) => cleanString(b, 64)).filter(Boolean).slice(0, 50),
         channels
       });
     }
@@ -818,6 +893,98 @@ export function sanitizeSettings(raw) {
       });
     }
   }
+  if (isObj(src.invites)) {
+    const inv = src.invites;
+    const cleanPerms = (list) => (Array.isArray(list) ? list : [])
+      .slice(0, 30).filter(isObj)
+      .map((p) => ({
+        name: cleanString(p.name, 40) ?? 'permission',
+        why: cleanString(p.why, 200)
+      }));
+    if (isObj(inv.owner)
+      && DISCORD_ID_RE.test(String(inv.owner.id ?? ''))) {
+      out.invites.owner = {
+        id: String(inv.owner.id),
+        username: cleanString(inv.owner.username, 64),
+        avatarUrl: cleanCdnUrl(inv.owner.avatarUrl),
+        profileUrl: cleanProfileUrl(inv.owner.profileUrl)
+      };
+    }
+    if (isObj(inv.mother)) {
+      out.invites.mother = {
+        clientId: DISCORD_ID_RE.test(String(inv.mother.clientId ?? ''))
+          ? String(inv.mother.clientId) : null,
+        name: cleanString(inv.mother.name, 80) ?? 'mother',
+        username: cleanString(inv.mother.username, 64),
+        avatarUrl: cleanCdnUrl(inv.mother.avatarUrl),
+        online: inv.mother.online === true,
+        inviteUrl: cleanInviteUrl(inv.mother.inviteUrl),
+        permissions: cleanPerms(inv.mother.permissions)
+      };
+    }
+    out.invites.army = (Array.isArray(inv.army) ? inv.army : [])
+      .slice(0, 100).filter(isObj)
+      .filter((b) => BOT_ID_RE.test(String(b.botId ?? '')))
+      .map((b) => ({
+        botId: String(b.botId),
+        label: cleanString(b.label, 80) ?? String(b.botId),
+        displayName: cleanString(b.displayName, 80),
+        username: cleanString(b.username, 64),
+        avatarUrl: cleanCdnUrl(b.avatarUrl),
+        clientId: DISCORD_ID_RE.test(String(b.clientId ?? ''))
+          ? String(b.clientId) : null,
+        online: b.online === true,
+        inviteUrl: cleanInviteUrl(b.inviteUrl)
+      }));
+    out.invites.armyPermissions = cleanPerms(inv.armyPermissions);
+  }
+  if (isObj(src.whitelist)) {
+    const wl = src.whitelist;
+    out.whitelist.config = {
+      autoLeave: false, graceHours: 24,
+      ...sanitizeSection(SETTINGS_SCHEMA.whitelistConfig, wl.config)
+    };
+    out.whitelist.migratedAt = cleanCount(wl.migratedAt,
+      4_102_444_800_000);
+    if (isObj(wl.summary)) {
+      out.whitelist.summary = {
+        approved: cleanCount(wl.summary.approved) ?? 0,
+        pending: cleanCount(wl.summary.pending) ?? 0,
+        denied: cleanCount(wl.summary.denied) ?? 0
+      };
+    }
+    out.whitelist.servers = (Array.isArray(wl.servers) ? wl.servers : [])
+      .slice(0, 100).filter(isObj)
+      .filter((s) => DISCORD_ID_RE.test(String(s.guildId ?? '')))
+      .map((s) => ({
+        guildId: String(s.guildId),
+        name: cleanString(s.name, 100),
+        iconUrl: cleanCdnUrl(s.iconUrl),
+        memberCount: cleanCount(s.memberCount),
+        ownerId: DISCORD_ID_RE.test(String(s.ownerId ?? ''))
+          ? String(s.ownerId) : null,
+        ownerName: cleanString(s.ownerName, 80),
+        motherPresent: s.motherPresent === true,
+        botsPresent: (Array.isArray(s.botsPresent) ? s.botsPresent : [])
+          .map((b) => cleanString(b, 64)).filter(Boolean).slice(0, 50),
+        present: s.present === true,
+        status: ['approved', 'pending', 'denied', 'unknown']
+          .includes(s.status) ? s.status : 'unknown',
+        at: cleanCount(s.at, 4_102_444_800_000),
+        by: cleanString(s.by, 64),
+        leftAt: cleanCount(s.leftAt, 4_102_444_800_000)
+      }));
+    out.whitelist.audit = (Array.isArray(wl.audit) ? wl.audit : [])
+      .slice(0, 50).filter(isObj)
+      .filter((e) => DISCORD_ID_RE.test(String(e.guildId ?? '')))
+      .map((e) => ({
+        at: cleanCount(e.at, 4_102_444_800_000),
+        guildId: String(e.guildId),
+        action: cleanString(e.action, 32) ?? 'change',
+        by: cleanString(e.by, 64),
+        name: cleanString(e.name, 100)
+      }));
+  }
   if (isObj(src.features)) {
     const f = src.features;
     if (isObj(f.ragebait)) {
@@ -858,7 +1025,22 @@ export function sanitizeSettings(raw) {
         lines: (Array.isArray(f.ai.lines) ? f.ai.lines : [])
           .map((l) => (typeof l === 'string'
             ? redactSafe(l).slice(0, 300) : null))
-          .filter(Boolean).slice(0, 6)
+          .filter(Boolean).slice(0, 6),
+        // Share toggle: explicit true only (default OFF).
+        shareAiKey: f.ai.shareAiKey === true,
+        // Per-server key status: set-or-not booleans ONLY. Any
+        // key-shaped field the adapter might hand back is dropped
+        // here by construction (allowlisted fields only).
+        guildKeys: (Array.isArray(f.ai.guildKeys) ? f.ai.guildKeys : [])
+          .slice(0, 100).filter(isObj)
+          .filter((r) => DISCORD_ID_RE.test(String(r.guildId ?? '')))
+          .map((r) => ({
+            guildId: String(r.guildId),
+            name: cleanString(r.name, 100),
+            groq: r.groq === true,
+            gemini: r.gemini === true,
+            updatedAt: cleanCount(r.updatedAt, 4_102_444_800_000)
+          }))
       };
     }
   }
@@ -877,7 +1059,7 @@ export function sanitizeSettings(raw) {
 
 const redactText = (v, max) => String(v)
   .replace(/[\w-]{24,}\.[\w-]{6,}\.[\w-]{27,}/g, '[redacted]')
-  .replace(/\b(sk|gsk|AIza|ghp|xox[bap])[-_][\w-]{10,}/g, '[redacted]')
+  .replace(/\b(sk|gsk|ghp|xox[bap])[-_][\w-]{10,}|\bAIza[\w-]{10,}|\bAQ\.[\w-]{10,}/g, '[redacted]')
   .replace(/\bBearer\s+\S+/gi, 'Bearer [redacted]')
   .replace(/\b\d{17,19}\b/g, (m) => `${m.slice(0, 4)}\u2026${m.slice(-2)}`)
   .slice(0, max);
@@ -950,6 +1132,9 @@ const ACTION_PARAMS = {
   memoryView: { userId: 'id' },
   receiptsView: { userId: 'id' },
   forgetUser: { userId: 'id' },
+  whitelistApprove: { guildId: 'id' },
+  whitelistDeny: { guildId: 'id' },
+  whitelistRemove: { guildId: 'id' },
   takeoverStart: { botId: 'bot', channelId: 'id' },
   takeoverRelease: { botId: 'bot', channelId: 'id' },
   takeoverFeed: { botId: 'bot', channelId: 'id' },
@@ -1082,10 +1267,61 @@ export function sanitizeActionData(value) {
   return json.length > 64 * 1024 ? { truncated: true } : clean;
 }
 
-// Takeover feed rows get a dedicated sanitizer: message content
-// may legitimately run to Discord's 2000 chars (the generic
-// action sanitizer caps strings at 1000), avatars stay CDN-only,
-// attachment links https-only, secret keys never survive.
+// Takeover/live feed rows get a dedicated sanitizer: message
+// content may legitimately run to Discord's 2000 chars (the
+// generic action sanitizer caps strings at 1000), avatars stay
+// Discord-CDN-only, every media URL (attachment, sticker, embed
+// art, unfurl) must be https on the media allowlist or it drops
+// to null, secret keys never survive.
+const MEDIA_KINDS = new Set(['image', 'video', 'audio', 'file']);
+const UNFURL_KINDS = new Set(['image', 'video', 'link']);
+const sanitizeEmbedMedia = (m) => {
+  if (!isObj(m)) return null;
+  const url = cleanMediaUrl(m.url);
+  return url
+    ? { url, width: cleanDim(m.width), height: cleanDim(m.height) }
+    : null;
+};
+function sanitizeEmbed(e) {
+  if (!isObj(e)) return null;
+  const author = isObj(e.author) ? {
+    name: cleanString(e.author.name, 120),
+    url: cleanMediaUrl(e.author.url),
+    iconUrl: cleanMediaUrl(e.author.iconUrl)
+  } : null;
+  const footer = isObj(e.footer) ? {
+    text: cleanString(e.footer.text, 200),
+    iconUrl: cleanMediaUrl(e.footer.iconUrl)
+  } : null;
+  const shaped = {
+    type: cleanString(e.type, 20),
+    title: cleanString(e.title, 256),
+    description: typeof e.description === 'string'
+      && e.description.trim()
+      ? redactSafe(e.description, 1000) : null,
+    url: cleanMediaUrl(e.url),
+    color: typeof e.color === 'string'
+      && /^#[0-9a-f]{6}$/i.test(e.color.trim())
+      ? e.color.trim().toLowerCase() : null,
+    provider: cleanString(e.provider, 80),
+    author: author?.name || author?.iconUrl ? author : null,
+    footer: footer?.text || footer?.iconUrl ? footer : null,
+    image: sanitizeEmbedMedia(e.image),
+    thumbnail: sanitizeEmbedMedia(e.thumbnail),
+    video: sanitizeEmbedMedia(e.video),
+    fields: (Array.isArray(e.fields) ? e.fields : []).slice(0, 10)
+      .filter(isObj).map((f) => ({
+        name: cleanString(f.name, 100),
+        value: typeof f.value === 'string' && f.value.trim()
+          ? redactSafe(f.value, 500) : null,
+        inline: f.inline === true
+      })).filter((f) => f.name || f.value)
+  };
+  const hasContent = shaped.title || shaped.description
+    || shaped.image || shaped.thumbnail || shaped.video
+    || shaped.author || shaped.footer || shaped.fields.length;
+  return hasContent ? shaped : null;
+}
 function sanitizeFeedMessages(list, cap) {
   const messages = [];
   for (const m of (Array.isArray(list) ? list : []).slice(0, cap)) {
@@ -1112,12 +1348,41 @@ function sanitizeFeedMessages(list, cap) {
       guildName: cleanString(m.guildName, 100),
       blacklisted: m.blacklisted === true,
       attachments: (Array.isArray(m.attachments) ? m.attachments : [])
-        .slice(0, 5).filter(isObj).map((a) => ({
-          name: cleanString(a.name, 80) ?? 'attachment',
+        .slice(0, 10).filter(isObj).map((a) => ({
+          id: DISCORD_ID_RE.test(String(a.id ?? ''))
+            ? String(a.id) : null,
+          name: cleanString(a.name, 120) ?? 'attachment',
+          description: cleanString(a.description, 300),
           contentType: cleanString(a.contentType, 60),
-          url: typeof a.url === 'string' && a.url.startsWith('https://')
-            && a.url.length <= 1000 ? a.url : null
+          size: a.size == null ? null
+            : cleanCount(a.size, 500_000_000),
+          width: cleanDim(a.width),
+          height: cleanDim(a.height),
+          url: cleanMediaUrl(a.url),
+          proxyUrl: cleanMediaUrl(a.proxyUrl),
+          spoiler: a.spoiler === true,
+          kind: MEDIA_KINDS.has(a.kind) ? a.kind : null
         })),
+      stickers: (Array.isArray(m.stickers) ? m.stickers : [])
+        .slice(0, 3).filter(isObj).map((st) => ({
+          id: DISCORD_ID_RE.test(String(st.id ?? ''))
+            ? String(st.id) : null,
+          name: cleanString(st.name, 60) ?? 'sticker',
+          format: cleanString(st.format, 10),
+          url: cleanMediaUrl(st.url)
+        })),
+      embeds: (Array.isArray(m.embeds) ? m.embeds : [])
+        .slice(0, 10).map(sanitizeEmbed).filter(Boolean),
+      media: (Array.isArray(m.media) ? m.media : [])
+        .slice(0, 5).filter(isObj)
+        .map((md) => ({
+          url: cleanMediaUrl(md.url),
+          pageUrl: cleanMediaUrl(md.pageUrl),
+          kind: UNFURL_KINDS.has(md.kind) ? md.kind : 'link',
+          source: md.source === 'tenor' || md.source === 'giphy'
+            ? md.source : null
+        }))
+        .filter((md) => md.url && md.source),
       reactions: (Array.isArray(m.reactions) ? m.reactions : [])
         .slice(0, 10).filter(isObj).map((r) => ({
           emoji: cleanString(r.emoji, 16) ?? '?',
@@ -1293,6 +1558,9 @@ export function createMemoryAdapter(initial = {}) {
           if (patch.features.ai.mode) {
             state.systems.freeAi = patch.features.ai.mode === 'free';
           }
+          if (typeof patch.features.ai.shareAiKey === 'boolean') {
+            state.systems.shareAiKey = patch.features.ai.shareAiKey;
+          }
         }
         if (patch.features.receipts?.clearAll) clearReceipts();
       }
@@ -1316,7 +1584,7 @@ export function createMemoryAdapter(initial = {}) {
 }
 
 // --- single-page UI ---------------------------------------------------
-// Inline, no external assets (Discord CDN avatars/icons only).
+// Inline, no external assets (feed media hosts only, per CSP).
 // Client JS builds DOM with textContent only — bot labels, channel
 // names and log lines can never inject markup.
 
@@ -1727,6 +1995,63 @@ display:block;cursor:pointer;border:1px solid rgba(0,0,0,.35)}
 border-radius:9px;padding:9px 13px;margin-top:7px;font-size:13.5px;color:#dbdee1}
 .dc-att a{color:#00a8fc;text-decoration:none}
 .dc-att a:hover{text-decoration:underline}
+/* feed media: attachments, stickers, embeds, unfurls (both feeds) */
+.md-img{max-width:min(420px,88%);max-height:340px;width:auto;height:auto;
+border-radius:9px;margin-top:7px;display:block;cursor:zoom-in;
+border:1px solid rgba(0,0,0,.35);background:rgba(0,0,0,.25)}
+.md-img.spoiler{filter:blur(22px);cursor:pointer}
+.md-video{max-width:min(480px,92%);max-height:360px;width:auto;border-radius:9px;
+margin-top:7px;display:block;background:#000;border:1px solid rgba(0,0,0,.4)}
+.md-audio{margin-top:7px;display:block;max-width:min(420px,92%);width:100%}
+.md-caption{color:#949ba4;font-size:12px;margin-top:3px;word-break:break-word}
+.md-file{display:inline-flex;gap:8px;align-items:center;background:#2b2d31;
+border:1px solid rgba(0,0,0,.4);border-radius:9px;padding:9px 13px;
+margin-top:7px;font-size:13.5px;color:#dbdee1;max-width:92%}
+.md-file .nm{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.md-file a{color:#00a8fc;text-decoration:none;flex:none}
+.md-file a:hover{text-decoration:underline}
+.md-sticker{width:160px;height:160px;object-fit:contain;margin-top:7px;
+display:block;cursor:zoom-in}
+.md-unfurl-link{display:inline-flex;gap:8px;align-items:center;background:#2b2d31;
+border:1px solid rgba(0,0,0,.4);border-radius:9px;padding:8px 12px;
+margin-top:7px;font-size:13.5px;color:#00a8fc;text-decoration:none}
+.md-unfurl-link:hover{text-decoration:underline}
+.md-embed{margin-top:7px;max-width:min(520px,94%);background:#2b2d31;
+border:1px solid rgba(0,0,0,.35);border-left:4px solid #4e5058;
+border-radius:8px;padding:12px 14px;color:#dbdee1}
+.md-embed-provider{color:#949ba4;font-size:11.5px;font-weight:650;
+text-transform:uppercase;letter-spacing:.04em;margin-bottom:5px}
+.md-embed-author{display:flex;align-items:center;gap:8px;font-size:13.5px;
+font-weight:650;margin-bottom:6px}
+.md-embed-author img{width:24px;height:24px;border-radius:50%;object-fit:cover}
+.md-embed-title{font-size:15px;font-weight:700;line-height:1.35}
+.md-embed-title a{color:#00a8fc;text-decoration:none}
+.md-embed-title a:hover{text-decoration:underline}
+.md-embed-desc{font-size:14px;line-height:1.45;margin-top:5px;
+white-space:pre-wrap;word-break:break-word;color:#dbdee1}
+.md-embed-fields{display:flex;flex-wrap:wrap;gap:10px 18px;margin-top:9px}
+.md-embed-field{min-width:110px;max-width:100%}
+.md-embed-field .fn{font-size:12.5px;font-weight:700;color:#f2f3f5}
+.md-embed-field .fv{font-size:13.5px;white-space:pre-wrap;word-break:break-word}
+.md-embed-main{display:flex;gap:12px;align-items:flex-start}
+.md-embed-body{flex:1;min-width:0}
+.md-embed-thumb{width:80px;height:80px;object-fit:cover;border-radius:7px;
+cursor:zoom-in;flex:none}
+.md-embed-img{max-width:100%;max-height:320px;width:auto;height:auto;
+border-radius:7px;margin-top:10px;display:block;cursor:zoom-in}
+.md-embed .md-video{max-width:100%}
+.md-embed-footer{display:flex;align-items:center;gap:7px;color:#949ba4;
+font-size:12px;margin-top:10px}
+.md-embed-footer img{width:18px;height:18px;border-radius:50%;object-fit:cover}
+.media-lightbox{position:fixed;inset:0;z-index:90;background:rgba(4,5,7,.9);
+display:flex;flex-direction:column;align-items:center;justify-content:center;
+gap:12px;padding:22px;cursor:zoom-out}
+.media-lightbox img{max-width:96vw;max-height:86dvh;object-fit:contain;
+border-radius:10px;box-shadow:0 18px 60px rgba(0,0,0,.6)}
+.media-lightbox .lb-cap{color:#dbdee1;font-size:13.5px;display:flex;gap:14px;
+align-items:center;max-width:96vw}
+.media-lightbox .lb-cap a{color:#00a8fc;text-decoration:none}
+.media-lightbox .lb-cap a:hover{text-decoration:underline}
 .dc-reactions{display:flex;gap:6px;flex-wrap:wrap;margin-top:6px}
 .dc-reaction{background:rgba(88,101,242,.16);border:1px solid rgba(88,101,242,.5);
 border-radius:8px;padding:2px 8px;font-size:13px;color:#dbdee1}
@@ -1902,6 +2227,8 @@ var ICONS = {
   voice: ['M12 2a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3z', 'M19 10v1a7 7 0 0 1-14 0v-1', 'M12 18v4'],
   personalities: ['M12 3l1.9 4.6L18.5 9l-4.6 1.9L12 15.5l-1.9-4.6L5.5 9l4.6-1.4z', 'M19 15l.8 2 2 .8-2 .8-.8 2-.8-2-2-.8 2-.8z'],
   groups: ['M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2', 'M23 21v-2a4 4 0 0 0-3-3.87', 'M16 3.13a4 4 0 0 1 0 7.75'],
+  servers: ['M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z', 'M9 11.5l2 2 4-4.5'],
+  invite: ['M22 2L11 13', 'M22 2l-7 20-4-9-9-4z'],
   religion: ['M2 4h6a4 4 0 0 1 4 4v12a3 3 0 0 0-3-3H2z', 'M22 4h-6a4 4 0 0 0-4 4v12a3 3 0 0 1 3-3h7z'],
   logs: ['M4 6h16', 'M4 12h16', 'M4 18h10'],
   ai: ['M12 3l1.9 4.6L18.5 9l-4.6 1.9L12 15.5l-1.9-4.6L5.5 9l4.6-1.4z', 'M5 19l.7 1.8L7.5 21.5l-1.8.7L5 24l-.7-1.8L2.5 21.5l1.8-.7z'],
@@ -2265,6 +2592,303 @@ function botAvatar(bot, size) {
   wrap.appendChild(dot);
   return wrap;
 }
+// --- feed media rendering (Live Chat + Takeover) --------------------
+// Attachments, stickers, embeds, Tenor/Giphy unfurls. Server
+// already allowlisted every URL; safeMediaUrl re-checks before
+// anything reaches a src/href. DOM is built with textContent
+// only, same as the rest of the client.
+var MEDIA_HOSTS = ['cdn.discordapp.com', 'media.discordapp.net',
+  'media.tenor.com', 'tenor.com', 'i.giphy.com', 'media.giphy.com',
+  'giphy.com'];
+function safeMediaUrl(url) {
+  if (typeof url !== 'string') return false;
+  for (var i = 0; i < MEDIA_HOSTS.length; i++) {
+    var prefix = 'https://' + MEDIA_HOSTS[i];
+    if (url === prefix || url.indexOf(prefix + '/') === 0
+      || url.indexOf(prefix + '?') === 0) return true;
+  }
+  return false;
+}
+function mediaExtOf(value) {
+  var clean = String(value || '').split('?')[0].split('#')[0];
+  var dot = clean.lastIndexOf('.');
+  return dot > 0 ? clean.slice(dot + 1).toLowerCase() : '';
+}
+function mediaKindOf(a) {
+  if (!a) return 'file';
+  if (['image', 'video', 'audio', 'file'].indexOf(a.kind) >= 0) {
+    return a.kind;
+  }
+  var type = String(a.contentType || '').toLowerCase();
+  if (type.indexOf('image/') === 0 && type !== 'image/svg+xml') {
+    return 'image';
+  }
+  if (type.indexOf('video/') === 0) return 'video';
+  if (type.indexOf('audio/') === 0) return 'audio';
+  var ext = mediaExtOf(a.name) || mediaExtOf(a.url);
+  if (['png', 'jpg', 'jpeg', 'gif', 'webp', 'avif', 'bmp']
+    .indexOf(ext) >= 0) return 'image';
+  if (['mp4', 'webm', 'mov', 'm4v'].indexOf(ext) >= 0) return 'video';
+  if (['mp3', 'ogg', 'wav', 'm4a', 'flac', 'opus'].indexOf(ext) >= 0) {
+    return 'audio';
+  }
+  return 'file';
+}
+var LIGHTBOX_KEY = null;
+function closeLightbox() {
+  var old = document.getElementById('media-lightbox');
+  if (old) old.remove();
+  if (LIGHTBOX_KEY && document.removeEventListener) {
+    document.removeEventListener('keydown', LIGHTBOX_KEY);
+  }
+  LIGHTBOX_KEY = null;
+}
+function openLightbox(url, caption) {
+  if (!safeMediaUrl(url)) return;
+  closeLightbox();
+  var box = el('div', 'media-lightbox');
+  box.id = 'media-lightbox';
+  box.setAttribute('role', 'dialog');
+  box.setAttribute('aria-label', caption || 'image');
+  var img = document.createElement('img');
+  img.src = url;
+  img.alt = caption || 'image';
+  box.appendChild(img);
+  var cap = el('div', 'lb-cap');
+  if (caption) cap.appendChild(el('span', '', caption));
+  var open = el('a', '', 'open original');
+  open.href = url;
+  open.target = '_blank';
+  open.rel = 'noopener noreferrer';
+  open.onclick = function (e) { e.stopPropagation(); };
+  cap.appendChild(open);
+  box.appendChild(cap);
+  box.onclick = closeLightbox;
+  LIGHTBOX_KEY = function (e) {
+    if (e.key === 'Escape') closeLightbox();
+  };
+  if (document.addEventListener) {
+    document.addEventListener('keydown', LIGHTBOX_KEY);
+  }
+  document.body.appendChild(box);
+}
+function mediaImg(url, alt, cls, dims, spoiler) {
+  var img = document.createElement('img');
+  img.className = cls + (spoiler ? ' spoiler' : '');
+  img.src = url;
+  img.alt = alt || 'image';
+  img.title = spoiler ? 'spoiler - click to reveal' : (alt || '');
+  img.loading = 'lazy';
+  if (dims && dims.width) img.width = dims.width;
+  if (dims && dims.height) img.height = dims.height;
+  img.onerror = function () { img.remove(); };
+  img.onclick = function () {
+    if (spoiler && img.className.indexOf('spoiler') >= 0) {
+      img.className = cls;
+      img.title = alt || '';
+      return;
+    }
+    openLightbox(url, alt);
+  };
+  return img;
+}
+function mediaVideo(url, dims, gifLike) {
+  var video = document.createElement('video');
+  video.className = 'md-video';
+  video.src = url;
+  video.controls = true;
+  video.preload = 'metadata';
+  video.playsInline = true;
+  if (gifLike) {
+    // Tenor/Giphy mp4s are GIFs in a video container: loop muted
+    // like Discord, controls stay available.
+    video.autoplay = true;
+    video.muted = true;
+    video.loop = true;
+  }
+  return video;
+}
+function mediaFileChip(name, url, size) {
+  var chip = el('div', 'md-file');
+  chip.appendChild(el('span', 'nm', name || 'attachment'));
+  if (size != null) chip.appendChild(el('span', 'md-caption',
+    fmtBytes(size)));
+  if (safeMediaUrl(url)) {
+    var link = el('a', '', 'download');
+    link.href = url;
+    link.target = '_blank';
+    link.rel = 'noopener noreferrer';
+    chip.appendChild(link);
+  }
+  return chip;
+}
+function attachmentEl(a) {
+  var kind = mediaKindOf(a);
+  var url = safeMediaUrl(a.url) ? a.url
+    : safeMediaUrl(a.proxyUrl) ? a.proxyUrl : null;
+  if (!url) return mediaFileChip(a.name, null, a.size);
+  if (kind === 'image') {
+    return mediaImg(url, a.description || a.name, 'md-img', a,
+      a.spoiler === true);
+  }
+  if (kind === 'video' || kind === 'audio') {
+    var wrap = el('div', 'md-wrap');
+    if (kind === 'video') {
+      wrap.appendChild(mediaVideo(url, a, false));
+    } else {
+      var audio = document.createElement('audio');
+      audio.className = 'md-audio';
+      audio.src = url;
+      audio.controls = true;
+      audio.preload = 'metadata';
+      wrap.appendChild(audio);
+    }
+    wrap.appendChild(el('div', 'md-caption',
+      (a.name || kind) + (a.size != null
+        ? ' - ' + fmtBytes(a.size) : '')));
+    return wrap;
+  }
+  return mediaFileChip(a.name, url, a.size);
+}
+function stickerEl(st) {
+  if (!safeMediaUrl(st.url) || st.format === 'lottie') {
+    return mediaFileChip('sticker: ' + (st.name || 'sticker'),
+      null, null);
+  }
+  return mediaImg(st.url, st.name || 'sticker', 'md-sticker',
+    null, false);
+}
+function embedEl(e) {
+  var cardEl = el('div', 'md-embed');
+  if (typeof e.color === 'string' && e.color.length === 7
+    && e.color.charAt(0) === '#'
+    && /^[0-9a-f]+$/.test(e.color.slice(1).toLowerCase())) {
+    cardEl.style.borderLeftColor = e.color;
+  }
+  var main = el('div', 'md-embed-main');
+  var body = el('div', 'md-embed-body');
+  if (e.provider) {
+    body.appendChild(el('div', 'md-embed-provider', e.provider));
+  }
+  if (e.author && (e.author.name || e.author.iconUrl)) {
+    var author = el('div', 'md-embed-author');
+    if (safeMediaUrl(e.author.iconUrl)) {
+      var icon = document.createElement('img');
+      icon.src = e.author.iconUrl;
+      icon.alt = '';
+      icon.loading = 'lazy';
+      icon.onerror = function () { icon.remove(); };
+      author.appendChild(icon);
+    }
+    if (e.author.name) {
+      author.appendChild(el('span', '', e.author.name));
+    }
+    body.appendChild(author);
+  }
+  if (e.title) {
+    var title = el('div', 'md-embed-title');
+    if (safeMediaUrl(e.url)) {
+      var link = el('a', '', e.title);
+      link.href = e.url;
+      link.target = '_blank';
+      link.rel = 'noopener noreferrer';
+      title.appendChild(link);
+    } else {
+      title.textContent = e.title;
+    }
+    body.appendChild(title);
+  }
+  if (e.description) {
+    body.appendChild(el('div', 'md-embed-desc', e.description));
+  }
+  if (e.fields && e.fields.length) {
+    var fields = el('div', 'md-embed-fields');
+    e.fields.forEach(function (f) {
+      var field = el('div', 'md-embed-field');
+      if (f.name) field.appendChild(el('div', 'fn', f.name));
+      if (f.value) field.appendChild(el('div', 'fv', f.value));
+      fields.appendChild(field);
+    });
+    body.appendChild(fields);
+  }
+  main.appendChild(body);
+  // A gifv/video embed's thumbnail is the same GIF paused;
+  // showing both doubles it.
+  if (!e.video && e.thumbnail && safeMediaUrl(e.thumbnail.url)) {
+    main.appendChild(mediaImg(e.thumbnail.url,
+      e.title || 'thumbnail', 'md-embed-thumb', e.thumbnail, false));
+  }
+  cardEl.appendChild(main);
+  if (e.video && safeMediaUrl(e.video.url)) {
+    var gifLike = e.type === 'gifv'
+      || e.video.url.indexOf('tenor.com') >= 0
+      || e.video.url.indexOf('giphy.com') >= 0;
+    cardEl.appendChild(mediaVideo(e.video.url, e.video, gifLike));
+  } else if (e.image && safeMediaUrl(e.image.url)) {
+    cardEl.appendChild(mediaImg(e.image.url, e.title || 'image',
+      'md-embed-img', e.image, false));
+  }
+  if (e.footer && (e.footer.text || e.footer.iconUrl)) {
+    var footer = el('div', 'md-embed-footer');
+    if (safeMediaUrl(e.footer.iconUrl)) {
+      var ficon = document.createElement('img');
+      ficon.src = e.footer.iconUrl;
+      ficon.alt = '';
+      ficon.loading = 'lazy';
+      ficon.onerror = function () { ficon.remove(); };
+      footer.appendChild(ficon);
+    }
+    if (e.footer.text) {
+      footer.appendChild(el('span', '', e.footer.text));
+    }
+    cardEl.appendChild(footer);
+  }
+  return cardEl;
+}
+function unfurlEl(md) {
+  var label = (md.source === 'tenor' ? 'Tenor' : 'Giphy') + ' GIF';
+  if (md.kind === 'image' && safeMediaUrl(md.url)) {
+    return mediaImg(md.url, label, 'md-img', null, false);
+  }
+  if (md.kind === 'video' && safeMediaUrl(md.url)) {
+    return mediaVideo(md.url, null, true);
+  }
+  if (!safeMediaUrl(md.url)) return null;
+  var link = el('a', 'md-unfurl-link', label + ' - open');
+  link.href = md.url;
+  link.target = '_blank';
+  link.rel = 'noopener noreferrer';
+  return link;
+}
+function mediaLabel(m) {
+  if (!m) return 'an earlier message';
+  if (m.content) return m.content.slice(0, 90);
+  if (m.stickers && m.stickers.length) return 'sticker';
+  if (m.embeds && m.embeds.length) {
+    return m.embeds[0].title || 'embed';
+  }
+  if (m.media && m.media.length) return 'GIF';
+  if (m.attachments && m.attachments.length) {
+    var kind = mediaKindOf(m.attachments[0]);
+    return kind === 'image' ? 'image' : kind;
+  }
+  return 'message';
+}
+function mediaEls(m) {
+  var out = [];
+  (m.attachments || []).forEach(function (a) {
+    out.push(attachmentEl(a));
+  });
+  (m.stickers || []).forEach(function (st) {
+    out.push(stickerEl(st));
+  });
+  (m.embeds || []).forEach(function (e) { out.push(embedEl(e)); });
+  (m.media || []).forEach(function (md) {
+    var node = unfurlEl(md);
+    if (node) out.push(node);
+  });
+  return out;
+}
 function btn(label, cls, onclick, iconName) {
   var b = el('button', 'btn ' + (cls || ''));
   if (iconName) b.appendChild(icon(iconName));
@@ -2464,6 +3088,8 @@ var PAGE_TITLES = {
   voice: ['Voice', 'Auto-join voice, join-to-create and ears'],
   personalities: ['Personalities', 'Archetype and dialect per bot'],
   groups: ['Groups', 'Squads, leaders and presets'],
+  servers: ['Servers', 'Server access — pending servers stay silent'],
+  invite: ['Invite', 'Add mother first, then the army'],
   religion: ['Religion', 'Sourced, respectful religion answers'],
   ai: ['Free AI', 'Free-tier AI for complex turns, local engine for casual'],
   logs: ['Logs', 'Recent events from the army'],
@@ -2564,6 +3190,7 @@ function render() {
     overview: pageOverview, bots: pageBots, users: pageUsers,
     chat: pageChat, takeover: pageTakeover, live: pageLive, voice: pageVoice,
     personalities: pagePersonalities, groups: pageGroups,
+    servers: pageServers, invite: pageInvite,
     religion: pageReligion, ai: pageAi, logs: pageLogs, settings: pageSettings
   };
   (builders[PAGE] || pageOverview)(main);
@@ -3862,6 +4489,265 @@ function religionOn() {
   }
   return !S.systems || S.systems.religionHelp !== false;
 }
+// --- servers (whitelist) + invite -------------------------------------
+function copyText(text, label) {
+  function done() { toast((label || 'Link') + ' copied'); }
+  function fallback() {
+    var ta = document.createElement('textarea');
+    ta.value = text;
+    ta.style.position = 'fixed'; ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    try { document.execCommand('copy'); done(); }
+    catch (e) { toast('Copy failed — long-press the link', true); }
+    ta.remove();
+  }
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(text).then(done, fallback);
+  } else fallback();
+}
+function statusBadge(status) {
+  if (status === 'approved') return badge('approved', 'green');
+  if (status === 'pending') return badge('pending', 'amber');
+  if (status === 'denied') return badge('denied', 'red');
+  return badge('unknown', '');
+}
+function pageServers(main) {
+  var wl = S.whitelist || {};
+  var cfg = wl.config || {};
+  var summary = wl.summary || {};
+  var servers = wl.servers || [];
+  var head = card('servers-head');
+  head.appendChild(cardHead('Server access',
+    'New servers start pending and the bots stay silent there '
+    + 'until you approve them. Servers the army was already in '
+    + 'were approved automatically. Your own servers always pass.'));
+  var counts = el('div', 'btn-row');
+  counts.appendChild(badge((summary.pending || 0) + ' pending',
+    summary.pending ? 'amber' : ''));
+  counts.appendChild(badge((summary.approved || 0) + ' approved', 'green'));
+  counts.appendChild(badge((summary.denied || 0) + ' denied',
+    summary.denied ? 'red' : ''));
+  head.appendChild(counts);
+  main.appendChild(head);
+
+  var pending = servers.filter(function (s) { return s.status === 'pending'; });
+  var rest = servers.filter(function (s) { return s.status !== 'pending'; });
+  function serverCard(srv) {
+    var box = card();
+    if (srv.status === 'pending') {
+      box.style.borderColor = 'rgba(232,163,61,.55)';
+      box.style.background = 'rgba(232,163,61,.05)';
+    }
+    var row = el('div', 'select-row');
+    row.appendChild(avatarEl(srv.name || 'Server', srv.iconUrl, 42, true));
+    var grow = el('div', 'grow');
+    grow.style.flex = '1';
+    grow.style.marginLeft = '10px';
+    var title = el('div', 'row-label', srv.name || 'Server');
+    title.appendChild(document.createTextNode(' '));
+    title.appendChild(statusBadge(srv.status));
+    grow.appendChild(title);
+    var bits = [];
+    if (srv.memberCount != null) bits.push(fmtNum(srv.memberCount) + ' members');
+    if (srv.ownerName) bits.push('owner ' + srv.ownerName);
+    else if (srv.ownerId) bits.push('owner ' + srv.ownerId);
+    bits.push(srv.present
+      ? ((srv.motherPresent ? 'mother' : 'no mother')
+        + (srv.botsPresent && srv.botsPresent.length
+          ? ' + ' + srv.botsPresent.join(', ') : ' + no army bots'))
+      : 'bots not in this server');
+    if (srv.at) bits.push('since ' + fmtDateTime(new Date(srv.at).toISOString()));
+    if (srv.by) bits.push('by ' + srv.by);
+    if (srv.leftAt) bits.push('bots left');
+    grow.appendChild(el('div', 'row-desc', bits.join(' \\u00b7 ')));
+    grow.appendChild(el('div', 'row-desc', srv.guildId));
+    row.appendChild(grow);
+    box.appendChild(row);
+    var actions = el('div', 'btn-row');
+    actions.style.marginTop = '10px';
+    if (srv.status !== 'approved') {
+      actions.appendChild(btn('Approve', 'primary small', function () {
+        act('whitelistApprove', { guildId: srv.guildId },
+          { successMsg: 'Approved ' + (srv.name || srv.guildId) });
+      }, 'shield'));
+    }
+    if (srv.status !== 'denied') {
+      actions.appendChild(btn('Deny', 'danger small', function () {
+        act('whitelistDeny', { guildId: srv.guildId },
+          { successMsg: 'Denied ' + (srv.name || srv.guildId) });
+      }, 'x'));
+    }
+    if (srv.status !== 'unknown') {
+      actions.appendChild(btn('Remove', 'ghost small', function () {
+        act('whitelistRemove', { guildId: srv.guildId }, {
+          successMsg: 'Removed ' + (srv.name || srv.guildId),
+          confirmMsg: 'Remove the access record for '
+            + (srv.name || srv.guildId)
+            + '? The bots stay silent there until approved again.'
+        });
+      }, 'trash'));
+    }
+    box.appendChild(actions);
+    return box;
+  }
+  if (pending.length) {
+    main.appendChild(groupHead('Waiting on you', pending.length));
+    pending.forEach(function (srv) { main.appendChild(serverCard(srv)); });
+  }
+  if (rest.length) {
+    main.appendChild(groupHead('All servers', rest.length));
+    rest.forEach(function (srv) { main.appendChild(serverCard(srv)); });
+  }
+  if (!servers.length) {
+    main.appendChild(emptyState('servers', 'No servers yet',
+      'When a bot joins a server it shows up here for approval.'));
+  }
+
+  var leave = card('servers-autoleave');
+  leave.appendChild(cardHead('Auto-leave',
+    'Off by default. When on, bots leave pending/denied servers '
+    + 'after the grace period. The server owner gets the access '
+    + 'instructions by DM first.'));
+  leave.appendChild(toggleRow('Auto-leave unapproved servers',
+    'Leave after the grace period below',
+    cfg.autoLeave === true, function (v) {
+      save({ whitelistConfig: { autoLeave: v } });
+    }));
+  leave.appendChild(stepperRow('Grace period', 'Hours before leaving',
+    cfg.graceHours || 24, 1, 720, function (v) {
+      save({ whitelistConfig: { graceHours: v } });
+    }));
+  main.appendChild(leave);
+
+  var audit = wl.audit || [];
+  if (audit.length) {
+    var log = card('servers-audit');
+    log.appendChild(cardHead('Access log', 'Latest decisions first'));
+    var list = el('ul', 'plain');
+    audit.slice(0, 20).forEach(function (e) {
+      list.appendChild(el('li', '',
+        e.action + ' — ' + (e.name || e.guildId)
+        + (e.by ? ' · by ' + e.by : '')
+        + (e.at ? ' · ' + fmtAgo(new Date(e.at).toISOString()) : '')));
+    });
+    log.appendChild(list);
+    main.appendChild(log);
+  }
+}
+function inviteRow(name, sub, avatarUrl, inviteUrl, online) {
+  var row = el('div', 'select-row');
+  row.appendChild(avatarEl(name, avatarUrl, 40, false));
+  var grow = el('div', 'grow');
+  grow.style.flex = '1';
+  grow.style.marginLeft = '10px';
+  var title = el('div', 'row-label', name);
+  if (online != null) {
+    title.appendChild(document.createTextNode(' '));
+    title.appendChild(badge(online ? 'online' : 'offline',
+      online ? 'green' : ''));
+  }
+  grow.appendChild(title);
+  if (sub) grow.appendChild(el('div', 'row-desc', sub));
+  row.appendChild(grow);
+  if (inviteUrl) {
+    var link = el('a', 'btn primary small', 'Add');
+    link.href = inviteUrl;
+    link.target = '_blank';
+    link.rel = 'noopener noreferrer';
+    row.appendChild(link);
+    row.appendChild(btn('Copy', 'small', function () {
+      copyText(inviteUrl, name + ' invite');
+    }));
+  } else {
+    row.appendChild(badge('no client id yet', 'amber'));
+  }
+  return row;
+}
+function permList(perms) {
+  var list = el('ul', 'plain');
+  (perms || []).forEach(function (p) {
+    list.appendChild(el('li', '', p.name + (p.why ? ' — ' + p.why : '')));
+  });
+  return list;
+}
+function pageInvite(main) {
+  var inv = S.invites || {};
+  var mother = inv.mother || {};
+  var army = inv.army || [];
+  var how = card('invite-how');
+  how.appendChild(cardHead('Add the whole army',
+    'Servers need your approval first — new servers land on the '
+    + 'Servers page as pending and stay silent until approved.'));
+  var steps = el('ol', 'plain');
+  [
+    'Add mother first (link below). She takes commands and setup.',
+    'Approve the server on the Servers page.',
+    'Then add each army bot. They hang out in chat and voice.',
+    'In the server, run !setup to finish.'
+  ].forEach(function (line) { steps.appendChild(el('li', '', line)); });
+  how.appendChild(steps);
+  if (inv.owner && inv.owner.profileUrl) {
+    var ownerRow = el('div', 'btn-row');
+    ownerRow.style.marginTop = '10px';
+    var profile = el('a', 'btn small',
+      'Owner profile' + (inv.owner.username
+        ? ' @' + inv.owner.username : ''));
+    profile.href = inv.owner.profileUrl;
+    profile.target = '_blank';
+    profile.rel = 'noopener noreferrer';
+    ownerRow.appendChild(profile);
+    ownerRow.appendChild(btn('Copy profile link', 'ghost small',
+      function () { copyText(inv.owner.profileUrl, 'Profile link'); }));
+    how.appendChild(ownerRow);
+  }
+  main.appendChild(how);
+
+  var motherBox = card('invite-mother');
+  motherBox.appendChild(cardHead('Mother',
+    'Commands, setup, join-to-create. Add her first.'));
+  motherBox.appendChild(inviteRow(
+    mother.name || 'mother',
+    mother.username ? '@' + mother.username : null,
+    mother.avatarUrl, mother.inviteUrl, mother.online));
+  if (mother.inviteUrl) {
+    var urlRow = el('div', 'row-desc', mother.inviteUrl);
+    urlRow.style.marginTop = '8px';
+    urlRow.style.wordBreak = 'break-all';
+    motherBox.appendChild(urlRow);
+  }
+  motherBox.appendChild(groupHead('Mother permissions', null));
+  motherBox.appendChild(permList(mother.permissions));
+  main.appendChild(motherBox);
+
+  var armyBox = card('invite-army');
+  armyBox.appendChild(cardHead('Army bots',
+    'Chat + voice. Add them after mother and approval.'));
+  if (!army.length) {
+    armyBox.appendChild(emptyState('bots', 'No army bots yet',
+      'Add bot tokens on the Bots page first.'));
+  }
+  army.forEach(function (bot) {
+    armyBox.appendChild(inviteRow(
+      bot.displayName || bot.label,
+      bot.username ? '@' + bot.username : bot.label,
+      bot.avatarUrl, bot.inviteUrl, bot.online));
+  });
+  if (army.length) {
+    var allRow = el('div', 'btn-row');
+    allRow.style.marginTop = '10px';
+    allRow.appendChild(btn('Copy all army links', 'small', function () {
+      copyText(army.filter(function (b) { return b.inviteUrl; })
+        .map(function (b) {
+          return (b.displayName || b.label) + ': ' + b.inviteUrl;
+        }).join('\\n'), 'Army links');
+    }));
+    armyBox.appendChild(allRow);
+  }
+  armyBox.appendChild(groupHead('Army permissions', null));
+  armyBox.appendChild(permList(inv.armyPermissions));
+  main.appendChild(armyBox);
+}
 function pageReligion(main) {
   var box = card('religion-toggle');
   var head = cardHead('Religion help',
@@ -3935,6 +4821,16 @@ function pageAi(main) {
     save({ features: { ai: { mode: v } }, systems: { freeAi: v === 'free' } });
   }));
   box.appendChild(row);
+  var shareOn = ai.shareAiKey === true
+    || (S.systems && S.systems.shareAiKey === true);
+  box.appendChild(toggleRow('Share my key with other servers',
+    shareOn
+      ? 'On: servers without their own key use your key and your daily budget.'
+      : 'Off (default): servers without their own free key stay on the local engine — your key and budget are only for your servers and DMs.',
+    shareOn, function (v) {
+      save({ systems: { shareAiKey: v },
+        features: { ai: { shareAiKey: v } } });
+    }, 'ai-share-key'));
   (ai.lines || []).forEach(function (line) {
     box.appendChild(el('p', 'note', line));
   });
@@ -3971,6 +4867,32 @@ function pageAi(main) {
   }));
   prov.appendChild(btnRow);
   main.appendChild(prov);
+
+  var perServer = card('ai-guild-keys');
+  perServer.appendChild(cardHead('Per-server keys',
+    'A server with its own free key uses that key and its own daily budget. Keys themselves are never shown here — only whether one is set.'));
+  var keyRows = ai.guildKeys || [];
+  if (!keyRows.length) {
+    perServer.appendChild(el('p', 'note',
+      'No servers known yet. Server admins can add a free key in their server with /aikey set.'));
+  }
+  keyRows.forEach(function (r) {
+    var line = el('div', 'toggle-row');
+    var g = el('div', 'grow');
+    g.appendChild(el('div', 'row-label',
+      (r.name || 'server') + ' · ' + r.guildId));
+    g.appendChild(el('div', 'row-desc',
+      'groq: ' + (r.groq ? 'set' : 'not set')
+      + ' · gemini: ' + (r.gemini ? 'set' : 'not set')
+      + (r.groq || r.gemini
+        ? ' — uses its own key'
+        : shareOn
+          ? ' — using your shared key'
+          : ' — local engine only (no key, sharing off)')));
+    line.appendChild(g);
+    perServer.appendChild(line);
+  });
+  main.appendChild(perServer);
 }
 function pageLogs(main) {
   var toolbar = el('div', 'toolbar');
@@ -4447,14 +5369,11 @@ function tkRenderFeed() {
       })[0];
       body.appendChild(el('div', 'tk-reply-ref',
         'replying to ' + (target
-          ? target.authorName + ': ' + target.content.slice(0, 80)
+          ? target.authorName + ': ' + mediaLabel(target)
           : 'an earlier message')));
     }
     if (m.content) body.appendChild(el('div', 'tk-text', m.content));
-    (m.attachments || []).forEach(function (a) {
-      var att = el('div', 'tk-att', 'attachment: ' + a.name);
-      body.appendChild(att);
-    });
+    mediaEls(m).forEach(function (node) { body.appendChild(node); });
     if (m.reactions && m.reactions.length) {
       body.appendChild(el('div', 'tk-reactions',
         m.reactions.map(function (r) {
@@ -4854,10 +5773,15 @@ function lvFiltered() {
   var q = LV_SEARCH.trim().toLowerCase();
   return ((LV_DATA && LV_DATA.messages) || []).filter(function (m) {
     if (!q) return true;
-    return [m.content, m.authorName, m.channelName, m.guildName]
-      .some(function (v) {
-        return String(v || '').toLowerCase().indexOf(q) >= 0;
-      });
+    var hay = [m.content, m.authorName, m.channelName, m.guildName];
+    (m.attachments || []).forEach(function (a) { hay.push(a.name); });
+    (m.stickers || []).forEach(function (st) { hay.push(st.name); });
+    (m.embeds || []).forEach(function (e) {
+      hay.push(e.title); hay.push(e.description);
+    });
+    return hay.some(function (v) {
+      return String(v || '').toLowerCase().indexOf(q) >= 0;
+    });
   });
 }
 function lvIsImage(a) {
@@ -4883,8 +5807,19 @@ function lvMsgSig(m, groupStart) {
     (m.reactions || []).map(function (r) {
       return r.emoji + ':' + r.count;
     }).join(','),
-    (m.attachments || []).map(function (a) { return a.url || a.name; })
-      .join(',')
+    (m.attachments || []).map(function (a) {
+      return (a.url || a.name) + ':' + (a.kind || '');
+    }).join(','),
+    (m.stickers || []).map(function (st) {
+      return st.url || st.name;
+    }).join(','),
+    (m.embeds || []).map(function (e) {
+      return [e.title || '', e.description || '',
+        (e.image && e.image.url) || '',
+        (e.thumbnail && e.thumbnail.url) || '',
+        (e.video && e.video.url) || ''].join('~');
+    }).join(','),
+    (m.media || []).map(function (md) { return md.url; }).join(',')
   ].join('|');
 }
 function lvReact(m, emoji) {
@@ -4933,8 +5868,7 @@ function lvBuildMsg(m, groupStart, byId) {
     ref.appendChild(el('span', '', '\\u21a9'));
     if (target) {
       ref.appendChild(el('b', '', '@' + target.authorName));
-      ref.appendChild(el('span', '',
-        target.content ? target.content.slice(0, 90) : 'attachment'));
+      ref.appendChild(el('span', '', mediaLabel(target)));
     } else {
       ref.appendChild(el('span', '', 'replying to an earlier message'));
     }
@@ -4954,29 +5888,7 @@ function lvBuildMsg(m, groupStart, byId) {
     body.appendChild(head);
   }
   if (m.content) body.appendChild(el('div', 'dc-text', m.content));
-  (m.attachments || []).forEach(function (a) {
-    if (lvIsImage(a)) {
-      var img = document.createElement('img');
-      img.className = 'dc-img';
-      img.src = a.url;
-      img.alt = a.name || 'image';
-      img.loading = 'lazy';
-      img.onclick = function () {
-        window.open(a.url, '_blank', 'noopener');
-      };
-      body.appendChild(img);
-    } else {
-      var att = el('div', 'dc-att', a.name);
-      if (a.url) {
-        var link = el('a', '', 'download');
-        link.href = a.url;
-        link.target = '_blank';
-        link.rel = 'noopener noreferrer';
-        att.appendChild(link);
-      }
-      body.appendChild(att);
-    }
-  });
+  mediaEls(m).forEach(function (node) { body.appendChild(node); });
   if (m.reactions && m.reactions.length) {
     var reacts = el('div', 'dc-reactions');
     m.reactions.forEach(function (r) {
@@ -6058,7 +6970,14 @@ export function createDashboard({
       ? `default-src 'none'; script-src 'nonce-${nonce}'; `
         + `style-src 'nonce-${nonce}'; connect-src 'self'; `
         + `img-src https://cdn.discordapp.com `
-        + `https://media.discordapp.net; base-uri 'none'; `
+        + `https://media.discordapp.net https://media.tenor.com `
+        + `https://tenor.com https://i.giphy.com `
+        + `https://media.giphy.com https://giphy.com; `
+        + `media-src https://cdn.discordapp.com `
+        + `https://media.discordapp.net https://media.tenor.com `
+        + `https://tenor.com https://i.giphy.com `
+        + `https://media.giphy.com https://giphy.com; `
+        + `base-uri 'none'; `
         + `form-action 'none'; frame-ancestors 'none'`
       : "default-src 'none'; frame-ancestors 'none'");
   }

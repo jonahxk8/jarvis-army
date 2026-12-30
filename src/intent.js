@@ -30,6 +30,85 @@ function stripIntensifiers(tokens) {
   return tokens.filter((t) => !isProfanityWord(t) && t !== 'the');
 }
 
+// --- Access asks ----------------------------------------------------
+// "how do i get this bot", "can i add jarvis to my server",
+// "invite link?" — people asking how to get the army for their
+// own server. Chat answers with the access embed (add the owner
+// + add the bot buttons), never a topic take.
+//
+// Strong forms name the bot/army/jarvis/you and match anywhere.
+// Bare "invite link" is ambiguous (server invite vs bot invite),
+// so it only counts when the message is directed at a bot
+// (wake word, name, mention, reply, DM) — caller passes directed.
+// Generic "how do i add a bot to my server" is NOT an access ask:
+// "a bot" is any bot, not this one.
+export function isAccessAsk(text, { names = [], directed = false } = {}) {
+  const raw = String(text ?? '').trim();
+  if (!raw) return false;
+  const bare = tokenizeWords(raw.replace(/<@!?\d+>/g, ' '))
+    .map((t) => t.replace(/'/g, ''))
+    .join(' ');
+  if (!bare) return false;
+  const named = nameTokensOf(names);
+  const hasName = bare.split(' ').some((t) => named.has(t))
+    || /\bjarvis\b/.test(bare);
+  // The thing being asked for: this bot / the army / you / a name.
+  const target = '(?:this bot|the bot|your bot|ur bot|this army|the army'
+    + '|your army|ur army|these bots|the bots|jarvis|you|u|him|them)';
+  const verb = '(?:get|add|invite|put|bring)';
+  const strong = [
+    // how do/can i get/add … ; how to get … ; where do i get …
+    // ("get you/u" alone is not access — that needs a bot noun)
+    new RegExp(`\\b(?:how|where) (?:do i|can i|to|do we|can we) (?:add|invite|put|bring) (?:${target}|\\w+ )`),
+    new RegExp(`\\b(?:how|where) (?:do i|can i|to|do we|can we) get (?:this bot|the bot|your bot|ur bot|this army|the army|jarvis|these bots|the bots|\\w+ )`),
+    new RegExp(`\\bhow (?:add|invite) ${target}\\b`),
+    /\bhow get (?:this bot|the bot|jarvis|the army)\b/,
+    // can i add/invite you/jarvis/this bot (to my server)?
+    new RegExp(`\\bcan (?:i|we) (?:add|invite|put|bring) ${target}\\b`),
+    /\bcan (?:i|we) get (?:this bot|the bot|your bot|ur bot|this army|the army|jarvis|these bots|the bots)\b/,
+    // i want this bot / want to add you to my server
+    // (bare "i want you" is not an access ask)
+    /\b(?:i |we )?want (?:this bot|the bot|your bot|ur bot|this army|the army|jarvis|these bots|the bots)\b/,
+    new RegExp(`\\b(?:i |we )?want to ${verb} ${target}\\b`),
+    new RegExp(`\\bwanna ${verb} ${target}\\b`),
+    // add you/jarvis to my server? · join my server · come to my server
+    new RegExp(`\\b${verb} ${target} (?:to|in|into) (?:my|our|the) (?:server|srv|gc)\\b`),
+    /\b(?:join|come to|pull up to) (?:my|our) (?:server|srv|gc)\b/,
+    /\bcan (?:you|u) (?:join|come to) (?:my|our) (?:server|srv|gc)\b/,
+    // is this bot public / can anyone add you
+    /\bis (?:this|the) bot (?:public|invitable|available|free to add)\b/,
+    new RegExp(`\\bcan (?:anyone|people|anybody) ${verb} ${target}\\b`),
+    // bot invite / invite for the bot / link to add the bot
+    /\b(?:bot|jarvis|army) invite\b/,
+    /\binvite (?:link )?(?:for|to add) (?:the bot|this bot|jarvis|the army|you|u)\b/,
+    /\blink to (?:add|get|invite) (?:the bot|this bot|jarvis|the army|you|u)\b/
+  ];
+  if (strong.some((re) => re.test(bare))) {
+    // "how do i get <name> …" needs the name to be one of ours;
+    // the \w+ arm above only counts with a known bot name present.
+    if (hasName || !new RegExp(
+      `\\b(?:how|where) (?:do i|can i|to) ${verb} \\w+`).test(bare)
+      || new RegExp(`\\b(?:how|where) (?:do i|can i|to) ${verb} ${target}\\b`)
+        .test(bare)) {
+      return true;
+    }
+  }
+  if (hasName && new RegExp(
+    `\\b(?:how|where|can i|can we) (?:do i |can i |to )?${verb}\\b`).test(bare)) {
+    return true;
+  }
+  // Directed-only: bare invite/link asks aimed at a bot.
+  if (directed && (
+    /\b(?:invite link|inv link|add link)\b/.test(bare)
+    || /\b(?:send|drop|give|gimme|share) (?:me )?(?:the )?(?:invite|link)\b/.test(bare)
+    || /\b(?:whats|what is|wheres|where is) (?:the )?(?:invite|link)\b/.test(bare)
+    || /^(?:invite|link|inv)\??$/.test(bare)
+  )) {
+    return true;
+  }
+  return false;
+}
+
 export function detectIntent(text, { names = [] } = {}) {
   const raw = String(text ?? '').trim();
   if (!raw) return null;
@@ -57,6 +136,13 @@ export function detectIntent(text, { names = [] } = {}) {
   }
   if (/^(talk|speak|say something)$/.test(bare)) {
     return read('command', 'botQuestion', ['talk-command']);
+  }
+  // --- Access ask: how to get/add the army. Chat answers with
+  // the access embed; the words are never a topic. (Bare invite
+  // links need directed context, which only chat knows — it
+  // calls isAccessAsk directly for those.)
+  if (isAccessAsk(raw, { names })) {
+    return read('accessAsk', 'accessAsk', ['access-ask']);
   }
   if (/\b(ur|youre|you are) (fat|ugly|chopped|stupid|dumb)\b/.test(bare)) {
     return read('insult', 'insultReply', ['directed-insult']);
@@ -250,7 +336,7 @@ export const MEANING_FIRST_CATEGORIES = new Set([
   'requestDeflect', 'appearanceReply', 'religionIdentity',
   'selfAwareReply', 'complimentReply',
   'thanksReply', 'apologyReply', 'greeting', 'howAreYou',
-  'smalltalk', 'signoff', 'flirtDeflect', 'confusion'
+  'smalltalk', 'signoff', 'flirtDeflect', 'confusion', 'accessAsk'
 ]);
 
 // ----------------------------------------------------------------

@@ -292,11 +292,36 @@ export function pruneMemoryLong(state, now = Date.now()) {
     for (const item of person.items) all.push({ key, item });
     for (const ev of person.episodic) allEpisodic.push({ key, ev });
   }
+  // Global caps are fair-share per guild: overflow drops the
+  // weakest entries of whichever guild holds the most, so one
+  // busy guild's memory never evicts another guild's.
+  const guildOfKey = (key) => key.slice(0, key.lastIndexOf(':'));
+  const fairDrop = (entries, cap, weakestFirst) => {
+    const drop = new Set();
+    const byGuild = new Map();
+    for (const entry of entries) {
+      const g = guildOfKey(entry.key);
+      if (!byGuild.has(g)) byGuild.set(g, []);
+      byGuild.get(g).push(entry);
+    }
+    for (const list of byGuild.values()) list.sort(weakestFirst);
+    let total = entries.length;
+    while (total > cap) {
+      const biggest = [...byGuild.entries()]
+        .filter(([, list]) => list.length)
+        .sort((a, b) => b[1].length - a[1].length)[0];
+      if (!biggest) break;
+      drop.add(biggest[1].shift().value);
+      total -= 1;
+    }
+    return drop;
+  };
   if (all.length > MEMORY_LONG_LIMITS.itemsTotal) {
-    all.sort((a, b) => memoryRelevance(a.item, now) - memoryRelevance(b.item, now));
-    const drop = new Set(
-      all.slice(0, all.length - MEMORY_LONG_LIMITS.itemsTotal)
-        .map(({ item }) => item));
+    const drop = fairDrop(
+      all.map(({ key, item }) => ({ key, value: item })),
+      MEMORY_LONG_LIMITS.itemsTotal,
+      (a, b) => memoryRelevance(a.value, now)
+        - memoryRelevance(b.value, now));
     for (const person of Object.values(ml.people)) {
       const before = person.items.length;
       person.items = person.items.filter((item) => !drop.has(item));
@@ -306,12 +331,12 @@ export function pruneMemoryLong(state, now = Date.now()) {
   if (allEpisodic.length > MEMORY_LONG_LIMITS.episodicTotal) {
     const rank = (ev) => (['resolved', 'cancelled'].includes(ev.status)
       ? 0 : ev.status === 'asked' ? 1 : 2);
-    allEpisodic.sort((a, b) => rank(a.ev) - rank(b.ev)
-      || (a.ev.importance ?? 1) - (b.ev.importance ?? 1)
-      || b.ev.eventAt - a.ev.eventAt);
-    const drop = new Set(
-      allEpisodic.slice(0, allEpisodic.length
-        - MEMORY_LONG_LIMITS.episodicTotal).map(({ ev }) => ev));
+    const drop = fairDrop(
+      allEpisodic.map(({ key, ev }) => ({ key, value: ev })),
+      MEMORY_LONG_LIMITS.episodicTotal,
+      (a, b) => rank(a.value) - rank(b.value)
+        || (a.value.importance ?? 1) - (b.value.importance ?? 1)
+        || b.value.eventAt - a.value.eventAt);
     for (const person of Object.values(ml.people)) {
       const before = person.episodic.length;
       person.episodic = person.episodic.filter((ev) => !drop.has(ev));
@@ -323,14 +348,21 @@ export function pruneMemoryLong(state, now = Date.now()) {
       delete ml.people[key];
     }
   }
-  const keys = Object.keys(ml.people);
-  if (keys.length > MEMORY_LONG_LIMITS.people) {
-    keys.sort((a, b) => (ml.people[a].updatedAt ?? 0) - (ml.people[b].updatedAt ?? 0));
-    for (const key of keys.slice(0, keys.length - MEMORY_LONG_LIMITS.people)) {
-      removed += ml.people[key].items.length
-        + (ml.people[key].episodic?.length ?? 0);
-      delete ml.people[key];
+  while (Object.keys(ml.people).length > MEMORY_LONG_LIMITS.people) {
+    const counts = new Map();
+    for (const key of Object.keys(ml.people)) {
+      const g = guildOfKey(key);
+      counts.set(g, (counts.get(g) ?? 0) + 1);
     }
+    const biggest = [...counts.entries()]
+      .sort((a, b) => b[1] - a[1])[0][0];
+    const victim = Object.keys(ml.people)
+      .filter((key) => guildOfKey(key) === biggest)
+      .sort((a, b) => (ml.people[a].updatedAt ?? 0)
+        - (ml.people[b].updatedAt ?? 0))[0];
+    removed += ml.people[victim].items.length
+      + (ml.people[victim].episodic?.length ?? 0);
+    delete ml.people[victim];
   }
   return removed;
 }
@@ -515,10 +547,12 @@ export function recordMemoryLong(state, {
       continue;
     }
     // Uniqueness: a take only this person holds is worth more than
-    // one half the server shares.
+    // one half the server shares. Counted within this guild only —
+    // another server holding the same take says nothing here.
     let sharers = 0;
+    const guildPrefix = `${guildId ?? 'dm'}:`;
     for (const [otherKey, other] of Object.entries(ml.people)) {
-      if (otherKey === key) continue;
+      if (otherKey === key || !otherKey.startsWith(guildPrefix)) continue;
       if (other.items.some((item) => item.topic === candidate.topic)) sharers++;
     }
     ml.seq += 1;
@@ -981,8 +1015,12 @@ export function retrieveMemories(state, query = '', opts = {}) {
 
   const contextText = Array.isArray(contextTopics)
     ? contextTopics.join(' ') : String(contextTopics ?? '');
-  const channel = channelId
+  const rawChannel = channelId
     ? (state?.lore?.channels?.[String(channelId)] ?? null) : null;
+  // A lore channel tagged with another guild contributes nothing.
+  const channel = rawChannel && !(guildId && rawChannel.guildId
+    && String(rawChannel.guildId) !== String(guildId))
+    ? rawChannel : null;
   const channelTopicText = channel
     ? Object.keys(channel.topics ?? {}).join(' ') : '';
   const contextTokens = new Set(
@@ -1042,13 +1080,27 @@ export function retrieveMemories(state, query = '', opts = {}) {
   }
 
   if (profile && wantLayer('short')) {
+    // Short layer is guild-tagged in people-memory: with a guildId
+    // entries learned in other guilds don't retrieve (legacy
+    // untagged entries remain visible for back-compat).
+    const tagged = (kind, topic) => {
+      if (!guildId) return true;
+      const ids = profile.guildTags?.[`${kind}:${topic}`] ?? [];
+      return !ids.length || ids.includes(String(guildId));
+    };
     const shortDocs = [
-      ...(profile.likes ?? []).map((topic) => ({ kind: 'like', topic, refs: 1 })),
-      ...(profile.dislikes ?? []).map((topic) => ({ kind: 'dislike', topic, refs: 1 })),
-      ...(profile.bits ?? []).map((topic) => ({ kind: 'bit', topic, refs: 1 })),
-      ...(profile.callbacks ?? []).map((c) => ({
-        kind: c.kind, topic: c.topic, refs: c.refs ?? 1, at: c.at
-      }))
+      ...(profile.likes ?? []).filter((t) => tagged('like', t))
+        .map((topic) => ({ kind: 'like', topic, refs: 1 })),
+      ...(profile.dislikes ?? []).filter((t) => tagged('dislike', t))
+        .map((topic) => ({ kind: 'dislike', topic, refs: 1 })),
+      ...(profile.bits ?? []).filter((t) => tagged('bit', t))
+        .map((topic) => ({ kind: 'bit', topic, refs: 1 })),
+      ...(profile.callbacks ?? [])
+        .filter((c) => !guildId || !c.guildIds?.length
+          || c.guildIds.includes(String(guildId)))
+        .map((c) => ({
+          kind: c.kind, topic: c.topic, refs: c.refs ?? 1, at: c.at
+        }))
     ];
     for (const doc of shortDocs) {
       addDoc({
@@ -1074,6 +1126,9 @@ export function retrieveMemories(state, query = '', opts = {}) {
     }
     for (const take of channel.takes ?? []) {
       if (userId && take.userId !== String(userId)) continue;
+      const takeGuild = take.guildId ?? channel.guildId;
+      if (guildId && takeGuild
+        && String(takeGuild) !== String(guildId)) continue;
       addDoc({
         id: `lore:take:${take.userId}:${take.topic}`, layer: 'lore',
         kind: 'take', topic: take.topic, detail: take.detail ?? null,

@@ -1,6 +1,6 @@
 # jarvis-army
 
-**v3.5.0** — one "mother" Discord bot that commands a pool of other
+**v3.7.0** — one "mother" Discord bot that commands a pool of other
 bots: the army. Every army bot runs the JARVIS persona
 (`persona/jarvis.md`) — normal group-chat voice, not a butler — with
 its own label, voice pitch, and a real personality (one of 12
@@ -29,6 +29,48 @@ Voice rule, hard: dry, short, lowercase-ish, a little mean, funny
 because understated and specific. No brand-account energy, no
 motivational poster lines, no forced meme-speak, no emoji spam.
 `test/corny.test.js` audits every line bank against that rule.
+
+## What's new in v3.7.0 — multi-server + per-server keys
+
+The army can now serve **multiple servers** with data isolation
+between them (per-guild config/presets/groups, channel lists,
+people memory, receipts, lore, progression), and each server can
+bring its **own free AI key** so its AI turns run on its own quota:
+
+- **Server owners/admins:** run `!setup` for the walkthrough, then
+  `/aikey set` and paste a free Groq (console.groq.com/keys) or
+  Gemini key into the **private box** that opens. Never paste a
+  key in chat — pasted keys get deleted with a warning.
+  `!aikey status|test|remove [groq|gemini]` manages it. No key =
+  local engine, bots still talk, 100% free.
+- **Army owner — share-my-key is OFF by default, keep it that way
+  unless you mean it.** With it off, a server without its own key
+  stays local and cannot drain your free quota. The dashboard
+  toggle (`shareAiKey`) shares your global key *and its daily
+  budget* with every server the army is in. A server's exhausted
+  or bad key falls back to local — never to your key.
+  `AI_MODE=off` is still a hard off for everything, guild keys
+  included.
+- **Server access (whitelist) + invite links:** new servers start
+  **pending** — bots stay silent there (chat/VC/welcome/banter/
+  reactions) until the bot owner approves. Servers the army was
+  already in when this shipped were auto-approved on first boot,
+  and servers the bot owner owns always pass. Approve/deny/remove
+  on the dashboard **Servers** page or with
+  `!whitelist list|approve|deny|remove [guildId]`; optional
+  auto-leave (off by default, grace hours) DMs the guild owner
+  access instructions before leaving. Asking a bot "how do I add
+  this bot" gets the access embed (owner profile + server +
+  mother invite buttons); the dashboard **Invite** page has
+  copyable per-bot invite links (mother first, then the army).
+- **Attachments:** attachment-only messages are read as "sent an
+  attachment" and image posts can draw reactions. Bots do **not**
+  see image contents (no vision model) — don't expect commentary
+  on what's in a picture.
+- **Observability:** structured logs (severity/component/event/
+  correlation id) behind `!logs` + dashboard, extended secret
+  redaction, in-process metrics counters. Full audit:
+  `docs/AUDIT-ENTERPRISE.md`; release history: `CHANGELOG.md`.
 
 ## What's new in v3.2.0
 
@@ -740,7 +782,9 @@ npm start
 | Variable | Required | What it does |
 | --- | --- | --- |
 | `MOTHER_TOKEN` | yes | Token of the bot that takes your commands |
-| `OWNER_ID` | yes | Your Discord user ID — the only user who can run commands |
+| `OWNER_ID` | no | Your Discord user ID — the only user who can run commands. Unset defaults to Jiah (`763299524789141525`); set it to override |
+| `ACCESS_EMBED_IMAGE` | no | Optional big image URL for the access embed |
+| `ACCESS_SERVER_INVITE` | no | Community server invite shown in the access embed, default `https://discord.gg/uhh` |
 | `AI_MODE` | no | unset/`auto` = **auto-enable free AI when a free key is present**. `free` = force on. `off` = hard off, **no AI calls at all** even with keys |
 | `GROQ_API_KEY` / `GEMINI_API_KEY` / `OPENROUTER_API_KEY` | no | Free-tier stack keys; paste and go (auto-enables unless `AI_MODE=off`). See stack table above |
 | `LLM_BASE_URL` / `LLM_API_KEY` / `LLM_MODEL` | no | Custom OpenAI-compatible free tier; auto-enables like the named keys. Broken/down = local fallback |
@@ -779,6 +823,53 @@ the pool).
    `DATA_DIR=/data`). Without a volume, the token pool is wiped on every
    redeploy and you will be re-adding bots forever.
 4. Set `TOKENS_KEY` before adding any tokens.
+5. Optional dashboard: set `DASHBOARD_TOKEN` (long random, min 12
+   chars) and generate a Railway domain for the service;
+   `DASHBOARD_SECURE_COOKIE=1` behind the Railway proxy. Anyone
+   with the dashboard token has full control (add/remove bots,
+   say-as-bot, restore backups) — treat it like a bot token.
+
+### Health check
+
+`GET /health` (unauthenticated, returns only ok/stats) is wired to
+Railway's healthcheck and the Docker `HEALTHCHECK`. Healthy means
+the process is up and at least one army bot is online (or the pool
+is empty). It does **not** prove Discord gateway health per bot,
+AI provider health, or dashboard auth — use `!doctor` for that
+(limited bots, intents, brain mode, per-server key counts,
+share-my-key state), `!alerts status` for active issues, and
+`!logs` / dashboard Logs for recent events.
+
+### Recovery
+
+- **Corrupt state:** on boot, an unreadable `state.json`/
+  `tokens.json` auto-falls back to the newest readable backup;
+  the corrupt original is preserved as `*.corrupt-<timestamp>`,
+  never overwritten. You get a health-alert DM.
+- **Manual backup/restore:** `!backup now|list`, then
+  `!backup restore <id>` + `!backup confirm <token>` (token
+  expires in 5 minutes; restore restarts the process). Backups
+  run on boot + every 6h, keeping 10, raw bytes — encrypted stays
+  encrypted. Note: backups currently cover `state.json` +
+  `tokens.json` only, and live on the same volume — copy them
+  off-box if the data matters.
+- **Changed `TOKENS_KEY`:** the old store can't be read and is
+  preserved aside; restore the old key (or the preserved file
+  with the old key) to recover — there is no re-key migration.
+- **Bot token dead / intent revoked:** owner gets an alert DM;
+  add a fresh token via `/token add`, re-enable intents in the
+  Developer Portal, restart that bot.
+
+### Rollback
+
+Redeploy the previous release (Railway deployment rollback or
+redeploy the prior commit/image). State files are forward-migrated
+on boot and migrations are additive, but a rollback across a
+release that changed state shape should pair with restoring the
+pre-upgrade backup (`!backup list` before upgrading is the cheap
+insurance). Per-server keys (`guild-keys.json`) are ignored by
+older versions, not deleted. Keep one replica during rollback —
+two mothers fight over the pool.
 
 ## Talking to the army
 
@@ -1004,6 +1095,21 @@ original username. `!rename <old> reset` clears the nickname.
 - `DASHBOARD_TOKEN` is a password for your army settings. Long,
   random, never shared, never committed. Unset it to turn the
   dashboard off entirely.
+- **Per-server AI keys** are other people's credentials: they are
+  stored sealed (with `TOKENS_KEY`), never shown back, and only
+  used for that server's turns. Share-my-key stays **off** unless
+  you deliberately want every server spending your free quota.
+
+
+## Scaling past 75–100 servers (Discord verification)
+
+Every army bot is its own Discord application, so verification is
+per bot, not per fleet: app verification is required to grow past
+100 servers (start around 75), and privileged-intent review
+(Message Content / Server Members) is triggered by reachable
+users, with annual reapplication. Full path, justification notes,
+and the multi-bot caveats: [`docs/VERIFICATION.md`](docs/VERIFICATION.md)
+(verify-current — Discord changes these thresholds).
 
 ## Development
 

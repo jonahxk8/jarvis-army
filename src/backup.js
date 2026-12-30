@@ -1,4 +1,5 @@
 // State backups — rotating snapshots of state.json + tokens.json
+// + guild-keys.json (per-server AI keys, sealed the same way)
 // under DATA_DIR/backups, corrupt-state auto-fallback, and a
 // confirm-step restore for !backup restore.
 //
@@ -21,7 +22,8 @@ import path from 'node:path';
 import { ensureAlertsState, raiseIssue, sanitizeAlertText } from './alerts.js';
 
 export const DEFAULT_KEEP = 10;
-export const BACKUP_FILES = Object.freeze(['state.json', 'tokens.json']);
+export const BACKUP_FILES = Object.freeze(
+  ['state.json', 'tokens.json', 'guild-keys.json']);
 export const RESTORE_TOKEN_TTL_MS = 5 * 60_000;
 export const BACKUP_INTERVAL_MS = 6 * 60 * 60_000;
 
@@ -98,11 +100,13 @@ export function createBackup({
       atomicWrite(path.join(destDir, name), raw);
       const encrypted = isEncryptedBlob(raw);
       manifest.files[name] = { bytes: raw.length, sha256: sha256(raw), encrypted };
-      if (name === 'tokens.json' && !encrypted) {
+      if ((name === 'tokens.json' || name === 'guild-keys.json')
+        && !encrypted) {
         // Store itself is plaintext (TOKENS_KEY unset): the copy
         // is exactly as (in)secure as the original. Flag it, but
         // never log or return the contents.
-        warnings.push('tokens-plaintext');
+        warnings.push(name === 'tokens.json'
+          ? 'tokens-plaintext' : 'guild-keys-plaintext');
       }
     }
     atomicWrite(path.join(destDir, 'manifest.json'),

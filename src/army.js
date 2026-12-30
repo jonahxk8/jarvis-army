@@ -11,7 +11,9 @@ import { maySpeak, think } from './brain.js';
 import {
   contextStore, handleMemberJoin, onMessage as chatMessage, setResponderPool
 } from './chat.js';
-import { state } from './state.js';
+import { saveState, state } from './state.js';
+import { registerGuildJoin } from './whitelist.js';
+import { logEvent } from './logging.js';
 import { systemEnabled, voiceGate } from './v3.js';
 import { listGroups } from './config.js';
 import { maybeSlangInsert, moodFor, vcOrder } from './advanced.js';
@@ -242,9 +244,25 @@ export async function spawn(rec, retries = 3) {
       client.on(Events.UserUpdate, (_old, user) => {
         if (isSelf(user?.id)) refreshBotIdentity(client, rec, { user });
       });
-      // Joined a new guild: capture whatever nickname it has there.
+      // Joined a new guild: capture whatever nickname it has
+      // there, and register server access — a guild no bot has
+      // been approved for starts pending (silent) until the bot
+      // owner approves it. Mother's join prompt carries the
+      // access flow; army joins just register.
       client.on(Events.GuildCreate, (guild) => {
         refreshBotIdentity(client, rec, { guildId: guild.id });
+        try {
+          const result = registerGuildJoin(state, guild, {
+            botOwnerId: config.ownerId, source: 'army-join'
+          });
+          if (result.changed) {
+            saveState();
+            logEvent(`whitelist-${result.status}`, {
+              bot: rec.label,
+              detail: `guild ${guild.id} via army join`
+            });
+          }
+        } catch (e) { log.warn('whitelist', e.message); }
       });
       // Left/kicked: that guild's nickname no longer wakes it.
       client.on(Events.GuildDelete, (guild) => {
@@ -527,10 +545,11 @@ export function attachEars(client, rec) {
         mood: mood && mood !== 'neutral' ? mood : null,
         vibe,
         ownerTrends: state.trends ?? [], state,
+        guildId: gid, channelId: heardIn,
         contextSummary: contextStore.summary(contextId, 8)
       });
       if (systemEnabled(state, 'slangLearning')) {
-        reply = maybeSlangInsert(reply, state, Math.random, 0.06);
+        reply = maybeSlangInsert(reply, state, Math.random, 0.06, gid);
       }
       reply = capSpokenReply(reply);
       if (!reply) return;
@@ -552,6 +571,7 @@ export function attachEars(client, rec) {
         chimed++;
         speak(other, capSpokenReply(await think(orec, {
           speaker: speakRec.label, text: reply, contextId, vibe, state,
+          guildId: gid, channelId: heardIn,
           ownerTrends: state.trends ?? []
         })), voiceProfileForBot(orec),
         { channelId: heardIn, guildId: gid, priority: -1 });

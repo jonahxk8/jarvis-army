@@ -413,7 +413,7 @@ const INTENT_BY_CATEGORY = {
   stanceQuestion: 'question', stanceReply: 'statement',
   appearanceReply: 'statement', religionIdentity: 'question',
   selfAwareReply: 'statement',
-  requestDeflect: 'request'
+  requestDeflect: 'request', accessAsk: 'question'
 };
 
 const SENTENCE_STARTERS = new Set(('the what why how when where who that this '

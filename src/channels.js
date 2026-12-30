@@ -207,9 +207,14 @@ export function setChannelMode(access, mode) {
 // missing list for a kind means no group restriction for that
 // kind; a non-empty list means only those channels. A null group
 // (or null channelId/DM) adds no restriction.
-export function groupChannelAllowed(access, group, channelId, kind = 'text') {
+export function groupChannelAllowed(access, group, channelId, kind = 'text',
+  guildId = null) {
   const id = normalizeChannelId(channelId);
   if (!id) return true;
+  // A squad homed in another guild never acts here (untagged
+  // groups are army-wide by design and stay allowed).
+  if (guildId != null && group?.guildId != null
+    && String(group.guildId) !== String(guildId)) return false;
   if (!channelAllowed(access, id, kind)) return false;
   const restriction = normalizeChannelLists(
     group?.settings?.channels ?? group?.channels ?? null);

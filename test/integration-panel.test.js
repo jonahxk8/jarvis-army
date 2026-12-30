@@ -345,7 +345,10 @@ test('progression + systems toggles stay in sync', () => {
   act('cfg:systems:tgl:activity');
   assert.equal(state.systems.activity, false);
   out = act('cfg:systems:allOn');
-  assert.ok(Object.values(state.systems).every(Boolean));
+  // Every kill switch on — but shareAiKey (default off, explicit
+  // opt-in only) must never be flipped by "all on".
+  assert.ok(Object.entries(state.systems)
+    .every(([k, v]) => k === 'shareAiKey' ? v === false : Boolean(v)));
   assert.equal(state.progression.enabled, true);
 });
 

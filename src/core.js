@@ -49,9 +49,19 @@ const sttEnv = {
 };
 const stt = aiMode === 'free' && sttEnv.baseUrl && sttEnv.key ? sttEnv : null;
 
+// Bot owner: OWNER_ID env wins; unset falls back to Jiah's
+// Discord user id so owner checks + the access profile button
+// (https://discord.com/users/<ownerId>) work out of the box.
+export const DEFAULT_OWNER_ID = '763299524789141525';
+
 export const config = {
   motherToken: need('MOTHER_TOKEN'),
-  ownerId: need('OWNER_ID'),
+  ownerId: process.env.OWNER_ID || DEFAULT_OWNER_ID,
+  // Access embed (vanitys style): optional big image + the
+  // community server invite shown in the embed/buttons.
+  accessEmbedImage: process.env.ACCESS_EMBED_IMAGE || null,
+  accessServerInvite: process.env.ACCESS_SERVER_INVITE
+    || 'https://discord.gg/uhh',
   aiMode,
   aiAuto,
   aiProviders,
@@ -91,12 +101,34 @@ export const ttsProvider = () =>
 
 const LEVELS = { error: 0, warn: 1, info: 2, debug: 3 };
 const floor = LEVELS[config.level] ?? 2;
-const REDACT = /\b[A-Za-z0-9_-]{23,28}\.[A-Za-z0-9_-]{6,7}\.[A-Za-z0-9_-]{27,40}\b/g;
+
+// Console redaction parity with logging.js redact() (audit D5):
+// stdout/Railway logs must not carry provider keys that happen to
+// land in an error message/stack. Shapes: Discord bot tokens,
+// sk-/gsk_/ghp_/xox*- provider keys, Gemini AIza… and AQ.… keys,
+// Bearer credentials, and KEY=value assignments for secret-named
+// env vars. Exported for tests; keep in sync with logging.js.
+const CONSOLE_REDACTIONS = [
+  [/\b[A-Za-z0-9_-]{23,28}\.[A-Za-z0-9_-]{6,7}\.[A-Za-z0-9_-]{27,40}\b/g, '«token»'],
+  [/\b(?:sk|gsk|ghp|xox[bap])[-_][\w-]{10,}/g, '«key»'],
+  [/\bAIza[\w-]{10,}/g, '«key»'],
+  [/\bAQ\.[\w-]{10,}/g, '«key»'],
+  [/\bBearer\s+\S+/gi, 'Bearer «redacted»'],
+  [/\b([A-Z][A-Z0-9_]*(?:TOKEN|KEY|SECRET|PASSWORD)[A-Z0-9_]*)\s*[:=]\s*\S+/g,
+    '$1=«redacted»']
+];
+export function redactConsole(value) {
+  let out = String(value ?? '');
+  for (const [re, replacement] of CONSOLE_REDACTIONS) {
+    out = out.replace(re, replacement);
+  }
+  return out;
+}
 
 const emit = (lvl, args) => {
   if (LEVELS[lvl] > floor) return;
-  const line = args.map((a) => (a instanceof Error ? a.stack : typeof a === 'object' ? JSON.stringify(a) : String(a)))
-    .join(' ').replace(REDACT, '«token»');
+  const line = redactConsole(args.map((a) => (a instanceof Error ? a.stack : typeof a === 'object' ? JSON.stringify(a) : String(a)))
+    .join(' '));
   console[lvl === 'debug' ? 'log' : lvl](`${new Date().toISOString()} ${lvl.toUpperCase()} ${line}`);
 };
 

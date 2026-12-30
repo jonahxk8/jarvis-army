@@ -18,9 +18,10 @@ import {
   voiceProfileForBot
 } from './voice.js';
 import {
-  enforceVoiceAllowlist, followers, handlePanelInteraction,
-  onVoiceState, panelCtx, panelPayloadClassic, registerPanel,
-  restoreFollowers, route, trackMessage
+  enforceVoiceAllowlist, followers, handleAikeyInteraction,
+  handleAikeyModal, handlePanelInteraction, handleSetupInteraction,
+  onVoiceState, panelCtx, panelPayloadClassic, promptGuildOwner,
+  registerPanel, restoreFollowers, route, trackMessage
 } from './commands.js';
 import {
   contextStore, endAllSessions, handleMemberJoin, humanActive,
@@ -60,6 +61,7 @@ import {
 } from './takeover.js';
 import { liveBuffer, shapeLiveMessage } from './live-chat.js';
 import { isBlacklisted } from './channels.js';
+import { guildKeys } from './guild-keys.js';
 import {
   noteMemberJoined, refresh, start as startAutopilot, stop as stopAutopilot
 } from './autopilot.js';
@@ -76,6 +78,13 @@ import {
   setScheduleForceOff, setSleepEnabled, sleepStates, startAlive,
   stopAlive, wakeBot, wakeBots
 } from './alive.js';
+import {
+  accessPayload, fetchOwnerProfile, setAccessRuntime
+} from './access.js';
+import {
+  autoLeaveDue, guildApproved, markAutoLeft, migrateWhitelist,
+  registerGuildJoin, whitelistStatus
+} from './whitelist.js';
 
 initLogging({ dataDir: config.dataDir, level: process.env.LOG_LEVEL || 'info' });
 logEvent('boot', { detail: 'mother starting' });
@@ -114,6 +123,102 @@ chatNs.setVoicePresenceProvider?.(() => {
 });
 
 setStats(() => ({ online: live.size, total: store.all().length, inVoice: connections.size }));
+
+// Bot-owner profile (username/avatar) for access embeds + the
+// Invite page, fetched at runtime via config.ownerId. Cached in
+// access.js; this snapshot is what the dashboard reads.
+let ownerProfile = { id: config.ownerId, username: null, avatarUrl: null };
+async function refreshOwnerProfile() {
+  const profile = await fetchOwnerProfile(mother, config.ownerId)
+    .catch(() => null);
+  if (profile?.username) ownerProfile = profile;
+  return ownerProfile;
+}
+
+// Every guild any bot is currently in (mother + army), for
+// whitelist migration/sweeps. Mother's view carries the owner.
+function presentGuilds() {
+  const out = [];
+  for (const guild of mother.guilds.cache.values()) {
+    out.push({ id: guild.id, name: guild.name, ownerId: guild.ownerId });
+  }
+  for (const client of live.values()) {
+    for (const guild of client.guilds.cache.values()) {
+      out.push({ id: guild.id, name: guild.name, ownerId: guild.ownerId });
+    }
+  }
+  return out;
+}
+
+// Auto-leave sweep (whitelistConfig.autoLeave, default OFF):
+// pending/denied past the grace period get the access flow by DM
+// to the guild owner, then every bot leaves. Runs on boot + hourly.
+async function whitelistSweep() {
+  try {
+    const swept = migrateWhitelist(state, presentGuilds(), {
+      botOwnerId: config.ownerId
+    });
+    if (swept.migrated) {
+      log.info(`whitelist migration: ${swept.approved.length} existing server(s) approved`);
+      logEvent('whitelist-migration', {
+        detail: `${swept.approved.length} existing servers approved`
+      });
+    } else if (swept.pending.length) {
+      log.info(`whitelist: ${swept.pending.length} server(s) pending approval`);
+    }
+    for (const due of autoLeaveDue(state)) {
+      const guild = mother.guilds.cache.get(due.guildId);
+      // Access instructions to the guild owner before leaving.
+      try {
+        const ownerId = guild?.ownerId ?? due.ownerId;
+        if (ownerId) {
+          const owner = await mother.users.fetch(ownerId)
+            .catch(() => null);
+          if (owner?.send) {
+            await owner.send({
+              content: `the jarvis army is leaving${due.name ? ` **${due.name}**` : ' your server'} `
+                + 'because it was not approved. want us back? '
+                + 'add the owner below and ask for access, then re-add the bot.',
+              ...accessPayload({
+                owner: ownerProfile, ownerId: config.ownerId,
+                motherClientId: mother.user?.id ?? null,
+                status: due.status, guildName: due.name ?? null,
+                builders: {
+                  EmbedBuilder, ActionRowBuilder: discordBuilders.ActionRowBuilder,
+                  ButtonBuilder: discordBuilders.ButtonBuilder,
+                  ButtonStyle: discordBuilders.ButtonStyle,
+                  ContainerBuilder: discordBuilders.ContainerBuilder,
+                  TextDisplayBuilder: discordBuilders.TextDisplayBuilder,
+                  MessageFlags: discordBuilders.MessageFlags
+                },
+                forceClassic: true
+              }),
+              allowedMentions: { parse: [] }
+            }).catch(() => null);
+          }
+        }
+      } catch { /* DM is best-effort; leaving still happens */ }
+      let left = 0;
+      if (guild?.leave) {
+        await guild.leave().then(() => left++).catch(() => {});
+      }
+      for (const client of live.values()) {
+        const armyGuild = client.guilds.cache.get(due.guildId);
+        if (armyGuild?.leave) {
+          await armyGuild.leave().then(() => left++).catch(() => {});
+        }
+      }
+      markAutoLeft(state, due.guildId);
+      logEvent('whitelist-auto-leave', {
+        detail: `guild ${due.guildId} ${due.status}, ${left} bot(s) left`
+      });
+      log.info(`whitelist auto-leave: ${due.name ?? due.guildId} (${left} bot(s) left)`);
+    }
+    saveState();
+  } catch (e) {
+    log.warn('whitelist sweep', e.message);
+  }
+}
 
 // Health alerts (v3.2.0): the ONE unprompted DM — mother DMs the
 // owner (dispatcher enforces owner-only) when a bot dies, a token
@@ -234,6 +339,9 @@ async function takeoverResolve(botId, channelId) {
   if (!channel?.isTextBased?.() || !channel.guildId) {
     return { error: `${rec.label} cannot see that text channel` };
   }
+  if (!guildApproved(state, channel.guildId)) {
+    return { error: 'that server is not approved yet — approve it on the Servers page first' };
+  }
   return {
     rec, client, channel,
     blacklisted: !textGate(state, channel.guildId, channel.id)
@@ -257,6 +365,7 @@ const liveBlacklisted = (guildId, channelId) => isBlacklisted(
 function recordLive(msg) {
   try {
     if (!msg?.guildId || !msg.channelId || msg.system) return;
+    if (!guildApproved(state, msg.guildId)) return;
     if (liveBlacklisted(msg.guildId, msg.channelId)) {
       liveBuffer.purgeChannel(msg.channelId);
       return;
@@ -271,6 +380,7 @@ function recordLive(msg) {
 // buffer mother keeps filling.
 async function seedLiveChannel(channel) {
   if (!channel?.messages?.fetch) return;
+  if (!guildApproved(state, channel.guildId)) return;
   if (liveBlacklisted(channel.guildId, channel.id)) return;
   const last = liveSeededAt.get(channel.id) ?? 0;
   if (liveBuffer.has(channel.id) && Date.now() - last < 60_000) return;
@@ -500,7 +610,7 @@ const dashboardActions = {
       : dashFail('bots could not send there');
   },
   backupNow: () => {
-    const result = runBackup('dashboard');
+    const result = runBackup('owner');
     return result?.ok
       ? { ok: true, data: { id: result.id } }
       : dashFail(`backup failed (${result?.reason ?? 'error'})`);
@@ -642,7 +752,7 @@ const dashboardActions = {
     const released = takeovers.release(botId, channelId);
     if (rec) {
       logEvent('takeover-release', { bot: rec.label,
-        detail: released ? 'released from dashboard' : 'was not active' });
+        detail: released ? 'released by owner' : 'was not active' });
     }
     return { ok: true, data: { active: false, released } };
   },
@@ -782,7 +892,7 @@ const dashboardActions = {
     }
     takeovers.touch(r.rec.id, r.channel.id);
     takeoverAudit('takeover-delete', r.rec, r.channel,
-      String(msg.content ?? '').slice(0, 200));
+      `len=${String(msg.content ?? '').length}`);
     return { ok: true, data: { deleted: true, messageId: String(messageId) } };
   },
   // Compose @/# autocomplete. Bounded picker data only: cached
@@ -921,12 +1031,21 @@ const dashboardAdapter = createDashboardAdapter({
   inVoice: () => connections.size,
   // Dashboard directory: mother's guild/channel caches, channels
   // in Discord position order. Caps mirror the adapter's.
-  directory: () => [...mother.guilds.cache.values()].slice(0, 50)
+  directory: () => {
+    const rows = [...mother.guilds.cache.values()].slice(0, 50)
     .map((guild) => ({
       id: guild.id,
       name: guild.name,
       iconUrl: guild.iconURL({ size: 128 }) ?? null,
       memberCount: guild.memberCount ?? null,
+      ownerId: guild.ownerId ?? null,
+      ownerName: guild.members.cache.get(guild.ownerId)?.displayName
+        ?? guild.members.cache.get(guild.ownerId)?.user?.username ?? null,
+      motherPresent: true,
+      botsPresent: [...live.entries()]
+        .filter(([, client]) => client.guilds.cache.has(guild.id))
+        .map(([id]) => store.byId(id)?.displayName
+          ?? store.byId(id)?.label ?? id),
       channels: [...guild.channels.cache.values()]
         .sort((a, b) => (a.position ?? 0) - (b.position ?? 0))
         .slice(0, 500)
@@ -957,10 +1076,44 @@ const dashboardAdapter = createDashboardAdapter({
           avatarUrl: m.displayAvatarURL?.({ size: 128 })
             ?? m.user.displayAvatarURL?.({ size: 128 }) ?? null
         }))
-    })),
+    }));
+    // Army-only guilds (mother not invited there): presence rows
+    // for the Servers page; no channels/users directory.
+    const seen = new Set(rows.map((r) => r.id));
+    for (const client of live.values()) {
+      for (const guild of client.guilds.cache.values()) {
+        if (seen.has(guild.id) || rows.length >= 50) continue;
+        seen.add(guild.id);
+        rows.push({
+          id: guild.id, name: guild.name,
+          iconUrl: guild.iconURL({ size: 128 }) ?? null,
+          memberCount: guild.memberCount ?? null,
+          ownerId: guild.ownerId ?? null, ownerName: null,
+          motherPresent: false,
+          botsPresent: [...live.entries()]
+            .filter(([, c]) => c.guilds.cache.has(guild.id))
+            .map(([id]) => store.byId(id)?.displayName
+              ?? store.byId(id)?.label ?? id),
+          channels: [], users: []
+        });
+      }
+    }
+    return rows;
+  },
   listBackups: () => listBackups({ dataDir: config.dataDir }),
   aiStatus: () => ({ status: aiStackStatus() }),
+  // Per-server AI key status for the dashboard AI page: booleans
+  // only (guildKeys.allStatus never carries a key value).
+  guildKeysStatus: () => guildKeys.allStatus(),
   takeoverSessions: () => takeovers.list(),
+  motherInfo: () => ({
+    clientId: mother.user?.id ?? null,
+    name: mother.user?.globalName ?? mother.user?.username ?? 'mother',
+    username: mother.user?.username ?? null,
+    avatarUrl: mother.user?.displayAvatarURL({ size: 128 }) ?? null,
+    online: Boolean(mother.user)
+  }),
+  ownerInfo: () => ownerProfile,
   actions: dashboardActions,
   botAvatar: (rec) => live.get(rec.id)?.user
     ?.displayAvatarURL({ size: 128 }) ?? rec.customAvatarUrl ?? null,
@@ -1145,12 +1298,58 @@ mother.once(Events.ClientReady, async () => {
           'groups', 'presets', 'pool', 'channels', 'personality',
           'activity', 'progression', 'systems']
           .map((name) => ({ name, value: name }))));
+  // Server-owner surface: /setup + /aikey (guild owner/admin or
+  // bot owner; gate in commands.js, replies ephemeral). /aikey
+  // bare = instructions; set opens the private key modal — keys
+  // never travel through plain chat or slash options.
+  const setupCmd = new SlashCommandBuilder()
+    .setName('setup')
+    .setDescription('Server setup steps (server owner/admin)')
+    .addStringOption((o) => o.setName('prompt')
+      .setDescription('One-time welcome DM to the server owner')
+      .addChoices(
+        { name: 'off', value: 'off' },
+        { name: 'on', value: 'on' }));
+  const aikeyCmd = new SlashCommandBuilder()
+    .setName('aikey')
+    .setDescription('Free AI key for advanced speak (server owner/admin)')
+    .addStringOption((o) => o.setName('action')
+      .setDescription('What to do (omit for instructions)')
+      .addChoices(
+        { name: 'set', value: 'set' },
+        { name: 'status', value: 'status' },
+        { name: 'test', value: 'test' },
+        { name: 'remove', value: 'remove' }))
+    .addStringOption((o) => o.setName('provider')
+      .setDescription('Key provider')
+      .addChoices(
+        { name: 'groq', value: 'groq' },
+        { name: 'gemini', value: 'gemini' }));
   ensureV3State(state, { now: Date.now() });
-  await mother.application.commands.set([cmd.toJSON(), configCmd.toJSON()]);
+  await mother.application.commands.set([
+    cmd.toJSON(), configCmd.toJSON(),
+    setupCmd.toJSON(), aikeyCmd.toJSON()
+  ]);
   store.importBootstrap(config.bootstrap);
   registerArmyBotIds([mother.user.id]); // ears never transcribe mother
   await spawnAll();
   sweepArmyIdentity(); // real Discord names/nicknames into the store
+  // Access flow + server whitelist: mother client id for invite
+  // buttons, owner profile for embeds, then migration/sweep —
+  // guilds already joined are approved (first boot), unknown
+  // guilds register pending. Hourly sweep covers auto-leave.
+  setAccessRuntime({
+    motherClientId: mother.user.id, ownerId: config.ownerId,
+    imageUrl: config.accessEmbedImage,
+    serverInviteUrl: config.accessServerInvite
+  });
+  await refreshOwnerProfile().catch(() => {});
+  await whitelistSweep();
+  const whitelistTimer = setInterval(() => {
+    refreshOwnerProfile().catch(() => {});
+    whitelistSweep().catch(() => {});
+  }, 60 * 60_000);
+  whitelistTimer.unref?.();
   const following = restoreFollowers();
   if (following) log.info(`followers restored: ${following}`);
   startAutopilot(mother, () => followers.size > 0);
@@ -1194,6 +1393,18 @@ mother.once(Events.ClientReady, async () => {
 });
 
 mother.on(Events.InteractionCreate, async (i) => {
+  // /aikey key modal submit (permission re-checked inside; the
+  // key is stored via guild-keys and never echoed or logged).
+  if (i.isModalSubmit() && String(i.customId).startsWith('aikey:')) {
+    return handleAikeyModal(i).catch((e) => log.warn('aikey modal', e.message));
+  }
+  // Server-owner slash commands (guild owner/admin or bot owner).
+  if (i.isChatInputCommand()
+    && (i.commandName === 'setup' || i.commandName === 'aikey')) {
+    const handler = i.commandName === 'setup'
+      ? handleSetupInteraction : handleAikeyInteraction;
+    return handler(i).catch((e) => log.warn(i.commandName, e.message));
+  }
   // Config panel buttons/selects (owner check inside).
   if ((i.isButton() || i.isStringSelectMenu() || i.isChannelSelectMenu())
     && String(i.customId).startsWith('cfg:')) {
@@ -1384,8 +1595,16 @@ mother.on(Events.MessageCreate, async (m) => {
   recordLive(m); // dashboard Live Chat (humans + bots)
   if (m.author.bot) return;
   trackMessage(m); // every human message, so !mock has something to mock
-  const isCommand = m.author.id === config.ownerId
-    && m.content.startsWith(config.prefix);
+  // Bot-owner commands, plus the server-owner surface
+  // (!setup/!aikey/!help/!interact/!channels — guild owner/admin
+  // gate inside route(), so the !setup steps actually work).
+  const cmdName = m.content.startsWith(config.prefix)
+    ? m.content.slice(config.prefix.length).trim().split(/\s+/)[0]?.toLowerCase()
+    : null;
+  const isCommand = Boolean(cmdName)
+    && (m.author.id === config.ownerId
+      || ['help', 'setup', 'aikey', 'interact', 'channels']
+        .includes(cmdName));
   if (isCommand) {
     await route(m).catch((e) => { log.error('cmd', e.message); m.react('⚠️').catch(() => {}); });
     return; // commands only — never chat-reply to a !command
@@ -1439,6 +1658,31 @@ mother.on(Events.GuildCreate, (guild) => {
     const member = guild.members.cache.get(rec.discordId);
     if (member) refreshArmyIdentity({ guildId: guild.id, member });
   }
+  // Server access: a new guild starts pending (bots silent)
+  // until the bot owner approves it; the owner's own guilds
+  // auto-approve. Pre-migration joins are approved by the boot
+  // migration sweep instead of silencing existing servers.
+  let status = whitelistStatus(state, guild.id);
+  try {
+    const result = registerGuildJoin(state, guild, {
+      botOwnerId: config.ownerId, source: 'mother-join'
+    });
+    status = result.status;
+    if (result.changed) {
+      saveState();
+      logEvent(`whitelist-${result.status}`, {
+        detail: `guild ${guild.id} via mother join`
+      });
+      if (result.status === 'pending') {
+        log.info(`whitelist: ${guild.name} (${guild.id}) pending approval — bots silent there`);
+      }
+    }
+  } catch (e) { log.warn('whitelist', e.message); }
+  // One-time server-owner welcome DM (mother only — army bots
+  // never prompt, so no duplicates; opt-out via !setup prompt
+  // off). Pending guilds get the access flow in the same DM.
+  promptGuildOwner(guild, { status })
+    .catch((e) => log.warn('owner prompt', e.message));
 });
 
 // Reaction outcomes feed chat's learning (which bot lines land).

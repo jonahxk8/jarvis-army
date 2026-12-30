@@ -76,6 +76,29 @@ function pruneObject(obj, max, score) {
   return removed;
 }
 
+// Fair-share prune for guild-keyed maps: evict weakest entries
+// from whichever guild bucket holds the most, so one busy guild
+// never evicts another guild's records at the global cap.
+function pruneByGuild(obj, max, guildOf, score) {
+  while (Object.keys(obj).length > max) {
+    const counts = new Map();
+    for (const entry of Object.values(obj)) {
+      const g = guildOf(entry) ?? 'untagged';
+      counts.set(g, (counts.get(g) ?? 0) + 1);
+    }
+    const biggest = [...counts.entries()]
+      .sort((a, b) => b[1] - a[1])[0][0];
+    const victim = Object.keys(obj)
+      .filter((k) => (guildOf(obj[k]) ?? 'untagged') === biggest)
+      .sort((a, b) => score(obj[a], a) - score(obj[b], b))[0];
+    delete obj[victim];
+  }
+}
+
+const pruneFamiliarity = (state) => pruneByGuild(
+  state.familiarity, ADVANCED_LIMITS.familiarity,
+  (e) => e?.guildId ?? 'dm', (e) => finite(e?.lastAt));
+
 // Light per-call setup: make sure the slices exist with the right
 // container shapes. Full repair/pruning is ensureAdvancedState's
 // job (parent calls it at load); functions normalize only the
@@ -88,6 +111,7 @@ function ensureSlices(state) {
   }
   const slang = state.slang;
   if (!isObj(slang) || !isObj(slang.candidates)
+    || !isObj(slang.approvedGuilds) || !isObj(slang.rejectedGuilds)
     || !Array.isArray(slang.approved) || !Array.isArray(slang.rejected)
     || slang.approved.some((x) => typeof x !== 'string')
     || slang.rejected.some((x) => typeof x !== 'string')) {
@@ -660,8 +684,7 @@ export function recordFamiliarity(state, {
   entry.lastTopics.length = Math.min(entry.lastTopics.length, ADVANCED_LIMITS.familiarityTopics);
   state.familiarity[key] = entry;
   // LRU-ish bound: least recently seen people fall off first.
-  pruneObject(state.familiarity, ADVANCED_LIMITS.familiarity,
-    (e) => finite(e?.lastAt));
+  pruneFamiliarity(state);
   const view = familiarityView(entry, when);
   return {
     ...view,
@@ -827,8 +850,7 @@ export function recordRelationshipEvent(state, {
     entry.lastAt = Math.max(entry.lastAt, when);
   }
   state.familiarity[key] = entry;
-  pruneObject(state.familiarity, ADVANCED_LIMITS.familiarity,
-    (e) => finite(e?.lastAt));
+  pruneFamiliarity(state);
   return relationshipProfile(state, { botId, guildId, userId, now: when });
 }
 
@@ -1044,20 +1066,43 @@ export function isSlangPhraseAllowed(phrase, { botNames = [] } = {}) {
 const normalizeSlangPhrase = (phrase) =>
   String(phrase ?? '').toLowerCase().replace(/\s+/g, ' ').trim().slice(0, 60);
 
+// Slang is per-server: candidates carry per-guild counts/speakers
+// (entry.guilds), approvals/rejections carry the guilds they were
+// decided in (approvedGuilds/rejectedGuilds; 'global' or a legacy
+// untagged decision applies everywhere). A phrase approved in one
+// guild is not used in another, and reviewability (count/speakers)
+// is judged within one guild, never pooled across servers.
 function normalizeSlang(slang) {
-  const out = { candidates: {}, approved: [], rejected: [] };
+  const out = {
+    candidates: {}, approved: [], rejected: [],
+    approvedGuilds: {}, rejectedGuilds: {}
+  };
   if (!isObj(slang)) return out;
+  const cleanSpeakers = (list) => (Array.isArray(list)
+    ? [...new Set(list.map(String))].slice(0, ADVANCED_LIMITS.slangSpeakers)
+    : []);
   if (isObj(slang.candidates)) {
     for (const [phrase, entry] of Object.entries(slang.candidates)) {
       const key = normalizeSlangPhrase(phrase);
       if (!key || !isObj(entry)) continue;
+      const guilds = {};
+      if (isObj(entry.guilds)) {
+        for (const [gid, g] of Object.entries(entry.guilds)) {
+          if (!isObj(g)) continue;
+          guilds[String(gid)] = {
+            count: Math.max(0, Math.trunc(finite(g.count))),
+            speakers: cleanSpeakers(g.speakers),
+            firstAt: finite(g.firstAt),
+            lastAt: finite(g.lastAt)
+          };
+        }
+      }
       out.candidates[key] = {
         count: Math.max(0, Math.trunc(finite(entry.count))),
-        speakers: Array.isArray(entry.speakers)
-          ? [...new Set(entry.speakers.map(String))].slice(0, ADVANCED_LIMITS.slangSpeakers)
-          : [],
+        speakers: cleanSpeakers(entry.speakers),
         firstAt: finite(entry.firstAt),
-        lastAt: finite(entry.lastAt)
+        lastAt: finite(entry.lastAt),
+        ...(Object.keys(guilds).length ? { guilds } : {})
       };
     }
     pruneSlangCandidates(out);
@@ -1068,9 +1113,41 @@ function normalizeSlang(slang) {
   out.approved = cleanList(slang.approved, ADVANCED_LIMITS.slangApproved);
   out.rejected = cleanList(slang.rejected, ADVANCED_LIMITS.slangRejected)
     .filter((p) => !out.approved.includes(p));
-  for (const phrase of [...out.approved, ...out.rejected]) delete out.candidates[phrase];
+  const cleanGuildMap = (raw, phrases) => {
+    const map = {};
+    if (!isObj(raw)) return map;
+    for (const phrase of phrases) {
+      const ids = raw[phrase];
+      if (Array.isArray(ids) && ids.length) {
+        map[phrase] = [...new Set(ids.map(String))].slice(0, 20);
+      }
+    }
+    return map;
+  };
+  out.approvedGuilds = cleanGuildMap(slang.approvedGuilds, out.approved);
+  out.rejectedGuilds = cleanGuildMap(slang.rejectedGuilds, out.rejected);
+  for (const phrase of [...out.approved, ...out.rejected]) {
+    // Only a global decision removes the candidate everywhere;
+    // a guild-scoped decision leaves other guilds' counts intact.
+    const decided = out.approved.includes(phrase)
+      ? out.approvedGuilds[phrase] : out.rejectedGuilds[phrase];
+    if (!decided?.length || decided.includes('global')) {
+      delete out.candidates[phrase];
+    }
+  }
   return out;
 }
+
+// Is a slang decision (approved/rejected) in force for this guild?
+// No guildId = unscoped owner view. Legacy untagged decisions and
+// explicit 'global' decisions apply everywhere.
+const slangDecidedFor = (slang, kind, phrase, guildId) => {
+  if (!slang[kind].includes(phrase)) return false;
+  if (guildId == null) return true;
+  const ids = slang[`${kind}Guilds`]?.[phrase] ?? [];
+  return !ids.length || ids.includes('global')
+    || ids.includes(String(guildId));
+};
 
 function pruneSlangCandidates(slang) {
   // Reviewable candidates are precious; one-off noise goes first.
@@ -1084,8 +1161,12 @@ const isReviewable = (entry) =>
 // Extract candidate phrases from one human message. This NEVER
 // adopts slang: phrases only become candidates, and a candidate
 // only becomes reviewable at count>=5 from >=3 distinct speakers.
-// opts: { text, userId, at, botNames } — parent filters channels.
-export function observeSlang(state, { text, userId, at, now, botNames = [] } = {}) {
+// opts: { text, userId, guildId, at, botNames } — parent filters
+// channels. Counts/speakers are tracked per guild; a phrase
+// decided (approved/rejected) for this guild is not re-observed
+// here, but another guild's decision doesn't block learning here.
+export function observeSlang(state,
+  { text, userId, guildId = null, at, now, botNames = [] } = {}) {
   ensureSlices(state);
   const when = finite(at ?? now, Date.now());
   const raw = String(text ?? '');
@@ -1118,27 +1199,37 @@ export function observeSlang(state, { text, userId, at, now, botNames = [] } = {
   });
   const observed = [];
   const reviewable = [];
+  const gid = guildId != null ? String(guildId) : 'dm';
   for (const phrase of phrases) {
-    if (state.slang.approved.includes(phrase)
-      || state.slang.rejected.includes(phrase)) continue;
+    if (slangDecidedFor(state.slang, 'approved', phrase, gid)
+      || slangDecidedFor(state.slang, 'rejected', phrase, gid)) continue;
     const rawEntry = state.slang.candidates[phrase];
     const entry = isObj(rawEntry) ? {
       count: Math.max(0, Math.trunc(finite(rawEntry.count))),
       speakers: Array.isArray(rawEntry.speakers) ? rawEntry.speakers.map(String) : [],
       firstAt: finite(rawEntry.firstAt, when),
-      lastAt: finite(rawEntry.lastAt, when)
-    } : { count: 0, speakers: [], firstAt: when, lastAt: when };
-    const wasReviewable = isReviewable(entry);
+      lastAt: finite(rawEntry.lastAt, when),
+      guilds: isObj(rawEntry.guilds) ? rawEntry.guilds : {}
+    } : { count: 0, speakers: [], firstAt: when, lastAt: when, guilds: {} };
+    const guildEntry = isObj(entry.guilds[gid]) ? entry.guilds[gid] : {
+      count: 0, speakers: [], firstAt: when, lastAt: when
+    };
+    const wasReviewable = isReviewable(guildEntry);
     entry.count++; // once per message, however often repeated in it
+    guildEntry.count++;
     const speaker = String(userId ?? 'unknown');
-    if (!entry.speakers.includes(speaker)
-      && entry.speakers.length < ADVANCED_LIMITS.slangSpeakers) {
-      entry.speakers.push(speaker);
+    for (const list of [entry.speakers, guildEntry.speakers]) {
+      if (!list.includes(speaker)
+        && list.length < ADVANCED_LIMITS.slangSpeakers) {
+        list.push(speaker);
+      }
     }
     entry.lastAt = when;
+    guildEntry.lastAt = when;
+    entry.guilds[gid] = guildEntry;
     state.slang.candidates[phrase] = entry;
     observed.push(phrase);
-    if (!wasReviewable && isReviewable(entry)) reviewable.push(phrase);
+    if (!wasReviewable && isReviewable(guildEntry)) reviewable.push(phrase);
   }
   pruneSlangCandidates(state.slang);
   return { observed, reviewable };
@@ -1146,20 +1237,29 @@ export function observeSlang(state, { text, userId, at, now, botNames = [] } = {
 
 // Reviewable candidates, best first. { all: true } includes the
 // not-yet-reviewable ones too (for a doctor/debug view).
-export function slangCandidates(state, { all = false, limit = 50 } = {}) {
+export function slangCandidates(state,
+  { all = false, limit = 50, guildId = null } = {}) {
   ensureSlices(state);
   return Object.entries(state.slang.candidates)
+    .filter(([, raw]) => guildId == null
+      || isObj(raw?.guilds?.[String(guildId)])
+      || !isObj(raw?.guilds))
     .map(([phrase, raw]) => {
       const entry = isObj(raw) ? raw : {};
-      const speakers = Array.isArray(entry.speakers) ? entry.speakers.map(String) : [];
+      // Guild view reports that guild's own count/speakers.
+      const scoped = guildId != null
+        && isObj(entry.guilds?.[String(guildId)])
+        ? entry.guilds[String(guildId)] : entry;
+      const speakers = Array.isArray(scoped.speakers)
+        ? scoped.speakers.map(String) : [];
       return {
         phrase,
-        count: finite(entry.count),
+        count: finite(scoped.count),
         speakers,
         speakerCount: speakers.length,
-        firstAt: finite(entry.firstAt),
-        lastAt: finite(entry.lastAt),
-        reviewable: isReviewable({ count: entry.count, speakers })
+        firstAt: finite(scoped.firstAt ?? entry.firstAt),
+        lastAt: finite(scoped.lastAt ?? entry.lastAt),
+        reviewable: isReviewable({ count: scoped.count, speakers })
       };
     })
     .filter((c) => all || c.reviewable)
@@ -1168,52 +1268,113 @@ export function slangCandidates(state, { all = false, limit = 50 } = {}) {
     .slice(0, Math.max(0, limit));
 }
 
-export const approvedSlang = (state) => {
+export const approvedSlang = (state, guildId = null) => {
   ensureSlices(state);
-  return [...state.slang.approved];
+  return state.slang.approved.filter((phrase) =>
+    slangDecidedFor(state.slang, 'approved', phrase, guildId));
 };
 
 // Owner approval is the ONLY way slang enters the vocabulary.
 // Approving also clears overlapping candidates ("purple" / "purple
 // monkey" / "monkey") so the review list stays clean. Manual adds
 // of never-observed phrases are allowed if they pass the filters.
-export function approveSlang(state, phrase, { botNames = [] } = {}) {
+export function approveSlang(state, phrase,
+  { botNames = [], guildId = null } = {}) {
   ensureSlices(state);
   const key = normalizeSlangPhrase(phrase);
   if (!key) return { ok: false, reason: 'empty' };
   if (!isSlangPhraseAllowed(key, { botNames })) return { ok: false, reason: 'filtered' };
-  state.slang.rejected = state.slang.rejected.filter((p) => p !== key);
+  const gid = guildId != null ? String(guildId) : 'global';
+  // Approving here un-rejects here; another guild's rejection of
+  // the same phrase stands.
+  if (slangDecidedFor(state.slang, 'rejected', key, gid)) {
+    const ids = (state.slang.rejectedGuilds[key] ?? [])
+      .filter((id) => id !== gid && id !== 'global');
+    if (ids.length) state.slang.rejectedGuilds[key] = ids;
+    else {
+      delete state.slang.rejectedGuilds[key];
+      state.slang.rejected = state.slang.rejected.filter((p) => p !== key);
+    }
+  }
   if (!state.slang.approved.includes(key)) {
     state.slang.approved.push(key);
     if (state.slang.approved.length > ADVANCED_LIMITS.slangApproved) {
-      state.slang.approved.splice(
+      const dropped = state.slang.approved.splice(
         0, state.slang.approved.length - ADVANCED_LIMITS.slangApproved);
+      for (const phrase of dropped) delete state.slang.approvedGuilds[phrase];
     }
   }
+  const approvedIds = state.slang.approvedGuilds[key] ?? [];
+  if (!approvedIds.includes(gid)) approvedIds.push(gid);
+  state.slang.approvedGuilds[key] = approvedIds;
   const overlaps = (a, b) => a === b
     || ` ${a} `.includes(` ${b} `) || ` ${b} `.includes(` ${a} `);
   for (const candidate of Object.keys(state.slang.candidates)) {
-    if (overlaps(candidate, key)) delete state.slang.candidates[candidate];
+    if (!overlaps(candidate, key)) continue;
+    if (gid === 'global'
+      || !isObj(state.slang.candidates[candidate]?.guilds)) {
+      // Legacy untagged candidate: the decision consumes it.
+      delete state.slang.candidates[candidate];
+    } else if (isObj(state.slang.candidates[candidate]?.guilds)) {
+      delete state.slang.candidates[candidate].guilds[gid];
+      if (!Object.keys(state.slang.candidates[candidate].guilds).length) {
+        delete state.slang.candidates[candidate];
+      }
+    }
   }
-  return { ok: true, phrase: key, approved: [...state.slang.approved] };
+  return {
+    ok: true, phrase: key,
+    approved: approvedSlang(state, guildId)
+  };
 }
 
 // Rejecting removes a candidate (and un-approves it if needed) and
 // remembers the phrase so it is never re-suggested.
-export function rejectSlang(state, phrase) {
+export function rejectSlang(state, phrase, { guildId = null } = {}) {
   ensureSlices(state);
   const key = normalizeSlangPhrase(phrase);
   if (!key) return { ok: false, reason: 'empty' };
-  delete state.slang.candidates[key];
-  state.slang.approved = state.slang.approved.filter((p) => p !== key);
+  const gid = guildId != null ? String(guildId) : 'global';
+  if (gid === 'global') {
+    delete state.slang.candidates[key];
+    state.slang.approved = state.slang.approved.filter((p) => p !== key);
+    delete state.slang.approvedGuilds[key];
+  } else {
+    // Rejecting here un-approves here only; other guilds keep
+    // their approval and their candidate counts.
+    if (isObj(state.slang.candidates[key]?.guilds)) {
+      delete state.slang.candidates[key].guilds[gid];
+      if (!Object.keys(state.slang.candidates[key].guilds).length) {
+        delete state.slang.candidates[key];
+      }
+    } else {
+      delete state.slang.candidates[key];
+    }
+    const ids = (state.slang.approvedGuilds[key] ?? [])
+      .filter((id) => id !== gid);
+    if (state.slang.approved.includes(key) && ids.length) {
+      state.slang.approvedGuilds[key] = ids;
+    } else if (state.slang.approved.includes(key)) {
+      state.slang.approved = state.slang.approved.filter((p) => p !== key);
+      delete state.slang.approvedGuilds[key];
+    }
+  }
   if (!state.slang.rejected.includes(key)) {
     state.slang.rejected.push(key);
     if (state.slang.rejected.length > ADVANCED_LIMITS.slangRejected) {
-      state.slang.rejected.splice(
+      const dropped = state.slang.rejected.splice(
         0, state.slang.rejected.length - ADVANCED_LIMITS.slangRejected);
+      for (const phrase of dropped) delete state.slang.rejectedGuilds[phrase];
     }
   }
-  return { ok: true, phrase: key, rejected: [...state.slang.rejected] };
+  const rejectedIds = state.slang.rejectedGuilds[key] ?? [];
+  if (!rejectedIds.includes(gid)) rejectedIds.push(gid);
+  state.slang.rejectedGuilds[key] = rejectedIds;
+  return {
+    ok: true, phrase: key,
+    rejected: state.slang.rejected.filter((p) =>
+      slangDecidedFor(state.slang, 'rejected', p, guildId))
+  };
 }
 
 const SLANG_TEMPLATES = [
@@ -1242,10 +1403,12 @@ export function slangLine(slang, rng = Math.random) {
 }
 
 // Occasionally weave an approved phrase into an existing line.
-export function maybeSlangInsert(line, state, rng = Math.random, chance = 0.08) {
+export function maybeSlangInsert(line, state, rng = Math.random,
+  chance = 0.08, guildId = null) {
   const text = String(line ?? '');
   if (!text) return text;
-  const approved = approvedSlang(state);
+  const gid = isObj(guildId) ? guildId.guildId ?? null : guildId;
+  const approved = approvedSlang(state, gid);
   if (!approved.length) return text;
   if (rng() >= clamp(finite(chance, 0.08), 0, 1)) return text;
   const phrase = approved[
@@ -1532,7 +1695,10 @@ export function recordGoalProgress(state, botId, kind, { now, at, amount = 1, ta
 // ---------------------------------------------------------------------
 
 function normalizeChannelMemory(entry) {
-  const out = { topics: {}, jokes: [], events: [], updatedAt: finite(entry?.updatedAt) };
+  const out = {
+    guildId: entry?.guildId != null ? String(entry.guildId) : null,
+    topics: {}, jokes: [], events: [], updatedAt: finite(entry?.updatedAt)
+  };
   if (isObj(entry?.topics)) {
     for (const [topic, info] of Object.entries(entry.topics)) {
       const key = cleanText(topic, 40).toLowerCase();
@@ -1585,13 +1751,16 @@ function pruneChannelMemory(memory, now) {
 // Record a topic/joke/event sighting in a channel. Any subset may
 // be passed. Sensitive-shaped text is refused outright.
 export function recordChannelMemory(state, {
-  channelId, topic, joke, event, at, now
+  channelId, guildId = null, topic, joke, event, at, now
 } = {}) {
   ensureSlices(state);
   const when = finite(at ?? now, Date.now());
   const id = String(channelId ?? '');
   if (!id) return null;
   const memory = normalizeChannelMemory(state.channelMemory[id]);
+  if (guildId != null && memory.guildId == null) {
+    memory.guildId = String(guildId);
+  }
   const topicKey = cleanText(topic ?? '', 40).toLowerCase();
   if (topicKey && !isSensitiveText(topicKey)) {
     const info = memory.topics[topicKey] ?? { count: 0, lastAt: when };
@@ -1611,15 +1780,21 @@ export function recordChannelMemory(state, {
   memory.updatedAt = when;
   pruneChannelMemory(memory, when);
   state.channelMemory[id] = memory;
-  pruneObject(state.channelMemory, ADVANCED_LIMITS.channelMemories,
-    (m) => finite(m?.updatedAt));
-  return channelMemoryFor(state, id);
+  pruneByGuild(state.channelMemory, ADVANCED_LIMITS.channelMemories,
+    (m) => m?.guildId, (m) => finite(m?.updatedAt));
+  return channelMemoryFor(state, id, guildId);
 }
 
-export function channelMemoryFor(state, channelId) {
+const channelMemoryVisible = (raw, guildId) => guildId == null
+  || raw?.guildId == null
+  || String(raw.guildId) === String(guildId);
+
+export function channelMemoryFor(state, channelId, guildId = null) {
   ensureSlices(state);
   const raw = state.channelMemory[String(channelId ?? '')];
-  if (!isObj(raw)) return { topics: {}, jokes: [], events: [], updatedAt: 0 };
+  if (!isObj(raw) || !channelMemoryVisible(raw, guildId)) {
+    return { guildId: null, topics: {}, jokes: [], events: [], updatedAt: 0 };
+  }
   return normalizeChannelMemory(raw);
 }
 
@@ -1646,11 +1821,12 @@ const CALLBACK_TEMPLATES = {
 
 // Callback lines referencing material at least an hour old (fresh
 // stuff is just conversation, not a callback). Shuffled by rng.
-export function channelCallbacks(state, channelId, { now, at, rng = Math.random, limit = 3 } = {}) {
+export function channelCallbacks(state, channelId,
+  { now, at, rng = Math.random, limit = 3, guildId = null } = {}) {
   ensureSlices(state);
   const when = finite(at ?? now, Date.now());
   const raw = state.channelMemory[String(channelId ?? '')];
-  if (!isObj(raw)) return [];
+  if (!isObj(raw) || !channelMemoryVisible(raw, guildId)) return [];
   const memory = normalizeChannelMemory(raw);
   const oldEnough = (ts) => when - ts >= 60 * 60_000 && when - ts <= 30 * DAY_MS;
   const options = [];
@@ -1678,10 +1854,10 @@ export const channelCallback = (state, channelId, opts = {}) =>
   channelCallbacks(state, channelId, { ...opts, limit: 1 })[0] ?? null;
 
 // One short string for an AI prompt / context line. '' when empty.
-export function summaryFor(state, channelId) {
+export function summaryFor(state, channelId, guildId = null) {
   ensureSlices(state);
   const raw = state.channelMemory[String(channelId ?? '')];
-  if (!isObj(raw)) return '';
+  if (!isObj(raw) || !channelMemoryVisible(raw, guildId)) return '';
   const memory = normalizeChannelMemory(raw);
   const parts = [];
   const topics = Object.entries(memory.topics)
@@ -1735,8 +1911,7 @@ export function ensureAdvancedState(state, { now } = {}) {
     if (!isObj(entry)) { delete state.familiarity[key]; continue; }
     state.familiarity[key] = normalizeFamiliarity(entry);
   }
-  pruneObject(state.familiarity, ADVANCED_LIMITS.familiarity,
-    (e) => finite(e?.lastAt));
+  pruneFamiliarity(state);
   // Punchlines (fingerprints only)
   state.punchlines = isObj(state.punchlines) ? state.punchlines : {};
   for (const [id, list] of Object.entries(state.punchlines)) {
@@ -1774,8 +1949,8 @@ export function ensureAdvancedState(state, { now } = {}) {
     pruneChannelMemory(memory, Number.isFinite(now) ? now : NaN);
     state.channelMemory[id] = memory;
   }
-  pruneObject(state.channelMemory, ADVANCED_LIMITS.channelMemories,
-    (m) => finite(m?.updatedAt));
+  pruneByGuild(state.channelMemory, ADVANCED_LIMITS.channelMemories,
+    (m) => m?.guildId, (m) => finite(m?.updatedAt));
   return state;
 }
 

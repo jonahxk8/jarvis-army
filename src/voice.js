@@ -36,6 +36,21 @@ const listening = new Map(); // clientId -> { conn, onStart }
 
 const MAX_QUEUE = 5;
 const MAX_TTS_CHARS = 300;
+// Every TTS provider fetch is time-bounded (audit D4): a hung
+// ElevenLabs/OpenAI/Google endpoint must fail the line, not stall
+// this bot's speak queue forever. The abort signal also covers
+// reading the response body. Exported for tests.
+export const TTS_FETCH_TIMEOUT_MS = 15_000;
+export async function fetchTts(url, opts = {}, {
+  fetchImpl = fetch, timeoutMs = TTS_FETCH_TIMEOUT_MS
+} = {}) {
+  const ms = Number.isFinite(timeoutMs) && timeoutMs > 0
+    ? timeoutMs : TTS_FETCH_TIMEOUT_MS;
+  return fetchImpl(url, {
+    ...opts,
+    signal: opts.signal ?? AbortSignal.timeout(ms)
+  });
+}
 const clampNum = (v, lo, hi, fallback) => {
   const n = Number(v);
   return Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : fallback;
@@ -232,7 +247,7 @@ async function synth(rawText, profile) {
   let buf;
   let rateApplied = false;
   if (config.elevenLabs) {
-    const r = await fetch('https://api.elevenlabs.io/v1/text-to-speech/onwK4e9ZLuTAKqWW03F9', {
+    const r = await fetchTts('https://api.elevenlabs.io/v1/text-to-speech/onwK4e9ZLuTAKqWW03F9', {
       method: 'POST',
       headers: { 'xi-api-key': config.elevenLabs, 'content-type': 'application/json' },
       body: JSON.stringify({
@@ -244,7 +259,7 @@ async function synth(rawText, profile) {
     buf = Buffer.from(await r.arrayBuffer());
     rateApplied = true;
   } else if (config.openai) {
-    const r = await fetch('https://api.openai.com/v1/audio/speech', {
+    const r = await fetchTts('https://api.openai.com/v1/audio/speech', {
       method: 'POST',
       headers: { authorization: `Bearer ${config.openai}`, 'content-type': 'application/json' },
       body: JSON.stringify({
@@ -263,7 +278,7 @@ async function synth(rawText, profile) {
       lang: profile.lang, slow: profile.rate < 0.9, splitPunct: ',.'
     });
     const parts = [];
-    for (const u of urls) parts.push(Buffer.from(await (await fetch(u.url)).arrayBuffer()));
+    for (const u of urls) parts.push(Buffer.from(await (await fetchTts(u.url)).arrayBuffer()));
     buf = Buffer.concat(parts);
   }
   return shapeAudio(buf, {

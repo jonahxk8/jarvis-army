@@ -70,6 +70,8 @@ export function recordPerson(people, {
   const isNew = !existing;
   const gapMs = existing ? at - existing.lastSeen : 0;
   const person = existing ?? {
+    guildId: guildId != null ? String(guildId) : null,
+    userId: userId != null ? String(userId) : null,
     name: name ?? 'someone', firstSeen: at, lastSeen: at, messages: 0,
     likes: [], dislikes: [], topics: [], jokes: [], lastGreetAt: 0
   };
@@ -92,11 +94,22 @@ export function recordPerson(people, {
   }
   people[key] = person;
 
-  // Bound the whole store: evict least-recently-seen people.
-  const keys = Object.keys(people);
-  if (keys.length > MAX_PEOPLE) {
-    keys.sort((a, b) => (people[a].lastSeen ?? 0) - (people[b].lastSeen ?? 0));
-    for (const k of keys.slice(0, keys.length - MAX_PEOPLE)) delete people[k];
+  // Bound the whole store, fair-share per guild: evict the
+  // least-recently-seen person from whichever guild currently
+  // holds the most records, so a busy guild flooding in new
+  // people never evicts a quieter guild's regulars.
+  while (Object.keys(people).length > MAX_PEOPLE) {
+    const counts = new Map();
+    for (const k of Object.keys(people)) {
+      const g = k.slice(0, k.lastIndexOf(':'));
+      counts.set(g, (counts.get(g) ?? 0) + 1);
+    }
+    const biggest = [...counts.entries()]
+      .sort((a, b) => b[1] - a[1])[0][0];
+    const victim = Object.keys(people)
+      .filter((k) => k.slice(0, k.lastIndexOf(':')) === biggest)
+      .sort((a, b) => (people[a].lastSeen ?? 0) - (people[b].lastSeen ?? 0))[0];
+    delete people[victim];
   }
   return {
     person, isNew, firstToday,

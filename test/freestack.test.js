@@ -337,22 +337,27 @@ test('AI_MODE=free subprocess: factual via stack, 429 -> local fallback', () => 
     };
     const brain = await import(${JSON.stringify(brainUrl)});
     const rec = { id: 'bfree', label: 'jarvis' };
+    // shareAiKey on: global-key behavior in a guild is the point
+    // here (share-off default would stay local by design).
+    const shared = { systems: { shareAiKey: true } };
     const casual = await brain.thinkWithMeta(rec, {
       speaker: 'sam', text: 'yo whats good',
-      contextId: 'text:casual', userId: 'u1', guildId: 'g1', state: {}
+      contextId: 'text:casual', userId: 'u1', guildId: 'g1',
+      state: shared
     });
     const casualCalls = calls;
     const factual = await brain.thinkWithMeta(rec, {
       speaker: 'sam', text: 'what is the capital of france?',
       contextId: 'text:free', personality: { archetypeId: undefined },
-      userId: 'u1', guildId: 'g1', state: {}
+      userId: 'u1', guildId: 'g1', state: shared
     });
     const factualCalls = calls;
     const sys = lastBody.messages[0].content;
     mode = '429';
     const fallback = await brain.think(rec, {
       speaker: 'sam', text: 'what is the capital of france?',
-      contextId: 'text:free2', userId: 'u1', guildId: 'g1', state: {}
+      contextId: 'text:free2', userId: 'u1', guildId: 'g1',
+      state: shared
     });
     console.log(JSON.stringify({
       factual: factual.text, source: factual.meta.source,

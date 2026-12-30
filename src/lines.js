@@ -355,6 +355,15 @@ const BANKS = {
     'u good?', 'thats what im saying', 'right??', 'dont act surprised', 'run that back', 'u serious rn', 'lol what', 'say that again slower',
     'and?', 'yeah and', 'u tell me', 'thats the question aint it'
   ],
+  // Text chat answers access asks with the access embed; these
+  // are the voice/no-embed fallback lines.
+  accessAsk: [
+    'add my owner and ask him, thats how u get us',
+    'u gotta ask the owner first, then we pull up',
+    'ask my owner for access, we dont just spawn anywhere',
+    'add the owner, get approved, then add the bot. easy',
+    'talk to my owner first, he decides where we go'
+  ],
   botQuestion: [
     'yeah', 'nah', 'sometimes', 'depends', 'i can, yeah',
     'not really', 'only when i feel like it', 'try me',
