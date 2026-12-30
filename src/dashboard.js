@@ -1967,19 +1967,73 @@ max-width:min(92vw,480px);text-align:center}
 #toast.show{opacity:1;transform:translate(-50%,0)}
 #toast.err{border-color:rgba(229,50,62,.55);color:#ffb3ba}
 .btn-row{display:flex;gap:9px;flex-wrap:wrap;align-items:center}
-.cmd-entry{border-top:1px solid var(--border);padding:6px 0}
-.cmd-entry:first-child{border-top:0}
-.cmd-head{display:flex;align-items:center;gap:10px;width:100%;background:none;
-border:0;color:inherit;padding:8px 2px;cursor:pointer;font:inherit}
-.cmd-usage{font-family:ui-monospace,Menlo,monospace;font-size:12px;
-color:var(--muted);margin-top:2px;word-break:break-word}
-.cmd-body{padding:4px 2px 12px}
+.cmd-tabs{display:flex;gap:8px;overflow-x:auto;padding:2px 2px 12px;
+scrollbar-width:none;-webkit-overflow-scrolling:touch}
+.cmd-tabs::-webkit-scrollbar{display:none}
+.cmd-tab{flex:none;display:inline-flex;align-items:center;gap:7px;
+min-height:42px;padding:9px 15px;border-radius:999px;background:var(--panel2);
+border:1px solid var(--line);color:var(--muted);font:inherit;font-weight:650;
+font-size:13.5px;cursor:pointer}
+.cmd-tab svg{width:16px;height:16px}
+.cmd-tab.active{background:var(--red);border-color:var(--red);color:#fff}
+.cmd-grid{display:grid;gap:10px;grid-template-columns:1fr}
+@media(min-width:640px){.cmd-grid{grid-template-columns:1fr 1fr}}
+@media(min-width:1100px){.cmd-grid{grid-template-columns:1fr 1fr 1fr}}
+.cmd-card{background:linear-gradient(180deg,var(--panel2),var(--panel));
+border:1px solid var(--line);border-radius:16px;overflow:hidden}
+.cmd-card.danger{border-color:rgba(229,50,62,.35)}
+.cmd-card-main{display:flex;align-items:center;gap:12px;width:100%;
+background:none;border:0;color:inherit;padding:14px;cursor:pointer;
+font:inherit;text-align:left;min-height:64px}
+.cmd-card-main>svg{width:18px;height:18px;color:var(--faint);flex:none;
+transform:rotate(-90deg)}
+.cmd-tile{width:42px;height:42px;flex:none;display:grid;place-items:center;
+border-radius:12px;background:var(--red-soft);color:#ff9aa2}
+.cmd-tile svg{width:20px;height:20px}
+.cmd-card-titles{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
+.cmd-card-name{font-weight:700;font-size:15px;display:flex;align-items:center;
+gap:8px;flex-wrap:wrap}
+.cmd-card-desc{font-size:12.8px;color:var(--muted);line-height:1.35}
+.cmd-quick{display:flex;gap:6px;padding:0 14px 14px;flex-wrap:wrap}
+.cmd-quick-btn{flex:1;min-width:52px;min-height:40px;padding:8px 10px;
+border-radius:10px;background:var(--bg2);border:1px solid var(--line2);
+color:var(--muted);font:inherit;font-weight:650;font-size:13px;cursor:pointer}
+.cmd-quick-btn.active{background:var(--red);border-color:var(--red);color:#fff}
+.cmd-quick-btn.run{background:var(--panel3);color:var(--text)}
+.cmd-quick-btn.run.danger{color:#ff9aa2;border-color:rgba(229,50,62,.45)}
+.cmd-chips{display:flex;flex-wrap:wrap;gap:7px}
+.cmd-chips.scroll{max-height:216px;overflow-y:auto;padding:2px}
+.cmd-chips.scroll-x{flex-wrap:nowrap;overflow-x:auto;padding:2px;
+scrollbar-width:none;-webkit-overflow-scrolling:touch}
+.cmd-chips.scroll-x::-webkit-scrollbar{display:none}
+.cmd-chip{flex:none;display:inline-flex;align-items:center;gap:7px;
+min-height:42px;padding:7px 14px;border-radius:999px;background:var(--bg2);
+border:1px solid var(--line2);color:var(--text);font:inherit;
+font-weight:600;font-size:13.5px;cursor:pointer}
+.cmd-chip.active{background:var(--red);border-color:var(--red);color:#fff}
+.cmd-chip-sub{font-size:11.5px;color:var(--faint);font-weight:500}
+.cmd-chip.active .cmd-chip-sub{color:rgba(255,255,255,.75)}
+.cmd-field{margin-bottom:16px}
+.cmd-field input[type=text],.cmd-field input[type=password],
+.cmd-field textarea{width:100%}
+.cmd-stepper button{width:44px;height:44px;font-size:19px}
+.cmd-stepper .step-val{min-width:48px;font-size:16px}
+.cmd-preview{font-family:ui-monospace,Menlo,monospace;font-size:12.5px;
+color:var(--muted);background:var(--bg2);border:1px solid var(--line);
+border-radius:10px;padding:10px 12px;margin:4px 0 12px;word-break:break-word}
+.cmd-preview.error{color:#ff9aa2;border-color:rgba(229,50,62,.45)}
+.cmd-run{width:100%;min-height:52px;justify-content:center;font-size:15px;
+position:sticky;bottom:0}
 .cmd-output{margin-top:14px;border:1px solid var(--border);border-radius:12px;
 padding:12px 14px;background:rgba(0,0,0,.18)}
 .cmd-output.error{border-color:rgba(229,50,62,.45)}
 .cmd-output-head{font-family:ui-monospace,Menlo,monospace;font-size:12.5px;
 color:var(--muted);margin-bottom:8px;word-break:break-word}
 .cmd-output pre{margin:0;max-height:420px;overflow:auto}
+.cmd-advanced{margin-top:18px}
+.cmd-advanced summary{cursor:pointer;font-weight:650;color:var(--muted);
+min-height:28px}
+.cmd-advanced input{width:100%}
 .form-grid{display:grid;gap:12px;grid-template-columns:repeat(auto-fit,minmax(210px,1fr))}
 .form-grid .full{grid-column:1/-1}
 .form-grid label{display:block}
@@ -3422,16 +3476,23 @@ function render() {
 }
 
 // --- commands -------------------------------------------------------
-// Every owner command, runnable from here. Catalog is embedded
-// from src/command-catalog.js; forms build the exact command line
-// and runCommand executes it server-side as the owner in the
-// selected server/channel (same handlers as Discord).
+// Every owner command as tap-first cards. Catalog is embedded from
+// src/command-catalog.js; tapping a card opens a bottom sheet with
+// picker chips / segmented toggles / sliders (typing only for
+// genuinely free text like say-words or a new name), and the sheet
+// builds the exact command line runCommand executes server-side as
+// the owner in the selected server/channel (same handlers as
+// Discord). Quick toggles on cards run immediately with live state.
+// The raw command box is demoted to a collapsed advanced section.
 var CMD_SEARCH = '', CMD_GROUP = 'all', CMD_CHANNEL = '';
-var CMD_OPEN = {}, CMD_RESULT = null, CMD_RUNNING = false;
+var CMD_RESULT = null, CMD_RUNNING = false, CMD_ADVANCED = false;
 var CMD_DANGER = [/^!quiet\\b/, /^!reset\\b/, /^!token\\s+(remove|nuke)\\b/,
   /^!backup\\s+(restore|confirm)\\b/, /^!whitelist\\s+(deny|remove)\\b/,
   /^!group\\s+delete\\b/, /^!preset\\s+(delete|remove)\\b/,
   /^!mybot\\s+remove\\b/, /^!channels\\s+clear\\b/];
+var CMD_GROUP_ICONS = { Pool: 'bots', Chat: 'chat', Voice: 'voice',
+  Bots: 'personalities', Config: 'settings', People: 'users',
+  Server: 'servers', Access: 'shield', System: 'activity' };
 function cmdIsDangerous(line) {
   var text = String(line || '').trim().toLowerCase();
   return CMD_DANGER.some(function (re) { return re.test(text); });
@@ -3477,6 +3538,12 @@ function cmdConfirm(title, body, onYes) {
   wrap.appendChild(row);
   modal(title, '', wrap);
 }
+function cmdFinish(result) {
+  CMD_RUNNING = false;
+  CMD_RESULT = result;
+  // Refresh live state so card toggles reflect what just ran.
+  refreshSettings();
+}
 function cmdRun(line, confirmed) {
   if (CMD_RUNNING) return;
   if (!confirmed && cmdIsDangerous(line)) {
@@ -3487,6 +3554,7 @@ function cmdRun(line, confirmed) {
       function () { cmdRun(line, true); });
     return;
   }
+  closeModal();
   CMD_RUNNING = true;
   CMD_RESULT = { command: line, output: 'running…' };
   render();
@@ -3499,23 +3567,21 @@ function cmdRun(line, confirmed) {
       confirmed: Boolean(confirmed)
     } })
   }).then(function (r) {
-    CMD_RUNNING = false;
     if (r.status === 200 && r.body.data) {
-      CMD_RESULT = {
+      cmdFinish({
         command: r.body.data.command || line,
         output: r.body.data.output || 'done',
         where: (r.body.data.server || '') + ' · #'
           + (r.body.data.channel || '')
-      };
+      });
     } else {
-      CMD_RESULT = {
+      cmdFinish({
         command: line,
         output: 'failed: ' + ((r.body.errors
           || [r.body.error || 'error ' + r.status]).join(', ')),
         error: true
-      };
+      });
     }
-    render();
   });
 }
 function cmdRunAction(entry, values) {
@@ -3527,6 +3593,7 @@ function cmdRunAction(entry, values) {
     return a.required && !values[a.key];
   })[0];
   if (missing) { toast(missing.label + ' is required', true); return; }
+  closeModal();
   CMD_RUNNING = true;
   CMD_RESULT = { command: entry.name, output: 'running…' };
   render();
@@ -3534,52 +3601,52 @@ function cmdRunAction(entry, values) {
     method: 'POST',
     body: JSON.stringify({ action: entry.action, params: params })
   }).then(function (r) {
-    CMD_RUNNING = false;
     if (r.status === 200) {
       var d = r.body.data || {};
-      CMD_RESULT = {
+      toast('Done');
+      cmdFinish({
         command: entry.name,
         output: d.output || (d.bot
           ? d.bot.label + ' online as ' + d.bot.username : 'done')
-      };
-      toast('Done');
+      });
     } else {
-      CMD_RESULT = {
+      cmdFinish({
         command: entry.name,
         output: 'failed: ' + ((r.body.errors
           || [r.body.error || 'error ' + r.status]).join(', ')),
         error: true
-      };
+      });
     }
-    render();
   });
 }
+// --- picker data ------------------------------------------------------
 function cmdFieldOptions(arg) {
-  var opts = [{ value: '', label: arg.required ? 'Pick…' : '(none)' }];
+  var opts = [];
   (arg.options || []).forEach(function (o) {
     if (o) opts.push({ value: o, label: o });
   });
   if (arg.kind === 'bot') {
     bots().forEach(function (b) {
-      opts.push({ value: b.label,
-        label: botName(b) + (b.online ? '' : ' (offline)') });
+      opts.push({ value: b.label, label: botName(b), bot: b,
+        sub: b.online ? 'online' : 'offline' });
     });
   } else if (arg.kind === 'user') {
     (S.users || []).filter(function (u) {
       return SERVER === 'all'
         || (u.guildIds || []).indexOf(SERVER) >= 0;
     }).slice(0, 200).forEach(function (u) {
-      opts.push({ value: u.id, label: u.name || u.id });
+      opts.push({ value: u.id, label: u.name || u.id, user: u });
     });
   } else if (arg.kind === 'channel' || arg.kind === 'voice') {
     visibleChannels(arg.kind === 'voice' ? 'voice' : 'text')
       .forEach(function (ch) {
         opts.push({ value: ch.id,
-          label: (arg.kind === 'voice' ? '' : '#') + ch.name });
+          label: (arg.kind === 'voice' ? '' : '#') + ch.name,
+          sub: ch.parentName || '' });
       });
   } else if (arg.kind === 'server') {
     serversList().forEach(function (srv) {
-      opts.push({ value: srv.id, label: srv.name });
+      opts.push({ value: srv.id, label: srv.name, server: srv });
     });
   } else if (arg.kind === 'group') {
     (S.groups || []).forEach(function (g) {
@@ -3588,157 +3655,650 @@ function cmdFieldOptions(arg) {
   }
   return opts;
 }
-function cmdEntryCard(entry) {
-  var box = el('div', 'cmd-entry');
-  box.dataset.search = (entry.name + ' ' + entry.usage + ' '
-    + entry.desc + ' ' + entry.group).toLowerCase();
-  box.dataset.group = entry.group;
-  var head = el('button', 'cmd-head');
-  var titles = el('div');
-  titles.style.flex = '1';
-  titles.style.textAlign = 'left';
-  var nameRow = el('div', 'row-label', entry.name);
-  if (entry.danger) {
-    var badge = el('span', 'badge red', 'danger');
-    badge.style.marginLeft = '8px';
-    nameRow.appendChild(badge);
-  }
-  titles.appendChild(nameRow);
-  titles.appendChild(el('div', 'row-desc', entry.desc));
-  titles.appendChild(el('div', 'cmd-usage', entry.usage));
-  head.appendChild(titles);
-  head.appendChild(icon('chevron'));
-  var body = el('div', 'cmd-body');
-  body.style.display = CMD_OPEN[entry.id] ? '' : 'none';
-  head.onclick = function () {
-    CMD_OPEN[entry.id] = !CMD_OPEN[entry.id];
-    body.style.display = CMD_OPEN[entry.id] ? '' : 'none';
+// Tap options for fields the catalog declares as free text but that
+// have a known value set. Returns { chips, textToo } or null when
+// the field is genuinely free text.
+function cmdTextChips(entry, arg, values) {
+  var key = entry.id + '.' + arg.key;
+  var plain = function (list) {
+    return list.map(function (v) {
+      return typeof v === 'string' ? { value: v, label: v || 'Default' } : v;
+    });
   };
-  box.appendChild(head);
-  var values = {};
-  var form = el('div', 'form-grid');
-  (entry.args || []).forEach(function (arg) {
-    var control;
+  if (arg.key === 'emoji') {
+    return { chips: plain(['🔥', '💀', '❤️', '😂', '👍', '👀', '🫡']),
+      textToo: true };
+  }
+  if (key === 'systems.key') {
+    var keys = ['activity', 'events', 'converse', 'advanced', 'realism',
+      'content', 'retention', 'voiceLife', 'slangLearning', 'progression',
+      'engine', 'religionHelp', 'freeAi', 'aiChat'];
+    return { chips: plain([''].concat(keys)), textToo: false };
+  }
+  if (key === 'events.type') {
+    return { chips: plain(['daily-question', 'trivia-night',
+      'roast-tournament', 'debate-league', 'wyr-marathon',
+      'bot-of-week', 'chaos-hour']), textToo: false };
+  }
+  if (key === 'personality.setting') {
+    var chips = [{ value: '', label: 'Show' },
+      { value: 'reroll', label: 'Reroll' }];
+    ((S.options && S.options.archetypes) || []).forEach(function (a) {
+      chips.push({ value: a.id, label: a.label || a.id });
+    });
+    ((S.options && S.options.dialects) || []).forEach(function (d) {
+      chips.push({ value: 'set dialect ' + d.id,
+        label: 'dialect: ' + (d.label || d.id) });
+    });
+    return { chips: chips, textToo: true };
+  }
+  if (key === 'preset.name') {
+    var names = (S.presets || []).map(function (p) {
+      return typeof p === 'string' ? p : p.name;
+    }).filter(Boolean);
+    return { chips: plain(names), textToo: true };
+  }
+  if (key === 'preset.scope') {
+    var scopes = [{ value: '', label: 'This channel' },
+      { value: 'guild', label: 'Whole server' },
+      { value: 'global', label: 'Everywhere' }];
+    (S.groups || []).forEach(function (g) {
+      scopes.push({ value: 'group ' + g.name, label: 'group: ' + g.name });
+    });
+    return { chips: scopes, textToo: false };
+  }
+  if (key === 'schedule.window') {
+    return { chips: plain(['always', 'off', 'clear', '18-2', '9-17',
+      '6pm-2am', 'on']), textToo: true };
+  }
+  if (key === 'sleep.window') {
+    return { chips: plain(['now', 'reset', '23-7', '11pm-7am', '2-10']),
+      textToo: true };
+  }
+  if (key === 'presence.status') {
+    return { chips: plain(['auto']), textToo: true };
+  }
+  if (key === 'voice.value') {
+    return { chips: plain(['deep', 'normal', 'high', 'robot-ish',
+      'chill', 'hyper', 'dry', 'warm', 'en', 'en-GB', 'es', 'fr',
+      'de', 'ja', '0.8', '1.0', '1.2']), textToo: true };
+  }
+  if (key === 'logs.arg') {
+    return { chips: plain(['', '20', '50', '100', 'errors']),
+      textToo: false };
+  }
+  if (key === 'backup.id') {
+    var ids = (S.backups || []).map(function (b) { return String(b.id); });
+    return { chips: plain(ids), textToo: true };
+  }
+  if (key === 'mybot.name') {
+    return { chips: plain(bots().map(function (b) { return b.label; })),
+      textToo: true };
+  }
+  if (key === 'pfp.url' || key === 'rename.name') {
+    return { chips: plain(['reset']), textToo: true };
+  }
+  if (key === 'trend.text' && values.mode === 'remove') {
+    var nums = (S.trends || []).map(function (_, i) { return String(i + 1); });
+    return { chips: plain(nums), textToo: false };
+  }
+  if (key === 'slang.phrase') {
+    var cand = (S.slangCandidates || []).map(function (c) {
+      return typeof c === 'string' ? c : (c.phrase || c.text || '');
+    }).filter(Boolean);
+    return { chips: plain(cand), textToo: true };
+  }
+  if (key === 'token-react.messageId') {
+    return { chips: [{ value: '', label: 'Latest message' }],
+      textToo: true };
+  }
+  return null;
+}
+function cmdNumberSpec(entry, arg) {
+  var key = entry.id + '.' + arg.key;
+  if (key === 'rate.value') {
+    return { slider: true, min: 0.02, max: 1, step: 0.01, def: 0.2,
+      fmt: function (v) { return Math.round(v * 100) + '%'; } };
+  }
+  if (key === 'pitch.value') {
+    return { slider: true, min: 0.7, max: 1.4, step: 0.05, def: 1,
+      fmt: function (v) { return Number(v).toFixed(2) + 'x'; } };
+  }
+  if (key === 'ragebait.rate') {
+    return { slider: true, min: 0.1, max: 3, step: 0.1, def: 1,
+      fmt: function (v) { return Number(v).toFixed(1) + 'x'; } };
+  }
+  var defs = { turns: 10, rounds: 10, count: 3, n: 3, min: 3, max: 5,
+    value: 2 };
+  return { min: 0, max: 50, step: 1,
+    def: defs[arg.key] != null ? defs[arg.key] : 1 };
+}
+function cmdDefaultValue(entry, arg) {
+  if (arg.kind === 'number') return String(cmdNumberSpec(entry, arg).def);
+  if (entry.id === 'repeat' && arg.key === 'rate') return '0.25';
+  if (arg.kind === 'select') {
+    var opts = (arg.options || []).filter(Boolean);
+    if (arg.required && opts.length) return opts[0];
+    return '';
+  }
+  if (arg.kind === 'bot' && arg.required) {
+    var online = bots().filter(function (b) { return b.online; })[0]
+      || bots()[0];
+    return online ? online.label : '';
+  }
+  return '';
+}
+// --- sheet field controls ---------------------------------------------
+function cmdChip(opt, active, onclick) {
+  var chip = el('button', 'cmd-chip' + (active ? ' active' : ''));
+  chip.type = 'button';
+  if (opt.bot) chip.appendChild(botAvatar(opt.bot, 22));
+  else if (opt.user) {
+    chip.appendChild(avatarEl(opt.label, opt.user.avatarUrl, 22));
+  } else if (opt.server) {
+    chip.appendChild(avatarEl(opt.label, opt.server.iconUrl, 22, true));
+  }
+  chip.appendChild(el('span', '', opt.label));
+  if (opt.sub) chip.appendChild(el('span', 'cmd-chip-sub', opt.sub));
+  chip.onclick = onclick;
+  return chip;
+}
+function cmdSheetField(entry, arg, values, onChange) {
+  var wrap = el('div', 'cmd-field');
+  wrap.appendChild(el('div', 'field-label',
+    arg.label + (arg.required ? ' *' : '')));
+  var body = el('div');
+  wrap.appendChild(body);
+  function set(v) { values[arg.key] = v; draw(); onChange(); }
+  function draw() {
+    body.textContent = '';
+    var current = values[arg.key] == null ? '' : String(values[arg.key]);
+    // Multi-pick extra channels for !channels.
+    if (entry.id === 'channels' && arg.key === 'extra') {
+      var picked = current ? current.split(' ') : [];
+      var multi = el('div', 'cmd-chips scroll');
+      cmdFieldOptions({ kind: 'channel' }).forEach(function (opt) {
+        var mention = '<#' + opt.value + '>';
+        multi.appendChild(cmdChip(opt, picked.indexOf(mention) >= 0,
+          function () {
+            var next = picked.indexOf(mention) >= 0
+              ? picked.filter(function (m) { return m !== mention; })
+              : picked.concat([mention]);
+            set(next.join(' '));
+          }));
+      });
+      body.appendChild(multi);
+      return;
+    }
     if (['bot', 'user', 'channel', 'voice', 'server', 'group', 'select']
       .indexOf(arg.kind) >= 0) {
       var opts = arg.kind === 'select'
         ? (arg.options || []).map(function (o) {
-          return { value: o, label: o || '(none)' };
+          return { value: o, label: o || 'Default' };
         })
         : cmdFieldOptions(arg);
-      control = selectEl(opts, '', function (v) { values[arg.key] = v; },
-        arg.label);
-      values[arg.key] = control.value;
-    } else if (arg.kind === 'textarea') {
-      control = document.createElement('textarea');
-      control.rows = 4;
-      control.placeholder = arg.label;
-      control.oninput = function () { values[arg.key] = control.value; };
-    } else {
-      control = textInput(arg.label, '',
-        arg.kind === 'password' ? 'password'
-          : arg.kind === 'number' ? 'number' : 'text');
-      control.oninput = function () { values[arg.key] = control.value; };
+      if (!arg.required && arg.kind !== 'select') {
+        opts = [{ value: '', label: 'Default' }].concat(opts);
+      }
+      if (!opts.length) {
+        body.appendChild(el('div', 'row-desc', 'Nothing to pick here yet.'));
+        return;
+      }
+      var chips = el('div',
+        'cmd-chips' + (opts.length > 14 ? ' scroll' : ''));
+      opts.forEach(function (opt) {
+        chips.appendChild(cmdChip(opt, String(opt.value) === current,
+          function () { set(String(opt.value)); }));
+      });
+      body.appendChild(chips);
+      return;
     }
-    form.appendChild(field(
-      arg.label + (arg.required ? ' *' : ''), control,
-      arg.kind === 'textarea'));
+    if (arg.kind === 'number'
+      || (entry.id === 'repeat' && arg.key === 'rate')) {
+      var spec = entry.id === 'repeat'
+        ? { slider: true, min: 0, max: 1, step: 0.05, def: 0.25,
+          fmt: function (v) { return Math.round(v * 100) + '%'; } }
+        : cmdNumberSpec(entry, arg);
+      if (spec.slider) {
+        var row = el('div', 'slider-row');
+        var input = document.createElement('input');
+        input.type = 'range';
+        input.min = spec.min; input.max = spec.max; input.step = spec.step;
+        input.value = current || spec.def;
+        input.setAttribute('aria-label', arg.label);
+        var val = el('span', 'slider-val',
+          spec.fmt(Number(input.value)));
+        input.oninput = function () {
+          values[arg.key] = input.value;
+          val.textContent = spec.fmt(Number(input.value));
+          onChange();
+        };
+        row.appendChild(input); row.appendChild(val);
+        body.appendChild(row);
+      } else {
+        var num = Number(current || spec.def);
+        var stepper = el('div', 'stepper cmd-stepper');
+        var minus = el('button', '', '−');
+        minus.setAttribute('aria-label', 'Decrease ' + arg.label);
+        minus.onclick = function () {
+          set(String(Math.max(spec.min, num - spec.step)));
+        };
+        var plus = el('button', '', '+');
+        plus.setAttribute('aria-label', 'Increase ' + arg.label);
+        plus.onclick = function () {
+          set(String(Math.min(spec.max, num + spec.step)));
+        };
+        stepper.appendChild(minus);
+        stepper.appendChild(el('span', 'step-val', String(num)));
+        stepper.appendChild(plus);
+        body.appendChild(stepper);
+      }
+      return;
+    }
+    // Text-ish: known value set -> chips; free text -> input.
+    var known = cmdTextChips(entry, arg, values);
+    if (known && known.chips.length) {
+      var chipWrap = el('div',
+        'cmd-chips' + (known.chips.length > 14 ? ' scroll' : ''));
+      known.chips.forEach(function (opt) {
+        chipWrap.appendChild(cmdChip(opt, String(opt.value) === current,
+          function () { set(String(opt.value)); }));
+      });
+      body.appendChild(chipWrap);
+    }
+    if (!known || known.textToo) {
+      var input = arg.kind === 'textarea'
+        ? document.createElement('textarea')
+        : textInput(arg.label, current,
+          arg.kind === 'password' ? 'password' : 'text');
+      if (arg.kind === 'textarea') {
+        input.rows = 4;
+        input.placeholder = arg.label;
+        input.value = current;
+      }
+      input.oninput = function () {
+        values[arg.key] = input.value;
+        onChange();
+      };
+      if (known && known.chips.length) input.style.marginTop = '8px';
+      body.appendChild(input);
+    }
+  }
+  draw();
+  return wrap;
+}
+// !group is one free-text arg in the catalog; build it from taps.
+function cmdGroupBuilder(values, onChange) {
+  var wrap = el('div');
+  var state = { sub: 'list', group: '', bots: [], user: '', text: '' };
+  function assemble() {
+    var parts = [state.sub];
+    if (state.sub !== 'list' && state.sub !== 'create') {
+      if (state.group) parts.push(state.group);
+    }
+    if (state.sub === 'create' && state.text) parts.push(state.text);
+    if (['create', 'add', 'remove', 'leader'].indexOf(state.sub) >= 0) {
+      parts = parts.concat(state.bots);
+    }
+    if (state.sub === 'pack' && state.user) {
+      parts.push('<@' + state.user + '>');
+    }
+    if ((state.sub === 'say' || state.sub === 'convo') && state.text) {
+      parts.push(state.text);
+    }
+    values.rest = parts.join(' ');
+    onChange();
+  }
+  function draw() {
+    wrap.textContent = '';
+    var subs = ['list', 'create', 'add', 'remove', 'leader', 'summon',
+      'convo', 'pack', 'say', 'delete'];
+    var subWrap = el('div', 'cmd-field');
+    subWrap.appendChild(el('div', 'field-label', 'Action'));
+    var subChips = el('div', 'cmd-chips');
+    subs.forEach(function (sub) {
+      subChips.appendChild(cmdChip({ value: sub, label: sub },
+        state.sub === sub, function () {
+          state.sub = sub; draw(); assemble();
+        }));
+    });
+    subWrap.appendChild(subChips);
+    wrap.appendChild(subWrap);
+    if (state.sub !== 'list' && state.sub !== 'create') {
+      var gWrap = el('div', 'cmd-field');
+      gWrap.appendChild(el('div', 'field-label', 'Group'));
+      var gChips = el('div', 'cmd-chips');
+      (S.groups || []).forEach(function (g) {
+        gChips.appendChild(cmdChip({ value: g.name, label: g.name },
+          state.group === g.name, function () {
+            state.group = g.name; draw(); assemble();
+          }));
+      });
+      if (!(S.groups || []).length) {
+        gChips.appendChild(el('div', 'row-desc', 'No groups yet.'));
+      }
+      gWrap.appendChild(gChips);
+      wrap.appendChild(gWrap);
+    }
+    if (['create', 'add', 'remove', 'leader'].indexOf(state.sub) >= 0) {
+      var bWrap = el('div', 'cmd-field');
+      bWrap.appendChild(el('div', 'field-label', 'Bots'));
+      var bChips = el('div', 'cmd-chips');
+      bots().forEach(function (b) {
+        bChips.appendChild(cmdChip(
+          { value: b.label, label: botName(b), bot: b },
+          state.bots.indexOf(b.label) >= 0, function () {
+            state.bots = state.bots.indexOf(b.label) >= 0
+              ? state.bots.filter(function (x) { return x !== b.label; })
+              : state.bots.concat([b.label]);
+            draw(); assemble();
+          }));
+      });
+      bWrap.appendChild(bChips);
+      wrap.appendChild(bWrap);
+    }
+    if (state.sub === 'pack') {
+      var uWrap = el('div', 'cmd-field');
+      uWrap.appendChild(el('div', 'field-label', 'Target'));
+      var uChips = el('div', 'cmd-chips scroll');
+      cmdFieldOptions({ kind: 'user' }).forEach(function (opt) {
+        uChips.appendChild(cmdChip(opt, state.user === opt.value,
+          function () { state.user = opt.value; draw(); assemble(); }));
+      });
+      uWrap.appendChild(uChips);
+      wrap.appendChild(uWrap);
+    }
+    if (['create', 'say', 'convo'].indexOf(state.sub) >= 0) {
+      var tWrap = el('div', 'cmd-field');
+      tWrap.appendChild(el('div', 'field-label',
+        state.sub === 'create' ? 'Group name'
+          : state.sub === 'say' ? 'Words' : 'Topic'));
+      var input = textInput(state.sub === 'create' ? 'squad' : '…',
+        state.text, 'text');
+      input.oninput = function () { state.text = input.value; assemble(); };
+      tWrap.appendChild(input);
+      wrap.appendChild(tWrap);
+    }
+  }
+  draw();
+  assemble();
+  return wrap;
+}
+function cmdOpenSheet(entry) {
+  var values = {};
+  (entry.args || []).forEach(function (arg) {
+    values[arg.key] = cmdDefaultValue(entry, arg);
   });
-  if ((entry.args || []).length) body.appendChild(form);
-  var row = el('div', 'btn-row');
-  row.style.marginTop = '10px';
-  row.appendChild(btn('Run', entry.danger ? 'danger' : 'primary',
-    function () {
+  var wrap = el('div', 'cmd-sheet');
+  var preview = el('div', 'cmd-preview');
+  var runBtn = btn(entry.danger ? 'Run (careful)' : 'Run',
+    entry.danger ? 'danger' : 'primary', function () {
       if (entry.action) { cmdRunAction(entry, values); return; }
       var built = cmdBuildLine(entry, values);
       if (built.error) { toast(built.error, true); return; }
       cmdRun(built.line, false);
-    }, 'send'));
-  body.appendChild(row);
-  box.appendChild(body);
+    }, 'send');
+  runBtn.className += ' cmd-run';
+  function refreshPreview() {
+    if (entry.action) {
+      preview.textContent = entry.usage;
+      return;
+    }
+    var built = cmdBuildLine(entry, values);
+    preview.textContent = built.error ? built.error : built.line;
+    preview.className = 'cmd-preview' + (built.error ? ' error' : '');
+  }
+  if (entry.id === 'group') {
+    wrap.appendChild(cmdGroupBuilder(values, refreshPreview));
+  } else {
+    (entry.args || []).forEach(function (arg) {
+      wrap.appendChild(cmdSheetField(entry, arg, values, refreshPreview));
+    });
+  }
+  if (!(entry.args || []).length) {
+    wrap.appendChild(el('p', 'row-desc', 'No options. Tap Run.'));
+  }
+  wrap.appendChild(preview);
+  wrap.appendChild(runBtn);
+  refreshPreview();
+  modal(entry.name, entry.desc, wrap);
+}
+// --- quick actions on cards -------------------------------------------
+function cmdChannelCfg() {
+  return (S.channels || {})[CMD_CHANNEL] || {};
+}
+function cmdGuildCfg() {
+  return (S.guilds || {})[SERVER] || {};
+}
+function cmdQuick(entry) {
+  var cfg = cmdChannelCfg();
+  var guild = cmdGuildCfg();
+  var onOff = function (current, line) {
+    return { options: [{ value: 'on', label: 'On' },
+      { value: 'off', label: 'Off' }],
+      current: current == null ? null : (current ? 'on' : 'off'),
+      run: function (v) { cmdRun(line + ' ' + v, false); } };
+  };
+  switch (entry.id) {
+    case 'interact': return onOff(cfg.interact !== false, '!interact');
+    case 'ai':
+    case 'replymode': return onOff(cfg.reply !== false, '!' + entry.id);
+    case 'reactmode': return onOff(cfg.react !== false, '!reactmode');
+    case 'speak': return onOff(Boolean(cfg.speakReplies), '!speak');
+    case 'autochat': return {
+      options: [{ value: 'on', label: 'On' },
+        { value: 'auto', label: 'Auto' }, { value: 'off', label: 'Off' }],
+      current: cfg.autoChat === true ? 'on'
+        : cfg.autoChat === false ? 'off' : 'auto',
+      run: function (v) { cmdRun('!autochat ' + v, false); } };
+    case 'vibe': return {
+      options: ['chill', 'normal', 'chaotic'].map(function (v) {
+        return { value: v, label: v };
+      }),
+      current: cfg.vibe || 'normal',
+      run: function (v) { cmdRun('!vibe ' + v, false); } };
+    case 'speed': return {
+      options: ['slow', 'normal', 'fast', 'instant'].map(function (v) {
+        return { value: v, label: v };
+      }),
+      current: cfg.speed === 'instant' ? 'instant'
+        : cfg.speed == null ? 'normal'
+        : cfg.speed < 0.9 ? 'slow' : cfg.speed > 1.4 ? 'fast' : 'normal',
+      run: function (v) { cmdRun('!speed ' + v, false); } };
+    case 'repeat': return {
+      options: ['off', 'twist', 'exact', 'random'].map(function (v) {
+        return { value: v, label: v };
+      }),
+      current: cfg.repeatMode
+        || (S.global && S.global.repeatMode) || 'twist',
+      run: function (v) { cmdRun('!repeat mode ' + v, false); } };
+    case 'presence':
+      return onOff(!S.global || S.global.presenceEnabled !== false,
+        '!presence');
+    case 'sleep':
+      return onOff(!S.global || S.global.sleepEnabled !== false, '!sleep');
+    case 'ragebait': return onOff(
+      Boolean(S.features && S.features.ragebait
+        && S.features.ragebait.enabled), '!ragebait');
+    case 'alerts':
+      return onOff(Boolean(S.alerts && S.alerts.enabled), '!alerts');
+    case 'activity':
+      return onOff(!S.systems || S.systems.activity !== false,
+        '!activity');
+    case 'welcome': return onOff(
+      !guild.welcome || guild.welcome.enabled !== false, '!welcome');
+    case 'vcjoin': return {
+      options: [{ value: 'auto on', label: 'Auto on' },
+        { value: 'auto off', label: 'Off' }],
+      current: guild.vcAuto && guild.vcAuto.enabled ? 'auto on' : 'auto off',
+      run: function (v) { cmdRun('!vcjoin ' + v, false); } };
+    case 'vcfollow': return onOff(null, '!vcfollow');
+    default: return null;
+  }
+}
+function cmdEntryCard(entry) {
+  var box = el('div', 'cmd-card' + (entry.danger ? ' danger' : ''));
+  box.dataset.search = (entry.name + ' ' + entry.usage + ' '
+    + entry.desc + ' ' + entry.group).toLowerCase();
+  box.dataset.group = entry.group;
+  var main = el('button', 'cmd-card-main');
+  main.type = 'button';
+  var tile = el('span', 'cmd-tile');
+  tile.appendChild(icon(CMD_GROUP_ICONS[entry.group] || 'commands'));
+  main.appendChild(tile);
+  var titles = el('span', 'cmd-card-titles');
+  var nameRow = el('span', 'cmd-card-name', entry.name);
+  if (entry.danger) nameRow.appendChild(badge('danger', 'red'));
+  if (entry.id === 'quiet' && S.quiet) {
+    nameRow.appendChild(badge('on now', 'amber'));
+  }
+  titles.appendChild(nameRow);
+  titles.appendChild(el('span', 'cmd-card-desc', entry.desc));
+  main.appendChild(titles);
+  main.appendChild(icon('chevron'));
+  main.onclick = function () { cmdOpenSheet(entry); };
+  box.appendChild(main);
+  var quick = cmdQuick(entry);
+  if (quick) {
+    var row = el('div', 'cmd-quick');
+    quick.options.forEach(function (opt) {
+      var b = el('button',
+        'cmd-quick-btn' + (opt.value === quick.current ? ' active' : ''),
+        opt.label);
+      b.type = 'button';
+      b.onclick = function () {
+        if (opt.value !== quick.current) quick.run(opt.value);
+      };
+      row.appendChild(b);
+    });
+    box.appendChild(row);
+  } else if (!(entry.args || []).length && !entry.action) {
+    var runRow = el('div', 'cmd-quick');
+    var run = el('button',
+      'cmd-quick-btn run' + (entry.danger ? ' danger' : ''), 'Run');
+    run.type = 'button';
+    run.onclick = function () { cmdRun(entry.template, false); };
+    runRow.appendChild(run);
+    box.appendChild(runRow);
+  }
   return box;
 }
 function pageCommands(main) {
   var server = SERVER !== 'all' ? serverById(SERVER) : null;
-  var ctx = card();
-  ctx.appendChild(cardHead('Run a command',
-    'Runs as you (owner) in ' + (server ? server.name : 'the selected server')
-    + '. Replies show here; bot actions happen in the channel.'));
-  var ctxForm = el('div', 'form-grid');
   var textChans = visibleChannels('text');
   if (!textChans.some(function (ch) { return ch.id === CMD_CHANNEL; })) {
     CMD_CHANNEL = textChans.length ? textChans[0].id : '';
   }
-  var chanSel = selectEl(textChans.map(function (ch) {
-    return { value: ch.id, label: '#' + ch.name };
-  }), CMD_CHANNEL, function (v) { CMD_CHANNEL = v; }, 'Channel');
-  ctxForm.appendChild(field('Channel', chanSel));
-  var raw = textInput('!doctor · !pack @user · !token list', '', 'text');
-  raw.onkeydown = function (e) {
-    if (e.key === 'Enter' && raw.value.trim()) cmdRun(raw.value.trim(), false);
+  var head = card();
+  head.appendChild(cardHead('Commands',
+    'Tap a card, pick options, run. Runs as you (owner) in '
+    + (server ? server.name : 'the selected server') + '.'));
+  var chanLabel = el('div', 'field-label', 'Channel');
+  head.appendChild(chanLabel);
+  var chanChips = el('div', 'cmd-chips scroll-x');
+  textChans.forEach(function (ch) {
+    chanChips.appendChild(cmdChip(
+      { value: ch.id, label: '#' + ch.name },
+      ch.id === CMD_CHANNEL, function () {
+        CMD_CHANNEL = ch.id; render();
+      }));
+  });
+  if (!textChans.length) {
+    chanChips.appendChild(el('span', 'row-desc', 'No text channels found.'));
+  }
+  head.appendChild(chanChips);
+  var search = textInput('Search commands…', CMD_SEARCH, 'search');
+  search.style.marginTop = '12px';
+  search.oninput = function () {
+    CMD_SEARCH = search.value;
+    cmdApplyFilter(main);
   };
-  ctxForm.appendChild(field('Raw command', raw, true));
-  ctx.appendChild(ctxForm);
-  var rawRow = el('div', 'btn-row');
-  rawRow.style.marginTop = '10px';
-  rawRow.appendChild(btn('Run raw command', 'primary', function () {
-    if (raw.value.trim()) cmdRun(raw.value.trim(), false);
-    else toast('Type a command first', true);
-  }, 'send'));
-  ctx.appendChild(rawRow);
+  head.appendChild(search);
   if (CMD_RESULT) {
     var out = el('div', 'cmd-output' + (CMD_RESULT.error ? ' error' : ''));
     out.appendChild(el('div', 'cmd-output-head',
       CMD_RESULT.command
       + (CMD_RESULT.where ? '  ·  ' + CMD_RESULT.where : '')));
     out.appendChild(el('pre', 'prewrap', CMD_RESULT.output));
-    ctx.appendChild(out);
+    head.appendChild(out);
   }
-  main.appendChild(ctx);
+  main.appendChild(head);
 
-  var tools = card();
-  var toolForm = el('div', 'form-grid');
-  var search = textInput('Search commands…', CMD_SEARCH, 'search');
-  search.oninput = function () {
-    CMD_SEARCH = search.value;
-    cmdApplyFilter(main);
-  };
-  toolForm.appendChild(field('Search', search, true));
-  var groups = ['all'].concat(COMMAND_GROUPS);
-  toolForm.appendChild(field('Group', selectEl(groups.map(function (g) {
-    return { value: g, label: g === 'all' ? 'All groups' : g };
-  }), CMD_GROUP, function (v) {
-    CMD_GROUP = v; cmdApplyFilter(main);
-  }, 'Group')));
-  tools.appendChild(toolForm);
-  main.appendChild(tools);
+  var presentGroups = COMMAND_GROUPS.filter(function (group) {
+    return COMMAND_CATALOG.some(function (e) { return e.group === group; });
+  });
+  var tabs = el('div', 'cmd-tabs');
+  ['all'].concat(presentGroups).forEach(function (group) {
+    var count = group === 'all' ? COMMAND_CATALOG.length
+      : COMMAND_CATALOG.filter(function (e) {
+        return e.group === group;
+      }).length;
+    var tab = el('button',
+      'cmd-tab' + (CMD_GROUP === group ? ' active' : ''));
+    tab.type = 'button';
+    tab.dataset.group = group;
+    tab.appendChild(icon(group === 'all' ? 'commands'
+      : (CMD_GROUP_ICONS[group] || 'commands')));
+    tab.appendChild(el('span', '',
+      (group === 'all' ? 'All' : group) + ' ' + count));
+    tab.onclick = function () {
+      CMD_GROUP = group;
+      tabs.querySelectorAll('.cmd-tab').forEach(function (t) {
+        t.className = 'cmd-tab'
+          + (t.dataset.group === group ? ' active' : '');
+      });
+      cmdApplyFilter(main);
+    };
+    tabs.appendChild(tab);
+  });
+  main.appendChild(tabs);
 
   var list = el('div');
   list.id = 'cmd-list';
-  COMMAND_GROUPS.forEach(function (group) {
+  presentGroups.forEach(function (group) {
     var entries = COMMAND_CATALOG.filter(function (e) {
       return e.group === group;
     });
-    if (!entries.length) return;
     var section = el('div', 'cmd-section');
     section.dataset.group = group;
     section.appendChild(groupHead(group, entries.length));
-    var wrap = card();
+    var grid = el('div', 'cmd-grid');
     entries.forEach(function (entry) {
-      wrap.appendChild(cmdEntryCard(entry));
+      grid.appendChild(cmdEntryCard(entry));
     });
-    section.appendChild(wrap);
+    section.appendChild(grid);
     list.appendChild(section);
   });
   main.appendChild(list);
+
+  var advanced = document.createElement('details');
+  advanced.className = 'cmd-advanced card';
+  if (CMD_ADVANCED) advanced.open = true;
+  var summary = document.createElement('summary');
+  summary.textContent = 'Advanced: type a raw command';
+  summary.onclick = function () { CMD_ADVANCED = !CMD_ADVANCED; };
+  advanced.appendChild(summary);
+  var raw = textInput('!doctor · !pack @user · !token list', '', 'text');
+  raw.style.marginTop = '10px';
+  raw.onkeydown = function (e) {
+    if (e.key === 'Enter' && raw.value.trim()) cmdRun(raw.value.trim(), false);
+  };
+  advanced.appendChild(raw);
+  var rawRow = el('div', 'btn-row');
+  rawRow.style.marginTop = '10px';
+  rawRow.appendChild(btn('Run raw command', 'primary', function () {
+    if (raw.value.trim()) cmdRun(raw.value.trim(), false);
+    else toast('Type a command first', true);
+  }, 'send'));
+  advanced.appendChild(rawRow);
+  main.appendChild(advanced);
   cmdApplyFilter(main);
 }
 function cmdApplyFilter(main) {
   var q = CMD_SEARCH.trim().toLowerCase();
-  var sections = main.querySelectorAll('.cmd-section');
-  sections.forEach(function (section) {
+  main.querySelectorAll('.cmd-section').forEach(function (section) {
     var visible = 0;
-    section.querySelectorAll('.cmd-entry').forEach(function (entry) {
+    section.querySelectorAll('.cmd-card').forEach(function (entry) {
       var show = (CMD_GROUP === 'all'
         || entry.dataset.group === CMD_GROUP)
         && (!q || entry.dataset.search.indexOf(q) >= 0);

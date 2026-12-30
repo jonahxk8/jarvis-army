@@ -1,6 +1,6 @@
 # jarvis-army
 
-**v3.8.0** — one "mother" Discord bot that commands a pool of other
+**v3.8.1** — one "mother" Discord bot that commands a pool of other
 bots: the army. Every army bot runs the JARVIS persona
 (`persona/jarvis.md`) — normal group-chat voice, not a butler — with
 its own label, voice pitch, and a real personality (one of 12
@@ -29,6 +29,23 @@ Voice rule, hard: dry, short, lowercase-ish, a little mean, funny
 because understated and specific. No brand-account energy, no
 motivational poster lines, no forced meme-speak, no emoji spam.
 `test/corny.test.js` audits every line bank against that rule.
+
+## What's new in v3.8.1 — Commands page, no typing
+
+- **Commands page redo:** category tabs (Pool / Chat / Voice /
+  Bots / Config / People / Access / System) over a grid of
+  command cards. Tap a card and a bottom sheet opens with
+  picker chips (bot / user / channel / server, with avatars),
+  segmented toggles, steppers and sliders — typing only for
+  genuinely free text (say words, a new name, a pasted token).
+  A live preview shows the exact command line before Run.
+- **Quick toggles on cards:** common on/off and mode commands
+  (interact, autochat, vibe, speed, repeat, presence, sleep,
+  ragebait, alerts, activity, welcome, vcjoin…) show their
+  current state and run with one tap; no-option commands get a
+  Run button right on the card. Channel is picked from chips.
+- The raw command box is demoted to a collapsed
+  "Advanced" section at the bottom. Search stays.
 
 ## What's new in v3.8.0 — every command in the dashboard
 

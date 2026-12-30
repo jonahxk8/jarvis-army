@@ -213,3 +213,91 @@ test('live chat mobile: action bars not on every message', () => {
     'compose hint truncates instead of wrapping');
   assert.match(code, /'dc-compose-hint'/, 'hint uses truncating class');
 });
+
+test('commands page: tap-first cards, tabs, sheet chips (v3.8.1)', async () => {
+  const guildId = '123456789012345678';
+  const { sandbox, byId } = await runClient(sanitizeSettings({
+    servers: [{
+      id: guildId, name: '/uhh', memberCount: 300,
+      channels: [
+        { id: '222222222222222222', name: 'chat', type: 'text' },
+        { id: '333333333333333333', name: 'vc', type: 'voice' }
+      ],
+      botsPresent: ['111111111111111111']
+    }],
+    channels: { '222222222222222222': { interact: true, vibe: 'chaotic' } },
+    bots: [{ id: '111111111111111111', label: 'zo', displayName: 'zo',
+      online: true, enabled: true }],
+    users: [{ id: '444444444444444444', name: 'mina',
+      guildIds: [guildId] }],
+    groups: [{ name: 'squad', memberIds: [] }],
+    whitelist: { servers: [{ guildId, status: 'approved' }] }
+  }));
+  const walk = (node, out = []) => {
+    if (!node || typeof node !== 'object') return out;
+    out.push(node);
+    (node.children || []).forEach((c) => walk(c, out));
+    return out;
+  };
+  const byClass = (root, cls) => walk(root)
+    .filter((n) => String(n.className || '').split(' ').includes(cls));
+  sandbox.PAGE = 'commands';
+  sandbox.SERVER = guildId;
+  byId.main.children = [];
+  sandbox.render();
+  const nodes = walk(byId.main);
+  const tabs = byClass(byId.main, 'cmd-tab');
+  assert.ok(tabs.length >= 8, 'category tabs incl All: ' + tabs.length);
+  assert.equal(byClass(byId.main, 'cmd-card').length,
+    sandbox.COMMAND_CATALOG.length, 'one card per catalog command');
+  assert.ok(byClass(byId.main, 'cmd-quick-btn').length > 20,
+    'quick toggle/run buttons on cards');
+  const advanced = byClass(byId.main, 'cmd-advanced');
+  assert.equal(advanced.length, 1, 'raw box demoted to one advanced block');
+  assert.ok(nodes.indexOf(advanced[0])
+    > nodes.indexOf(byClass(byId.main, 'cmd-card')[0]),
+  'advanced raw box sits after the cards, not on top');
+  // Live quick toggle: interact is on in #chat, tapping Off runs it.
+  const interactCard = byClass(byId.main, 'cmd-card')
+    .find((c) => String(c.dataset.search).startsWith('!interact'));
+  const offBtn = byClass(interactCard, 'cmd-quick-btn')
+    .find((b) => b.textContent === 'Off');
+  assert.ok(offBtn, 'interact card has Off quick button');
+  assert.ok(byClass(interactCard, 'cmd-quick-btn')
+    .find((b) => b.textContent === 'On').className.includes('active'),
+  'live state: On is active');
+  offBtn.onclick();
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(sandbox.CMD_RESULT.command, '!interact off');
+  // Sheet: pack opens with user chips + stepper, no typing needed.
+  const pack = sandbox.COMMAND_CATALOG.find((e) => e.id === 'pack');
+  sandbox.cmdOpenSheet(pack);
+  const sheetNodes = walk(byId.main).concat(walk(sandbox.document.body));
+  const chips = sheetNodes.filter((n) =>
+    String(n.className || '').split(' ').includes('cmd-chip'));
+  const mina = chips.find((c) => walk(c)
+    .some((n) => n.textContent === 'mina'));
+  assert.ok(mina, 'user picker chip for mina');
+  mina.onclick();
+  const preview = sheetNodes.find((n) =>
+    String(n.className || '').includes('cmd-preview'));
+  assert.equal(preview.textContent, '!pack <@444444444444444444> 10',
+    'preview builds exact line from taps');
+  assert.ok(sheetNodes.some((n) =>
+    String(n.className || '').split(' ').includes('cmd-run')),
+  'big run button in sheet');
+  // Group builder is taps too.
+  sandbox.cmdOpenSheet(
+    sandbox.COMMAND_CATALOG.find((e) => e.id === 'group'));
+  const groupChips = walk(sandbox.document.body).filter((n) =>
+    String(n.className || '').split(' ').includes('cmd-chip'));
+  assert.ok(groupChips.some((c) => walk(c)
+    .some((n) => n.textContent === 'create')), 'group action chips');
+  const html = dashboardPageHtml('testnonce');
+  for (const cls of ['cmd-tabs', 'cmd-grid', 'cmd-card', 'cmd-chip',
+    'cmd-quick-btn', 'cmd-run']) {
+    assert.match(html, new RegExp('\\.' + cls + '\\{'), cls + ' styled');
+  }
+  assert.match(html, /@media\(min-width:640px\)\{\.cmd-grid/,
+    'cards go multi-column on wider screens');
+});

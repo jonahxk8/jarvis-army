@@ -6,6 +6,24 @@ summarized from the README release sections (the historical record);
 Nothing here claims live verification — see
 `docs/AUDIT-ENTERPRISE.md` for what is and is not verified.
 
+## 3.8.1 — dashboard Commands UI redo (buttons, no typing)
+
+- Commands page: category tabs + command card grid
+  (mobile-first, multi-column on wider screens), channel
+  picker chips, search kept.
+- Tap a card: bottom sheet with picker chips (bot/user/
+  channel/voice/server/group with avatars), segmented
+  options, steppers for counts, sliders for rate/pitch,
+  known-value chips for text fields (system keys, event
+  types, archetypes/dialects, presets, emoji, windows…),
+  a tap-built `!group` builder, live command preview, big
+  sticky Run. Free text only where genuinely free.
+- Quick-action segmented toggles with live state on common
+  cards; one-tap Run on no-option cards. State refreshes
+  after every run so toggles stay truthful.
+- Raw command box demoted to collapsed Advanced at bottom.
+- Catalog, execution, confirm/secret safety unchanged.
+
 ## 3.8.0 — dashboard Commands page (every command runnable)
 
 - New `src/command-catalog.js`: 81-entry catalog (all prefix
