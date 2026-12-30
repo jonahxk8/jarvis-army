@@ -320,7 +320,6 @@ test('think: guild key used, share-off guild local, DM global', async () => {
       })
     };
   };
-  brain.resetAiChatRateLimits();
   brain.resetGuildStackCache();
   const rec = { id: 'bguild', label: 'jarvis' };
   const turn = (extra) => brain.thinkWithMeta(rec, {
@@ -365,6 +364,5 @@ test('think: guild key used, share-off guild local, DM global', async () => {
     globalThis.fetch = realFetch;
     guildKeys.remove('555555555555555555');
     brain.resetGuildStackCache();
-    brain.resetAiChatRateLimits();
-  }
+    }
 });

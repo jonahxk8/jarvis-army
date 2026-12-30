@@ -103,28 +103,21 @@ test('aiChat off -> directed chat local, factual still AI; freeAi off -> all loc
   }).useAi, false, 'master toggle beats forceAi');
 });
 
-test('budget reserve: low budget keeps directed questions, casual goes local', () => {
-  const low = [{ provider: 'groq', model: 'm', used: 90, budget: 100, exhausted: false }];
-  assert.equal(brain.aiBudgetFractionRemaining(low), 0.1);
-  assert.equal(brain.aiBudgetFractionRemaining([]), null);
-  assert.equal(brain.aiBudgetFractionRemaining(
-    [{ used: 5, budget: 0, exhausted: false }]), null, 'uncapped = not scarce');
-  assert.equal(r({
-    text: 'ranked queue been cooking me', directed: true, budgetStatus: low
-  }).reason, 'budget-reserve');
-  assert.equal(r({
-    text: 'should i queue ranked tonight?', directed: true,
-    budgetStatus: low
-  }).useAi, true, 'directed question prioritized over casual');
+test('no budget reserve: low budget never blocks AI routing (v3.9.1)', () => {
+  const low = [{ provider: 'groq', model: 'm', used: 99, budget: 100, exhausted: false }];
+  for (const text of [
+    'ranked queue been cooking me',
+    'should i queue ranked tonight?',
+    'lol that game was actually unplayable'
+  ]) {
+    assert.equal(r({ text, directed: true, budgetStatus: low }).useAi, true, text);
+  }
   assert.equal(r({
     text: 'thoughts on glorpmaxxing', directed: true,
     reasoning: { unknownConcepts: ['glorpmaxxing'] }, budgetStatus: low
-  }).useAi, true, 'unknown-concept clarification still spends');
-  const healthy = [{ used: 10, budget: 100, exhausted: false }];
-  assert.equal(r({
-    text: 'ranked queue been cooking me', directed: true,
-    budgetStatus: healthy
   }).useAi, true);
+  assert.equal('aiBudgetFractionRemaining' in brain, false,
+    'reserve helper removed');
 });
 
 test('validateAiReply: echo rejected, real answers and short agreements pass', () => {
@@ -142,28 +135,17 @@ test('validateAiReply: echo rejected, real answers and short agreements pass', (
     { userText: 'ranked queue been cooking me all night' }).ok, true);
 });
 
-test('rate limits: per-user + per-channel, sliding window, reset', () => {
-  brain.resetAiChatRateLimits();
-  const limits = { userPerHour: 2, channelPerHour: 3, windowMs: 1000 };
-  const hit = (userId, channelId, now = 10_000) =>
-    brain.aiChatRateLimitDecision(
-      { userId, channelId, now, consume: true, limits });
-  assert.equal(hit('u1', 'c1').allowed, true);
-  assert.equal(hit('u1', 'c1').allowed, true);
-  const userBlocked = hit('u1', 'c2');
-  assert.equal(userBlocked.allowed, false);
-  assert.equal(userBlocked.reason, 'rate-limited-user');
-  assert.equal(hit('u2', 'c1').allowed, true, 'channel at 3 now');
-  const channelBlocked = hit('u3', 'c1');
-  assert.equal(channelBlocked.allowed, false);
-  assert.equal(channelBlocked.reason, 'rate-limited-channel');
-  assert.equal(hit('u1', 'c1', 11_001).allowed, true,
-    'window slides: old hits expire');
-  brain.resetAiChatRateLimits();
-  assert.equal(hit('u1', 'c1').allowed, true);
-  brain.resetAiChatRateLimits();
-  assert.equal(brain.AI_CHAT_RATE_LIMITS.userPerHour, 20);
-  assert.equal(brain.AI_CHAT_RATE_LIMITS.channelPerHour, 60);
+test('no artificial AI caps: rate-limit machinery removed (v3.9.1)', () => {
+  assert.equal('aiChatRateLimitDecision' in brain, false);
+  assert.equal('AI_CHAT_RATE_LIMITS' in brain, false);
+  assert.equal('resetAiChatRateLimits' in brain, false);
+  // Routing never denies for volume: same directed turn routes AI
+  // every time, however often it is asked.
+  for (let i = 0; i < 100; i++) {
+    assert.equal(r({
+      text: 'ranked queue been cooking me', directed: true
+    }).useAi, true);
+  }
 });
 
 test('prompt carries reasoning package + never-echo/unknown rules, no ids', () => {
@@ -266,14 +248,19 @@ test('AI on subprocess: directed casual uses AI, fallbacks stay local', () => {
       text: 'my aim has been actual garbage today', directed: true,
       contextId: 'text:c1', channelId: 'c1', userId: 'u3' }));
 
-    brain.AI_CHAT_RATE_LIMITS.userPerHour = 1;
+    // v3.9.1: no per-user/per-channel caps — 25 directed turns
+    // from the same user in the same channel all spend AI.
     reply = 'then stop queueing at 3am, thats the whole problem';
-    const rateFirst = snap(await brain.thinkWithMeta(rec, { ...base,
-      text: 'queue times are actually unplayable rn', directed: true,
-      contextId: 'text:c9', channelId: 'c9', userId: 'u4' }));
-    const rateSecond = snap(await brain.thinkWithMeta(rec, { ...base,
-      text: 'nah fr the queue is cooked tonight', directed: true,
-      contextId: 'text:c9', channelId: 'c9', userId: 'u4' }));
+    let rateFirst = null;
+    let rateSecond = null;
+    for (let i = 0; i < 25; i++) {
+      const turn = snap(await brain.thinkWithMeta(rec, { ...base,
+        text: 'queue times are actually unplayable rn ' + i,
+        directed: true,
+        contextId: 'text:c9', channelId: 'c9', userId: 'u4' }));
+      if (i === 0) rateFirst = turn;
+      rateSecond = turn;
+    }
 
     console.log(JSON.stringify({ ambient, greeting, directed,
       directedSysHasReasoning: directedSys.includes('Reasoning package:'),
@@ -326,10 +313,10 @@ test('AI on subprocess: directed casual uses AI, fallbacks stay local', () => {
     assert.notEqual(out.echo.text, 'my aim has been actual garbage today');
 
     assert.equal(out.rateFirst.source, 'free-ai');
-    assert.equal(out.rateSecond.aiRoute, 'rate-limited-user');
-    assert.notEqual(out.rateSecond.source, 'free-ai');
-    assert.equal(out.rateSecond.calls, out.rateFirst.calls,
-      'rate-limited turn spends no ai call');
+    assert.equal(out.rateSecond.source, 'free-ai',
+      '25th same-user same-channel turn still AI (no caps)');
+    assert.equal(out.rateSecond.calls, out.rateFirst.calls + 24,
+      'every directed turn spent an ai call');
     assert.ok(out.rateSecond.text.length > 1);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });

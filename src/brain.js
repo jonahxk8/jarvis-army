@@ -711,7 +711,7 @@ export function classifyAiTurn(opts = {}) {
 // someone actually talking to this bot (named/mentioned/replied to/
 // continuing a thread/DM): casual, banter, follow-ups, clarification,
 // unknown concepts, role requests, questions. Local is the fallback
-// when there is no key, the budget/rate limit is spent, the stack
+// when there is no key, the provider budget is spent, the stack
 // 429s, or the reply is rejected — plus greetings/insults (and
 // venting/identity/appearance), which stay instant-local even when
 // directed: faster, more personality, zero budget. AMBIENT chat
@@ -722,9 +722,11 @@ export function classifyAiTurn(opts = {}) {
 // (directed casual/banter/complex/long) while factual/debate AI
 // still runs. AI_MODE=off never builds a stack (config.llm null),
 // so thinkWithMeta makes zero calls regardless of this decision.
-// Pure + exported so routing is unit-testable without a key; the
-// per-user/channel rate limit and the live budget status are
-// enforced in thinkWithMeta (budgetStatus may be passed in here).
+// Pure + exported so routing is unit-testable without a key.
+// No artificial per-user/per-channel caps and no budget reserve
+// (v3.9.1, owner request): AI replies are limited only by the
+// provider's own free budget/rate limits (freestack) and the
+// channel anti-spam budget in chat.js.
 const INSTANT_LOCAL_INTENTS = new Set([
   'greeting', 'insult', 'insultReply', 'farewell', 'signoff',
   'thanksReply', 'identity', 'identityQuestion', 'appearance',
@@ -769,40 +771,6 @@ const unknownConceptsOf = (opts = {}) => {
   const list = opts.reasoning?.unknownConcepts ?? opts.unknownConcepts ?? [];
   return Array.isArray(list) ? list.filter(Boolean) : [];
 };
-
-// Fraction of today's free budget still remaining, from freestack
-// status rows ({ used, budget, exhausted }). Null when unknown or
-// unlimited (budget 0 = no cap in freestack), so callers never
-// reserve against a budget they cannot see.
-export const AI_BUDGET_RESERVE_FRACTION = 0.15;
-export function aiBudgetFractionRemaining(status) {
-  if (!Array.isArray(status) || !status.length) return null;
-  let total = 0;
-  let remaining = 0;
-  for (const row of status) {
-    const budget = Number(row?.budget) || 0;
-    if (budget <= 0) return null; // an uncapped model = not scarce
-    total += budget;
-    remaining += row.exhausted
-      ? 0 : Math.max(0, budget - (Number(row.used) || 0));
-  }
-  return total > 0 ? remaining / total : null;
-}
-
-// Budget reserve: under the reserve fraction, casual/banter chat
-// goes local so the last calls stay for directed questions,
-// clarification, unknown concepts, role requests, factual, debate.
-function budgetReserveBlocks(opts, reason, question) {
-  if (question) return false;
-  if (!['directed-casual', 'directed-banter', 'directed-followup',
-    'sarcasm-nuance', 'long-discussion'].includes(reason)) return false;
-  const fraction = aiBudgetFractionRemaining(
-    opts.budgetStatus ?? opts.aiBudgetStatus ?? null);
-  if (fraction === null) return false;
-  const reserve = Number.isFinite(opts.budgetReserveFraction)
-    ? opts.budgetReserveFraction : AI_BUDGET_RESERVE_FRACTION;
-  return fraction < reserve;
-}
 
 function directedReason(opts, text, intent, question) {
   if (unknownConceptsOf(opts).length) return 'directed-unknown-concept';
@@ -874,9 +842,6 @@ export function aiRouteDecision(opts = {}) {
   // clarification/unknown-concept/role-request/question turns.
   if (directed) {
     const reason = directedReason(opts, text, intent, question);
-    if (budgetReserveBlocks(opts, reason, question)) {
-      return decide(false, 'chat', 'budget-reserve');
-    }
     return decide(true, 'chat', reason);
   }
   // Ambient: casual stays local; only the old nuance routes spend.
@@ -884,18 +849,12 @@ export function aiRouteDecision(opts = {}) {
     return decide(false, 'chat', `local-${intent}`);
   }
   if (SARCASM_MARKER.test(text)) {
-    if (budgetReserveBlocks(opts, 'sarcasm-nuance', question)) {
-      return decide(false, 'chat', 'budget-reserve');
-    }
     return decide(true, 'chat', 'sarcasm-nuance');
   }
   if (question && (COMPLEX_QUESTION.test(text) || words >= 14)) {
     return decide(true, 'chat', 'complex-question');
   }
   if (words >= 28 || (recent >= 6 && words >= 12)) {
-    if (budgetReserveBlocks(opts, 'long-discussion', question)) {
-      return decide(false, 'chat', 'budget-reserve');
-    }
     return decide(true, 'chat', 'long-discussion');
   }
   if (question && /\b(because|but|however|although|instead|rather)\b/i.test(text)
@@ -903,67 +862,6 @@ export function aiRouteDecision(opts = {}) {
     return decide(true, 'chat', 'nuanced-question');
   }
   return decide(false, 'chat', 'casual-local');
-}
-
-// --- AI chat rate limits (in-memory) ----------------------------------
-// One person (or one busy channel) must not burn the day's free
-// budget now that directed chat is AI-primary. Sliding hour window;
-// exceeded -> local engine, never silence. Fields are mutable so
-// tests/dashboard wiring can retune without a code change; a single
-// call may also pass opts.aiRateLimits to thinkWithMeta.
-export const AI_CHAT_RATE_LIMITS = {
-  userPerHour: 20, channelPerHour: 60, windowMs: 60 * 60_000
-};
-const aiChatHits = { user: new Map(), channel: new Map() };
-export function resetAiChatRateLimits() {
-  aiChatHits.user.clear();
-  aiChatHits.channel.clear();
-}
-function pruneHits(map, now, windowMs) {
-  for (const [k, hits] of map) {
-    const kept = hits.filter((at) => now - at < windowMs);
-    if (kept.length) map.set(k, kept);
-    else map.delete(k);
-  }
-  while (map.size > 1000) map.delete(map.keys().next().value);
-}
-// { allowed, reason, userCount, channelCount } — consume:true records
-// this attempt (attempts count, same as the freestack budget: a 429
-// still spent a request). Missing user/channel ids skip that limit.
-export function aiChatRateLimitDecision({
-  userId = null, channelId = null, now = Date.now(),
-  consume = false, limits = null
-} = {}) {
-  const lim = { ...AI_CHAT_RATE_LIMITS, ...(limits ?? {}) };
-  pruneHits(aiChatHits.user, now, lim.windowMs);
-  pruneHits(aiChatHits.channel, now, lim.windowMs);
-  const userKey = userId ? String(userId) : null;
-  const channelKey = channelId ? String(channelId) : null;
-  const userCount = userKey ? (aiChatHits.user.get(userKey)?.length ?? 0) : 0;
-  const channelCount = channelKey
-    ? (aiChatHits.channel.get(channelKey)?.length ?? 0) : 0;
-  if (userKey && lim.userPerHour > 0 && userCount >= lim.userPerHour) {
-    return { allowed: false, reason: 'rate-limited-user', userCount, channelCount };
-  }
-  if (channelKey && lim.channelPerHour > 0
-    && channelCount >= lim.channelPerHour) {
-    return { allowed: false, reason: 'rate-limited-channel', userCount, channelCount };
-  }
-  if (consume) {
-    if (userKey) {
-      aiChatHits.user.set(userKey,
-        [...(aiChatHits.user.get(userKey) ?? []), now]);
-    }
-    if (channelKey) {
-      aiChatHits.channel.set(channelKey,
-        [...(aiChatHits.channel.get(channelKey) ?? []), now]);
-    }
-  }
-  return {
-    allowed: true, reason: null,
-    userCount: userCount + (consume && userKey ? 1 : 0),
-    channelCount: channelCount + (consume && channelKey ? 1 : 0)
-  };
 }
 
 // Reasoning package (opts.reasoning) -> bounded prompt block. Fields:
@@ -1700,19 +1598,15 @@ export async function thinkWithMeta(rec, opts = {}) {
   // for all), dashboard toggles (systems.freeAi master,
   // systems.aiChat for conversational AI), per-turn routing
   // (directed chat is AI-primary, ambient casual +
-  // greetings/insults stay local, budget reserve protects the
-  // last calls for questions), then per-user/channel rate limits.
+  // greetings/insults stay local). No artificial AI caps:
+  // only the provider free budget/rate limits apply.
   // Every gate falls back local. Callers pass opts.guildId
   // (null/absent = DM) + opts.state for the share toggle.
   const guildId = opts.guildId ?? idOf(opts.guild) ?? null;
   const resolved = resolveStackForGuild(guildId, {
     state: opts.state ?? null, fetchImpl: opts.fetchImpl ?? null
   });
-  let budgetStatus = opts.budgetStatus ?? opts.aiBudgetStatus ?? null;
-  if (!budgetStatus && resolved.stack) {
-    try { budgetStatus = resolved.stack.status(); } catch { budgetStatus = null; }
-  }
-  const route = aiRouteDecision({ ...opts, budgetStatus });
+  const route = aiRouteDecision(opts);
   if (!resolved.stack || opts.state?.systems?.freeAi === false
     || (opts.state?.systems?.aiChat === false && route.kind === 'chat')
     || !route.useAi) {
@@ -1727,19 +1621,6 @@ export async function thinkWithMeta(rec, opts = {}) {
       aiSource: resolved.source
     });
   }
-  const rate = aiChatRateLimitDecision({
-    userId,
-    channelId: opts.channelId ?? idOf(opts.channel) ?? contextId,
-    now: opts.now ?? Date.now(), consume: true,
-    limits: opts.aiRateLimits ?? null
-  });
-  if (!rate.allowed) {
-    const { text: out, meta } = localThinkWithMeta(rec, opts);
-    return finish(out,
-      { ...meta, aiRoute: rate.reason, rateLimited: true,
-        aiSource: resolved.source });
-  }
-
   const kind = route.kind;
   const sys = buildSystemPrompt(rec, { ...opts, aiKind: kind });
   const past = history(rec, contextId).map(({ role, content }) => ({ role, content }));

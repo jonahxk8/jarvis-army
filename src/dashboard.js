@@ -6194,8 +6194,9 @@ function pageAi(main) {
   var mode = ai.mode === 'free' ? 'free' : 'off';
   var box = card('ai-toggle');
   box.appendChild(cardHead('Free AI',
-    'Complex questions, debates and long discussions use free-tier AI. '
-    + 'Greetings, insults and casual chat stay on the local engine.'));
+    'Directed chat, questions and debates use free-tier AI with no '
+    + 'artificial per-user or per-channel caps — only the provider '
+    + 'free daily budget applies. Greetings and insults stay local.'));
   var row = el('div', 'select-row');
   var grow = el('div', 'grow'); grow.style.flex = '1';
   grow.appendChild(el('div', 'row-label', 'Mode'));

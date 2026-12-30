@@ -1,6 +1,6 @@
 # jarvis-army
 
-**v3.9.0** — one "mother" Discord bot that commands a pool of other
+**v3.9.1** — one "mother" Discord bot that commands a pool of other
 bots: the army. Every army bot runs the JARVIS persona
 (`persona/jarvis.md`) — normal group-chat voice, not a butler — with
 its own label, voice pitch, and a real personality (one of 12
@@ -523,8 +523,10 @@ casual conversation, banter, follow-ups, clarification and
 role-request reasoning go to the free stack with the full
 reasoning package (thread, participants, topic, unknown
 concepts); greetings/insults stay instant-local, ambient/banter
-stays local, per-user (20/hr) and per-channel (60/hr) limits plus
-a 15% budget reserve keep one person from burning the day.
+stays local. **No artificial AI caps** (v3.9.1): no per-user or
+per-channel hourly limits and no budget reserve — AI replies are
+bounded only by the provider's own free daily budget/rate limits
+(local fallback when spent) and the channel anti-spam budget.
 Toggle conversational AI separately: dashboard Settings → AI chat
 (`!systems aiChat off`); factual/debate AI keeps running.
 Every reply passes an anti-echo quality gate (echo/paraphrase/

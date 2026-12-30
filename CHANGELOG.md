@@ -6,6 +6,15 @@ summarized from the README release sections (the historical record);
 Nothing here claims live verification — see
 `docs/AUDIT-ENTERPRISE.md` for what is and is not verified.
 
+## 3.9.1 — unlimited AI replies (no artificial caps)
+
+- Removed per-user (20/hr) and per-channel (60/hr) AI chat caps
+  and the 15% budget-reserve gating. Directed AI replies now run
+  until the provider's own free budget/rate limits say stop
+  (then local fallback), subject only to channel anti-spam.
+  Dashboard Free AI copy updated; toggles + `AI_MODE=off` hard
+  off unchanged.
+
 ## 3.9.0 — local human dialogue engine + J2C lobby wait
 
 - Discourse + planner/composer local engine primary; legacy
