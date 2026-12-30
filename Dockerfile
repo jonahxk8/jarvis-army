@@ -6,12 +6,12 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       python3 make g++ ca-certificates curl espeak-ng \
       && rm -rf /var/lib/apt/lists/*
 
-# --- Own speaking engine: Piper local neural TTS (v3.12.0) ---
-# Pinned rhasspy/piper binary (MIT) + en_US-libritts_r-medium
-# voice model (75MB, 904 speakers — every bot gets its own
-# voice from one file). Downloaded at BUILD time so boot never
-# depends on GitHub/HuggingFace being up. Image cost ~110MB
-# (binary+libs ~35MB after pruning, model 75MB). If the
+# --- Own speaking engine: Piper local neural TTS (v3.13.0) ---
+# Pinned rhasspy/piper binary (MIT) + en_US-libritts-high
+# (131MB, pristine quality) + en_US-libritts_r-medium (75MB,
+# balanced/fast) — 904 speakers each, curated subset assigned.
+# Downloaded at BUILD time so boot never depends on
+# GitHub/HuggingFace being up. Image cost ~240MB. If the
 # download fails the build still succeeds and bots fall back
 # to eSpeak/Google at runtime. SKIP_PIPER=1 skips entirely.
 ARG SKIP_PIPER=
@@ -35,10 +35,16 @@ RUN if [ -z "$SKIP_PIPER" ]; then \
       && curl -fsSL -o /opt/piper/voices/en_US-libritts_r-medium.onnx.json \
         "https://huggingface.co/rhasspy/piper-voices/resolve/v1.0.0/en/en_US/libritts_r/medium/en_US-libritts_r-medium.onnx.json" \
       && echo "b471dc60d2d8335e819c393d196d6fbf792817f40051257b269878505bc9afb3  /opt/piper/voices/en_US-libritts_r-medium.onnx.json" | sha256sum -c - \
+      && curl -fsSL -o /opt/piper/voices/en_US-libritts-high.onnx \
+        "https://huggingface.co/rhasspy/piper-voices/resolve/v1.0.0/en/en_US/libritts/high/en_US-libritts-high.onnx" \
+      && echo "9127a559e11603f10b366d1a20ac7426826081dbc521de4c2420c57728d73f0f  /opt/piper/voices/en_US-libritts-high.onnx" | sha256sum -c - \
+      && curl -fsSL -o /opt/piper/voices/en_US-libritts-high.onnx.json \
+        "https://huggingface.co/rhasspy/piper-voices/resolve/v1.0.0/en/en_US/libritts/high/en_US-libritts-high.onnx.json" \
+      && echo "2efdc6d7f954588b8180132cbd9b8001933fdd00932c92bc92fd0d2028a9eb3d  /opt/piper/voices/en_US-libritts-high.onnx.json" | sha256sum -c - \
       && chmod +x /opt/piper/piper \
       && echo "yo, own speaking engine ready" | /opt/piper/piper \
-           --model /opt/piper/voices/en_US-libritts_r-medium.onnx \
-           --speaker 42 --output_file /tmp/piper-smoke.wav --quiet \
+           --model /opt/piper/voices/en_US-libritts-high.onnx \
+           --speaker 153 --output_file /tmp/piper-smoke.wav --quiet \
       && test -s /tmp/piper-smoke.wav && rm -f /tmp/piper-smoke.wav \
       && echo "piper speaking engine installed" \
       || echo "WARNING: piper install failed - eSpeak/Google fallback at runtime"; \

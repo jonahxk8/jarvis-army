@@ -6,6 +6,23 @@ summarized from the README release sections (the historical record);
 Nothing here claims live verification — see
 `docs/AUDIT-ENTERPRISE.md` for what is and is not verified.
 
+## 3.13.0 — pristine voice quality
+
+- Quality tiers (dashboard Voice picker / `!voice quality
+  pristine|balanced|fast` / `TTS_QUALITY`, default pristine):
+  pristine = Piper en_US-libritts-high (131MB) persistent worker
+  (model loaded once; warm short line ~0.6-0.8s on shared vCPU),
+  curated 24-speaker pool (objective scan of 904), prosody
+  shaping, ffmpeg mastering (highpass/EQ/de-ess/compression/
+  loudnorm -16 LUFS/limiter/48kHz wav). Balanced = medium +
+  light mastering. Fast = medium, no mastering.
+- Kokoro-82M evaluated and rejected for Railway CPU: int8
+  measured RTF ~3.5 on shared vCPU (5.4s synth for 1.2s audio,
+  109MB model + 27MB voices + ~198MB python env) vs Piper high
+  persistent ~0.7s short line. Piper high spawn-per-line was
+  1.5s — persistent worker is what makes pristine viable.
+- Image +~131MB for the high model (total voice ~240MB).
+
 ## 3.12.0 — own speaking engine (Piper) + call-AI behaviors
 
 - Local neural TTS: Piper binary (pinned rhasspy/piper

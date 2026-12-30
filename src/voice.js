@@ -9,11 +9,11 @@ import { logEvent } from './logging.js';
 import { JTC_LOBBY_WAIT_MS, lobbyWaitState } from './jtc.js';
 import {
   describeSpeakEngine, pickBackchannel, prewarmSpeech,
-  speakEngineMode, splitSentences, synthesizeLocal
+  speakEngineMode, speakQuality, splitSentences, synthesizeLocal
 } from './speak-engine.js';
 export {
-  describeSpeakEngine, setSpeakEngineMode, speakEngineMode,
-  speakEngineStatus
+  describeSpeakEngine, setSpeakEngineMode, setSpeakQuality,
+  speakEngineMode, speakEngineStatus, speakQuality
 } from './speak-engine.js';
 
 // Heavy voice deps load defensively: the pure ears logic below
@@ -423,24 +423,59 @@ export function destroyPlayer(clientId, guildId = null) {
   }
 }
 
-// Pitch/rate/energy shaping via ffmpeg: asetrate shifts pitch,
-// atempo restores duration scaled by rate, volume maps energy.
-function shapeAudio(buf, { pitch = 1, rate = 1, energy = null } = {}) {
+// Pitch/rate/energy shaping + mastering via ffmpeg.
+// Pristine chain (v3.13.0): highpass rumble cut, gentle presence
+// EQ, de-ess, compression, loudnorm to -16 LUFS (Discord voice
+// level), limiter (LibriTTS peaks hit 0dBFS raw), 48kHz wav.
+// Balanced: light compression + loudnorm. Fast: shaping only.
+// Pitch deviation is clamped tighter in pristine so formants
+// stay natural. Mastering failure falls back to raw audio.
+export function masteringFilters(quality, { pitch = 1, rate = 1, energy = null } = {}) {
   const filters = [];
-  if (pitch !== 1) filters.push(`asetrate=48000*${pitch}`, 'aresample=48000');
-  const tempo = rate / pitch;
+  const pitchClamp = quality === 'pristine' ? [0.92, 1.08] : [0.7, 1.4];
+  const p = clampNum(pitch, pitchClamp[0], pitchClamp[1], 1);
+  if (Math.abs(p - 1) > 0.005) {
+    filters.push(`asetrate=48000*${p.toFixed(4)}`, 'aresample=48000');
+  }
+  const tempo = rate / p;
   if (Math.abs(tempo - 1) > 0.01) {
     filters.push(`atempo=${clampNum(tempo, 0.5, 2, 1).toFixed(4)}`);
   }
-  if (energy !== null) filters.push(`volume=${(0.65 + energy * 0.7).toFixed(3)}`);
+  if (quality === 'pristine') {
+    filters.push(
+      'highpass=f=70',
+      'equalizer=f=180:width_type=o:width=1:g=-1.5',
+      'equalizer=f=3200:width_type=o:width=1.2:g=1.5',
+      'equalizer=f=8000:width_type=o:width=1:g=1',
+      'deesser=i=0.4:m=0.5:f=0.5',
+      'acompressor=threshold=-18dB:ratio=3:attack=8:release=180:makeup=2',
+      'loudnorm=I=-16:TP=-1.5:LRA=11',
+      'alimiter=limit=0.89',
+      'aresample=48000');
+  } else if (quality === 'balanced') {
+    filters.push(
+      'highpass=f=60',
+      'acompressor=threshold=-18dB:ratio=2.5:attack=10:release=200:makeup=2',
+      'loudnorm=I=-16:TP=-1.5:LRA=11',
+      'alimiter=limit=0.89',
+      'aresample=48000');
+  } else if (energy !== null) {
+    filters.push(`volume=${(0.65 + energy * 0.7).toFixed(3)}`);
+  }
+  return filters;
+}
+function shapeAudio(buf, { pitch = 1, rate = 1, energy = null } = {}) {
+  const quality = speakQuality();
+  const filters = masteringFilters(quality, { pitch, rate, energy });
   if (!filters.length || !ffmpegPath) return Promise.resolve(buf);
-  // Shaping is cosmetic: if ffmpeg chokes, speak the raw audio
-  // instead of going silent.
-  return new Promise((resolve, reject) => {
+  const pristine = quality !== 'fast';
+  return new Promise((resolve) => {
     const ff = spawnProc(ffmpegPath, [
       '-hide_banner', '-loglevel', 'error', '-i', 'pipe:0',
       '-filter:a', filters.join(','),
-      '-f', 'mp3', 'pipe:1'
+      ...(pristine
+        ? ['-ar', '48000', '-ac', '1', '-f', 'wav', 'pipe:1']
+        : ['-f', 'mp3', 'pipe:1'])
     ]);
     const out = [];
     ff.stdout.on('data', (d) => out.push(d));

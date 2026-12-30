@@ -59,8 +59,9 @@ import {
 } from './personality.js';
 import { normalizeJtc } from './jtc.js';
 import {
-  describeSpeakEngine, normalizeSpeakEngineMode, setSpeakEngineMode,
-  speakEngineMode, speakEngineStatus
+  describeSpeakEngine, normalizeSpeakEngineMode, normalizeSpeakQuality,
+  setSpeakEngineMode, setSpeakQuality, speakEngineMode,
+  speakEngineStatus, speakQuality
 } from './speak-engine.js';
 import {
   approveSlang, familiarityLevel, rejectSlang, slangCandidates
@@ -708,7 +709,7 @@ export function createDashboardAdapter({
     const stats = statsToday();
     return {
       meta: {
-        version: process.env.npm_package_version || '3.12.0',
+        version: process.env.npm_package_version || '3.13.0',
         uptimeSec: Math.floor(process.uptime())
       },
       servers: serverList,
@@ -730,6 +731,7 @@ export function createDashboardAdapter({
         repeatMode: state.repeatGlobal?.mode ?? 'twist',
         repeatRate: state.repeatGlobal?.rate ?? 0.08,
         voiceEngine: state.voiceEngine ?? speakEngineMode(),
+        voiceQuality: state.voiceQuality ?? speakQuality(),
         voiceEngineStatus: describeSpeakEngine(),
         voiceEngineVoices: speakEngineStatus().piper.voices
       },
@@ -879,6 +881,13 @@ export function createDashboardAdapter({
         if (mode) {
           state.voiceEngine = mode;
           setSpeakEngineMode(mode);
+        }
+      }
+      if (g.voiceQuality !== undefined) {
+        const quality = normalizeSpeakQuality(g.voiceQuality);
+        if (quality) {
+          state.voiceQuality = quality;
+          setSpeakQuality(quality);
         }
       }
       if (g.scheduleForceOff !== undefined) {

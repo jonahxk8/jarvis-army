@@ -28,6 +28,7 @@ import { spawn as spawnProc } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import os from 'node:os';
 import { stripSlurs } from './safety.js';
 
 export const SPEAK_ENGINE_MODES = Object.freeze(['auto', 'own', 'google']);
@@ -58,6 +59,47 @@ export function setSpeakEngineMode(mode) {
   runtimeMode = normalized;
   return runtimeMode;
 }
+
+// Quality tiers (v3.13.0, dashboard Voice picker /
+// !voice quality / TTS_QUALITY):
+//   pristine  Piper libritts-HIGH persistent worker (model loaded
+//             once), curated speakers only, prosody shaping,
+//             ffmpeg mastering in voice.js. First chunk <1s warm.
+//   balanced  libritts_r-medium + light mastering.
+//   fast      medium, no mastering, lowest latency.
+// Kokoro-82M was evaluated and rejected for Railway CPU: int8
+// measured RTF ~3.5 on shared vCPU (5.4s for a 1.2s line) vs
+// Piper high persistent ~0.7s short line. See README v3.13.0.
+export const SPEAK_QUALITY_MODES = Object.freeze(
+  ['pristine', 'balanced', 'fast']);
+export const DEFAULT_SPEAK_QUALITY = 'pristine';
+export function normalizeSpeakQuality(value) {
+  const q = String(value ?? '').trim().toLowerCase();
+  if (SPEAK_QUALITY_MODES.includes(q)) return q;
+  if (['best', 'high', 'studio'].includes(q)) return 'pristine';
+  if (['normal', 'medium'].includes(q)) return 'balanced';
+  if (['low', 'speed'].includes(q)) return 'fast';
+  return null;
+}
+let runtimeQuality = normalizeSpeakQuality(process.env.TTS_QUALITY)
+  ?? DEFAULT_SPEAK_QUALITY;
+export const speakQuality = () => runtimeQuality;
+export function setSpeakQuality(quality) {
+  const normalized = normalizeSpeakQuality(quality);
+  if (!normalized) return null;
+  runtimeQuality = normalized;
+  return runtimeQuality;
+}
+
+// Curated LibriTTS speakers: objective scan of every 17th of 904
+// speakers on libritts-high (RMS near -16dBFS, sane duration,
+// low silence ratio); top 24 kept. Weak/quiet/rambling speakers
+// are never assigned in pristine/balanced. Explicit profile
+// speaker overrides still win (owner choice).
+export const CURATED_SPEAKERS = Object.freeze([
+  153, 187, 255, 816, 663, 595, 68, 221, 323, 425, 357, 850,
+  51, 629, 510, 17, 476, 85, 748, 204, 340, 0, 646, 833
+]);
 
 // --- text normalization -------------------------------------------
 // What a human voice should actually say. Chat text is full of
@@ -170,12 +212,34 @@ export function normalizeForSpeech(rawText, { maxChars = 600 } = {}) {
   return text;
 }
 
+// Prosody shaping: punctuation is Piper's intonation control.
+// Questions rise, exclamations lift, commas breathe, clause
+// breaks get a real pause. Emphasis caps -> spaced stress is
+// handled by normalization; here we ensure terminal marks match
+// intent and long clauses get comma pauses.
+export function shapeProsody(rawText) {
+  let text = normalizeForSpeech(rawText, { maxChars: 4000 });
+  if (!text) return text;
+  text = text
+    .replace(/^(yeah|nah|wait|honestly|look|listen)\s+(?=[a-z])/i, '$1, ')
+    .replace(/\s+(but|because|so|then|and then)\s+/gi, ', $1 ')
+    .replace(/,{2,}/g, ',')
+    .replace(/\s+,/g, ',')
+    .replace(/([.!?])\1+/g, '$1');
+  // Question intent without a mark gets the rising contour.
+  if (/^(who|what|when|where|why|how|you|u|did|do|does|is|are|can|could|would|should)\b/i.test(text)
+    && /\.$/.test(text) && text.split(' ').length <= 14) {
+    text = text.replace(/\.$/, '?');
+  }
+  return text;
+}
+
 // Split into speakable chunks for sentence-by-sentence streaming:
 // first chunk is short so first words play fast while later
 // chunks synthesize during playback. Long sentences split on
 // clause boundaries; chunks stay <= maxChars.
 export function splitSentences(rawText, { maxChars = 160 } = {}) {
-  const text = normalizeForSpeech(rawText, { maxChars: 4000 });
+  const text = shapeProsody(rawText);
   if (!text) return [];
   const sentences = text.match(/[^.!?]+[.!?]+["')\]]*\s*|[^.!?]+$/g) ?? [text];
   const chunks = [];
@@ -303,6 +367,7 @@ export function speakEngineStatus({
   const piperAvailable = fileExists(piperBin, fsImpl) && voices.length > 0;
   return {
     mode: runtimeMode,
+    quality: runtimeQuality,
     piper: {
       available: piperAvailable,
       bin: piperBin,
@@ -329,7 +394,7 @@ export function describeSpeakEngine(status = speakEngineStatus()) {
   const local = piper.available
     ? `piper local (${piper.voices.map((v) => `${v.id} ${v.speakers} speakers${v.sizeMB ? ` ${v.sizeMB}MB` : ''}`).join(', ')})`
     : `piper missing (${piper.binPresent ? 'no voice models in ' + piper.voicesDir : 'binary not at ' + piper.bin})`;
-  return `speaking engine ${status.mode} — ${local}`
+  return `speaking engine ${status.mode} · quality ${status.quality ?? runtimeQuality} — ${local}`
     + ` · espeak ${espeak.available ? 'fallback ready' : 'missing'}`
     + (status.mode === 'google' ? ' · using google'
       : status.mode === 'own' ? ' · google never used'
@@ -347,7 +412,7 @@ const hashInt = (seed) => {
   return h.readUInt32BE(0);
 };
 
-export function voiceForBot(botId, profile = {}, voices = discoverVoices()) {
+export function voiceForBot(botId, profile = {}, voices = discoverVoices(), quality = runtimeQuality) {
   if (!voices.length) return null;
   const wanted = profile.voiceModel ?? profile.model ?? null;
   const lang = String(profile.lang ?? 'en-US').toLowerCase();
@@ -356,14 +421,26 @@ export function voiceForBot(botId, profile = {}, voices = discoverVoices()) {
     return id.startsWith(lang.replace('-', '_'))
       || id.startsWith(lang.split('-')[0] + '_');
   });
-  const pool = (wanted && voices.find((v) => v.id === wanted))
+  let pool = (wanted && voices.find((v) => v.id === wanted))
     ? [voices.find((v) => v.id === wanted)]
     : (byLang.length ? byLang : voices);
+  if (!wanted && pool.length > 1) {
+    // Pristine wants the high model; balanced/fast the medium
+    // (faster spawn, still audiobook corpus). Fall back to
+    // whatever is installed rather than failing.
+    const tier = quality === 'pristine' ? 'high' : 'medium';
+    const tiered = pool.filter((v) => v.quality === tier
+      || v.id.endsWith(`-${tier}`));
+    if (tiered.length) pool = tiered;
+  }
   const voice = pool[hashInt(`${botId}:model`) % pool.length];
   const speakerOverride = Number(profile.speaker);
+  const curated = CURATED_SPEAKERS.filter((n) => n < voice.speakers);
   const speaker = Number.isFinite(speakerOverride) && profile.speaker != null
     ? Math.min(voice.speakers - 1, Math.max(0, Math.floor(speakerOverride)))
-    : hashInt(`${botId}:speaker`) % voice.speakers;
+    : (quality !== 'fast' && voice.speakers > 100 && curated.length
+      ? curated[hashInt(`${botId}:speaker`) % curated.length]
+      : hashInt(`${botId}:speaker`) % voice.speakers);
   return { voice, speaker };
 }
 
@@ -467,6 +544,75 @@ function runSynth(bin, args, text, {
   });
 }
 
+
+// --- persistent Piper worker (pristine) ---------------------------
+// Spawning Piper per chunk reloads the 131MB high model every
+// line (measured 1.5s short line). A persistent --json-input
+// worker loads once; warm short lines measured ~0.7s on shared
+// vCPU, first audio <1s. Serialized per model, restarted on
+// crash, temp wav per request (polled for stable size).
+const piperWorkers = new Map();
+export function stopPiperWorkers() {
+  for (const w of piperWorkers.values()) {
+    try { w.proc.kill('SIGKILL'); } catch { /* gone */ }
+  }
+  piperWorkers.clear();
+}
+function piperWorker(piperBin, voice, spawnImpl) {
+  const key = `${piperBin}|${voice.modelPath}`;
+  let w = piperWorkers.get(key);
+  if (w && !w.dead) return w;
+  const proc = spawnImpl(piperBin, [
+    '--model', voice.modelPath, '--json-input',
+    '--sentence_silence', '0.22', '--quiet'
+  ], { stdio: ['pipe', 'ignore', 'pipe'] });
+  w = { proc, queue: Promise.resolve(), seq: 0, dead: false };
+  proc.on('error', () => { w.dead = true; });
+  proc.on('close', () => { w.dead = true; piperWorkers.delete(key); });
+  proc.stderr?.on('data', () => {});
+  piperWorkers.set(key, w);
+  return w;
+}
+async function synthPersistent(piperBin, voice, speaker, text, {
+  spawnImpl = spawnProc, timeoutMs = 20_000
+} = {}) {
+  const w = piperWorker(piperBin, voice, spawnImpl);
+  const run = async () => {
+    if (w.dead) throw new Error('piper worker died');
+    const out = path.join(os.tmpdir(),
+      `jarvis-piper-${process.pid}-${++w.seq}.wav`);
+    try { fs.unlinkSync(out); } catch { /* fresh */ }
+    try {
+      w.proc.stdin.write(JSON.stringify(
+        { text, speaker_id: speaker, output_file: out }) + '\n');
+    } catch (e) {
+      w.dead = true;
+      throw new Error(`piper worker write failed: ${e.message}`);
+    }
+    const started = Date.now();
+    let last = -1;
+    for (;;) {
+      if (w.dead) throw new Error('piper worker died mid-line');
+      if (Date.now() - started > timeoutMs) {
+        try { w.proc.kill('SIGKILL'); } catch { /* gone */ }
+        w.dead = true;
+        throw new Error(`piper worker timed out after ${timeoutMs}ms`);
+      }
+      let size = -1;
+      try { size = fs.statSync(out).size; } catch { /* not yet */ }
+      if (size > 100 && size === last) break;
+      last = size;
+      await new Promise((r) => setTimeout(r, 15));
+    }
+    const buf = fs.readFileSync(out);
+    if (!isWav(buf)) throw new Error('piper worker returned non-wav');
+    return buf;
+  };
+  const result = w.queue.then(run, run);
+  w.queue = result.catch(() => {});
+  return result;
+}
+
 // Synthesize one chunk locally. Returns
 // { buf, format:'wav', engine:'piper'|'espeak', voice, speaker,
 //   cached, rateApplied:true, ms } or throws with a plain reason.
@@ -477,15 +623,16 @@ export async function synthesizeLocal(rawText, profile = {}, {
   piperBin = DEFAULT_PIPER_BIN, voicesDir = DEFAULT_VOICES_DIR,
   espeakBin = DEFAULT_ESPEAK_BIN,
   spawnImpl = spawnProc, fsImpl = fs, timeoutMs = 20_000,
-  useCache = true
+  useCache = true, quality = runtimeQuality
 } = {}) {
   const startedAt = Date.now();
-  const text = normalizeForSpeech(rawText);
+  const text = quality === 'fast'
+    ? normalizeForSpeech(rawText) : shapeProsody(rawText);
   if (!text) throw new Error('nothing to say after normalization');
   const rate = clamp(profile.rate, 0.6, 1.6, 1);
   const voices = discoverVoices({ voicesDir, fsImpl });
   const picked = voiceForBot(botId ?? profile.botId ?? 'jarvis',
-    profile, voices);
+    profile, voices, quality);
   const errors = [];
 
   if (picked && fileExists(piperBin, fsImpl)) {
@@ -496,7 +643,7 @@ export async function synthesizeLocal(rawText, profile = {}, {
     const noiseScale = clamp(
       0.55 + (profile.energy ?? 0.5) * 0.3, 0.4, 0.9, 0.667);
     const key = createHash('sha256').update(
-      `piper|${voice.id}|${speaker}|${lengthScale.toFixed(3)}|${text}`)
+      `piper|${quality}|${voice.id}|${speaker}|${lengthScale.toFixed(3)}|${text}`)
       .digest('hex');
     const cached = useCache ? cacheGet(key) : null;
     if (cached) {
@@ -507,12 +654,23 @@ export async function synthesizeLocal(rawText, profile = {}, {
       };
     }
     try {
+      if (quality === 'pristine' && fsImpl === fs
+        && spawnImpl === spawnProc) {
+        const buf = await synthPersistent(
+          piperBin, voice, speaker, text, { timeoutMs });
+        if (useCache) cacheSet(key, buf);
+        return {
+          buf, format: 'wav', engine: 'piper', voice: voice.id,
+          speaker, cached: false, rateApplied: false,
+          quality, persistent: true, ms: Date.now() - startedAt
+        };
+      }
       const buf = await runSynth(piperBin, [
         '--model', voice.modelPath,
         '--speaker', String(speaker),
         '--length_scale', lengthScale.toFixed(3),
         '--noise_scale', noiseScale.toFixed(3),
-        '--sentence_silence', '0.16',
+        '--sentence_silence', quality === 'pristine' ? '0.22' : '0.16',
         '--output_file', '-',
         '--quiet'
       ], text, { spawnImpl, timeoutMs });

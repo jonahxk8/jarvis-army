@@ -7,7 +7,7 @@ import {
   hasVoiceConnection, inVoiceGrace, join, leave,
   noteExternalVoiceMove, rejoinDecision, summonedIntent,
   listenerCount, parseListenArg, setListenerState, setVoiceState,
-  describeSpeakEngine, setSpeakEngineMode, speak, speakTracked,
+  describeSpeakEngine, setSpeakEngineMode, setSpeakQuality, speak, speakTracked,
   speakEngineMode, voiceProfileForBot, voiceSlotsOf,
   voiceStackSummary
 } from './voice.js';
@@ -4159,7 +4159,7 @@ export async function route(msg) {
     case 'voice': {
       const p = config.prefix;
       const presets = 'deep|normal|high|robot-ish|chill|hyper|dry|warm';
-      const usage = `usage: ${p}voice engine [own|google|auto] · ${p}voice list · ${p}voice <bot> · ${p}voice <bot> pitch|rate|lang|variant|energy|pause <value> · ${p}voice <bot> preset <${presets}> · ${p}voice <bot> test [words]`;
+      const usage = `usage: ${p}voice quality [pristine|balanced|fast] · ${p}voice engine [own|google|auto] · ${p}voice list · ${p}voice <bot> · ${p}voice <bot> pitch|rate|lang|variant|energy|pause <value> · ${p}voice <bot> preset <${presets}> · ${p}voice <bot> test [words]`;
       await loadVoiceProfile();
       const sub = (rest[0] || 'list').toLowerCase();
       if (sub === 'engine') {
@@ -4175,6 +4175,20 @@ export async function route(msg) {
         state.voiceEngine = applied;
         saveState();
         return msg.reply(`speaking engine ${applied} — ${describeSpeakEngine()}`);
+      }
+      if (sub === 'quality') {
+        const wanted = (rest[1] || '').toLowerCase();
+        if (!wanted || wanted === 'show' || wanted === 'status') {
+          return msg.reply(describeSpeakEngine()
+            + `\n${p}voice quality pristine|balanced|fast — pristine = high model + curated speakers + mastering`);
+        }
+        const applied = setSpeakQuality(wanted);
+        if (!applied) {
+          return msg.reply(`unknown quality. ${p}voice quality pristine|balanced|fast`);
+        }
+        state.voiceQuality = applied;
+        saveState();
+        return msg.reply(`voice quality ${applied} — ${describeSpeakEngine()}`);
       }
       if (!rest.length || sub === 'list') {
         const lines = store.all().map((rec) =>

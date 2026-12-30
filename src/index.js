@@ -16,7 +16,7 @@ import {
 import {
   connections, currentVoiceChannel, hasVoiceConnection, join, leave,
   registerArmyBotIds, setVoiceState, speak, speakTracked,
-  setSpeakEngineMode, voiceDependencyReport, voiceProfileForBot,
+  setSpeakEngineMode, setSpeakQuality, voiceDependencyReport, voiceProfileForBot,
   voiceStackSummary,
   voiceSlotsOf, voiceStateOf
 } from './voice.js';
@@ -1824,6 +1824,7 @@ mother.once(Events.ClientReady, async () => {
   // Persisted speaking-engine choice (dashboard / !voice engine)
   // wins over the TTS_ENGINE env seed.
   if (state.voiceEngine) setSpeakEngineMode(state.voiceEngine);
+  if (state.voiceQuality) setSpeakQuality(state.voiceQuality);
   log.info(`mother online as ${mother.user.tag}`);
   log.info('voice-stack', voiceStackSummary());
   log.info('voice-deps', voiceDependencyReport().replace(/\n/g, ' | '));

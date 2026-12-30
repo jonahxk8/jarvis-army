@@ -279,6 +279,7 @@ export const SETTINGS_SCHEMA = Object.freeze({
     repeatMode: vEnum(['off', 'twist', 'exact', 'random']),
     repeatRate: vNum(0, 1),
     voiceEngine: vEnum(['auto', 'own', 'google']),
+    voiceQuality: vEnum(['pristine', 'balanced', 'fast']),
     voiceEngineStatus: vText(300)
   }),
   automation: Object.freeze({
@@ -5461,6 +5462,22 @@ function pageVoice(main) {
     save({ global: { voiceEngine: v } });
   }));
   engineCard.appendChild(engineRow);
+  var qualityRow = el('div', 'select-row');
+  var qualityGrow = el('div', 'grow');
+  qualityGrow.style.flex = '1';
+  qualityGrow.appendChild(el('div', 'row-label', 'Voice quality'));
+  qualityGrow.appendChild(el('div', 'row-desc',
+    'Pristine = high model, curated speakers, studio mastering. '
+    + 'Balanced = medium + light mastering. Fast = lowest latency.'));
+  qualityRow.appendChild(qualityGrow);
+  qualityRow.appendChild(segmented([
+    { value: 'pristine', label: 'Pristine' },
+    { value: 'balanced', label: 'Balanced' },
+    { value: 'fast', label: 'Fast' }
+  ], (S.global && S.global.voiceQuality) || 'pristine', function (v) {
+    save({ global: { voiceQuality: v } });
+  }));
+  engineCard.appendChild(qualityRow);
   main.appendChild(engineCard);
   var servers = serversList().filter(function (srv) {
     return SERVER === 'all' || srv.id === SERVER;

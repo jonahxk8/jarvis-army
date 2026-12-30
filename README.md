@@ -1,6 +1,6 @@
 # jarvis-army
 
-**v3.12.0** — one "mother" Discord bot that commands a pool of other
+**v3.13.0** — one "mother" Discord bot that commands a pool of other
 bots: the army. Every army bot runs the JARVIS persona
 (`persona/jarvis.md`) — normal group-chat voice, not a butler — with
 its own label, voice pitch, and a real personality (one of 12
@@ -949,6 +949,7 @@ npm start
 | `TOKENS_KEY` | strongly recommended | Encrypts stored bot tokens at rest; any long random string |
 | `STT_BASE_URL` / `STT_API_KEY` / `STT_MODEL` | no | Speech-to-text; runs when free AI is on (auto or `AI_MODE=free`). Otherwise ears off, chat/TTS unaffected |
 | `TTS_ENGINE` | no | Speaking engine: `auto` (local Piper first, Google fallback, default), `own` (local only), `google` |
+| `TTS_QUALITY` | no | Voice quality: `pristine` (libritts-high + curated speakers + mastering, default), `balanced`, `fast` |
 | `PIPER_BIN` / `PIPER_VOICES_DIR` | no | Local Piper binary / voice models dir (Docker defaults `/opt/piper/...`) |
 | `ELEVENLABS_API_KEY` | no | Use ElevenLabs TTS instead of the local speaking engine |
 | `OPENAI_API_KEY` | no | Use OpenAI TTS (if no ElevenLabs key) |
