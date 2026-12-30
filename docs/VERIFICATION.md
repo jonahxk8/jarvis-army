@@ -106,7 +106,13 @@ demonstrate a need for hurts the whole submission.
    install settings for **each** app; Terms of Service and
    Privacy Policy URLs linked where the portal asks for them,
    describing what data is stored (see above) and how users/
-   server owners can get it deleted.
+   server owners can get it deleted. The service serves both
+   publicly (no login) — paste these into the portal:
+   `https://jarvis-army-production.up.railway.app/terms` and
+   `https://jarvis-army-production.up.railway.app/privacy`
+   (source: `src/legal.js`, mirrored in `docs/TERMS.md` /
+   `docs/PRIVACY.md`). If the public domain changes, update
+   these URLs in the portal to match.
 3. **Intent justifications:** one specific write-up per intent
    per app (above), plus screenshots/video evidence of the
    feature working.

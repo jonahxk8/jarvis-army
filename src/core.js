@@ -2,6 +2,7 @@ import http from 'node:http';
 import { normalizeBaseUrl, parseEnvInt } from './util.js';
 import { DEFAULT_SLEEP_TZ, normalizeTimeZone } from './presence.js';
 import { describeStack, resolveAiConfig } from './freestack.js';
+import { legalKindForPath, renderLegalPage } from './legal.js';
 
 // dotenv is a real dependency in production; loading it optionally
 // keeps the pure modules importable in tests without node_modules.
@@ -146,6 +147,26 @@ export const setStats = (fn) => { stats = fn; };
 
 export function startHealth() {
   const srv = http.createServer((req, res) => {
+    // Public legal pages for Discord verification. The dashboard
+    // server serves these too when it owns the port; serving them
+    // here as well keeps /terms + /privacy reachable when no
+    // dashboard token is set. Static text only, no auth.
+    let pathname = req.url;
+    try { pathname = new URL(req.url ?? '/', 'http://health.local').pathname; }
+    catch { /* fall through to 404 below */ }
+    const legalKind = legalKindForPath(pathname);
+    if (legalKind) {
+      if ((req.method ?? 'GET') !== 'GET') {
+        return res.writeHead(405, { 'content-type': 'text/plain' }).end('method not allowed');
+      }
+      return res.writeHead(200, {
+        'content-type': 'text/html; charset=utf-8',
+        'x-content-type-options': 'nosniff',
+        'referrer-policy': 'no-referrer',
+        'content-security-policy':
+          "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'"
+      }).end(renderLegalPage(legalKind));
+    }
     if (req.url !== '/health' && req.url !== '/') return res.writeHead(404).end('not found');
     const s = stats();
     const ok = s.online > 0 || s.total === 0;

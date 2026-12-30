@@ -6,6 +6,16 @@ summarized from the README release sections (the historical record);
 Nothing here claims live verification — see
 `docs/AUDIT-ENTERPRISE.md` for what is and is not verified.
 
+## 3.7.1 — public Terms + Privacy pages
+
+- `GET /terms` and `GET /privacy` serve public, unauthenticated
+  Terms of Service / Privacy Policy pages for Discord app
+  verification, from whichever server owns the public port
+  (dashboard server when a token is set, health server
+  otherwise). Content lives in `src/legal.js`;
+  `docs/TERMS.md` / `docs/PRIVACY.md` are generated from the
+  same source and kept in sync by test.
+
 ## 3.7.0 — multi-server, per-server keys, observability
 
 ### Multi-server

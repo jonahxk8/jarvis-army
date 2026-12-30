@@ -1,6 +1,6 @@
 # jarvis-army
 
-**v3.7.0** — one "mother" Discord bot that commands a pool of other
+**v3.7.1** — one "mother" Discord bot that commands a pool of other
 bots: the army. Every army bot runs the JARVIS persona
 (`persona/jarvis.md`) — normal group-chat voice, not a butler — with
 its own label, voice pitch, and a real personality (one of 12
@@ -1109,7 +1109,13 @@ per bot, not per fleet: app verification is required to grow past
 (Message Content / Server Members) is triggered by reachable
 users, with annual reapplication. Full path, justification notes,
 and the multi-bot caveats: [`docs/VERIFICATION.md`](docs/VERIFICATION.md)
-(verify-current — Discord changes these thresholds).
+(verify-current — Discord changes these thresholds). Public
+Terms/Privacy pages for the portal checklist are served
+unauthenticated at `/terms` and `/privacy` on the public port
+(e.g. `https://jarvis-army-production.up.railway.app/terms` and
+`https://jarvis-army-production.up.railway.app/privacy`); source
+text in [`docs/TERMS.md`](docs/TERMS.md) /
+[`docs/PRIVACY.md`](docs/PRIVACY.md).
 
 ## Development
 

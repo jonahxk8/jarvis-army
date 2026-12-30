@@ -115,6 +115,9 @@
 // GET /health is unauthenticated and returns only { ok: true }, so
 // the dashboard can own PORT on Railway in place of core.js
 // startHealth if the coordinator prefers one server.
+// GET /terms and GET /privacy are also unauthenticated (Discord
+// app verification needs public Terms/Privacy URLs) — see
+// src/legal.js. They expose nothing but the policy text.
 
 import http from 'node:http';
 import crypto from 'node:crypto';
@@ -122,6 +125,7 @@ import { formatSchedule, validateSchedule } from './schedule.js';
 import {
   ARCHETYPES, ARCHETYPE_IDS, DIALECTS, DIALECT_IDS
 } from './personality.js';
+import { legalKindForPath, renderLegalPage } from './legal.js';
 
 // Dashboard navigation. Ids double as client page ids.
 export const DASHBOARD_CATEGORIES = Object.freeze([
@@ -7010,6 +7014,17 @@ export function createDashboard({
     if (path === '/health') {
       if (method !== 'GET') return sendJson(res, 405, { error: 'method not allowed' });
       return sendJson(res, 200, { ok: true });
+    }
+
+    // Public legal pages (Discord verification): no auth, no
+    // session, no adapter data — static policy text only.
+    const legalKind = legalKindForPath(path);
+    if (legalKind) {
+      if (method !== 'GET') return sendJson(res, 405, { error: 'method not allowed' });
+      const nonce = crypto.randomBytes(16).toString('base64');
+      securityHeaders(res, nonce);
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+      return res.end(renderLegalPage(legalKind, nonce));
     }
 
     if (path === '/') {
