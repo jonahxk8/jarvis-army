@@ -3,10 +3,11 @@ import {
   attachEars, detachEars, joinAll, kill, live, spawn
 } from './army.js';
 import {
-  connections, currentVoiceChannel, describeEars, join, leave,
-  noteExternalVoiceMove,
+  claimRejoin, connections, currentVoiceChannel, describeEars,
+  hasVoiceConnection, inVoiceGrace, join, leave,
+  noteExternalVoiceMove, rejoinDecision, summonedIntent,
   listenerCount, parseListenArg, setListenerState, speak,
-  voiceProfileForBot
+  voiceProfileForBot, voiceSlotsOf
 } from './voice.js';
 import {
   aiDoctor, aiStackStatus, callEngine, memoryStats, reset
@@ -88,13 +89,14 @@ import {
 import { normalizeWelcomeConfig, parseWelcomeArgs } from './welcome.js';
 import { parseRepeatArgs, resolveRepeatMode } from './repeat.js';
 import {
-  jtcDecision, jtcTemps, normalizeJtc, parseJtcArgs, selectGroup,
+  adoptExternalTemp, externalTemps, jtcDecision, jtcTemps,
+  looksLikeExternalTemp, normalizeJtc, parseJtcArgs, selectGroup,
   staggerDelays, tempChannelName
 } from './jtc.js';
 import {
   allowChannel, blacklistChannel, channelAccessConflicts,
   clearChannelAccess, denyChannel, describeChannelAccess,
-  normalizeChannelAccess, unblacklistChannel,
+  isBlacklisted, normalizeChannelAccess, unblacklistChannel,
   normalizeChannelId, setChannelMode
 } from './channels.js';
 import { normalizeVcAuto } from './vc-auto.js';
@@ -1556,6 +1558,54 @@ function voiceAllowedHere(guildId, channelId, group = null) {
   return false;
 }
 
+// Humans actually in a VC, counted from BOTH channel.members and
+// the guild voice-state cache (either can lag an external temp
+// move; the temp owner must never count as absent while present).
+export function humansInChannel(guild, channelId) {
+  if (!guild || !channelId) return [];
+  const ids = new Set();
+  const channel = guild.channels?.cache?.get(channelId);
+  for (const m of channel?.members?.values?.() ?? []) {
+    if (!m.user?.bot) ids.add(m.id);
+  }
+  for (const vs of guild.voiceStates?.cache?.values?.() ?? []) {
+    if (vs.channelId === channelId && vs.member && !vs.member.user?.bot) {
+      ids.add(vs.id);
+    }
+  }
+  return [...ids];
+}
+
+const voiceBlacklistedHere = (guildId, channelId) => Boolean(guildId
+  && channelId
+  && isBlacklisted(state.guilds?.[guildId]?.channelAccess, channelId));
+
+// May a bot JOIN/stay in this VC? Allowlisted, our JTC temp, or
+// someone else's temp (Bleed voicemaster) with a human present —
+// external temps are never on the allowlist, and refusing /
+// evicting there is what bounced bots out of "1umk's channel".
+// Blacklist and unapproved server always refuse. A group channel
+// restriction still intersects.
+function voiceJoinAllowedHere(guildId, channelId, group = null, guild = null) {
+  if (!guildId || !channelId) return true;
+  if (!guildApproved(state, guildId)) return false;
+  if (voiceBlacklistedHere(guildId, channelId)) return false;
+  if (voiceAllowedHere(guildId, channelId, group)) return true;
+  if (group && !voiceGate(state, guildId, channelId, group)
+    && !(jtcTemps.has(channelId)
+      && voiceGate(state, guildId,
+        normalizeJtc(guildCfg(guildId).jtc)?.channelId, group))) {
+    return false; // squad restriction is explicit, humans don't override
+  }
+  const g = guild ?? [...live.values()]
+    .map((c) => c.guilds?.cache?.get(guildId)).find(Boolean) ?? null;
+  if (humansInChannel(g, channelId).length > 0) {
+    adoptExternalTemp({ channelId, guildId });
+    return true;
+  }
+  return externalTemps.has(channelId);
+}
+
 const blockedText = (channelId, group = null) =>
   `bots are not allowed to talk in <#${channelId}>`
   + `${group ? ` for group ${group.name}` : ''} (channel allowlist`
@@ -1571,23 +1621,33 @@ const blockedVoice = (channelId, group = null) =>
   + `${config.prefix}channels allow <#${channelId}>`
   + `${group ? ` / ${config.prefix}group set ${group.name} channels voice:<#${channelId}>` : ''}.`;
 
-// Bots sitting in a now-disallowed VC leave. JTC temps whose
-// lobby is still allowed are left alone.
+// Bots sitting in a now-disallowed VC leave — per guild slot.
+// Blacklisted/unapproved evicts instantly; a mere allowlist miss
+// (external Bleed temp) never evicts while a human is present or
+// inside the join grace. Our JTC temps inherit the lobby.
 export function enforceVoiceAllowlist(guildId = null) {
   let left = 0;
   for (const rec of store.all()) {
     const client = live.get(rec.id);
     if (!client?.user?.id) continue;
-    const conn = connections.get(client.user.id);
-    const channelId = conn?.joinConfig?.channelId;
-    if (!channelId) continue;
-    const gid = conn.joinConfig.guildId
-      ?? [...client.guilds?.cache?.values?.() ?? []]
-        .find((g) => g.channels?.cache?.has(channelId))?.id
-      ?? null;
-    if (!gid || (guildId && gid !== guildId)) continue;
-    if (!voiceAllowedHere(gid, channelId)) {
-      leave(client);
+    for (const slot of voiceSlotsOf(client)) {
+      const gid = slot.guildId;
+      const channelId = slot.channelId;
+      if (!gid || !channelId || (guildId && gid !== guildId)) continue;
+      if (voiceAllowedHere(gid, channelId)) continue;
+      if (!guildApproved(state, gid)) {
+        leave(client, 'unapproved-server', gid); left++; continue;
+      }
+      if (voiceBlacklistedHere(gid, channelId)) {
+        leave(client, 'blacklisted', gid); left++; continue;
+      }
+      const guild = client.guilds?.cache?.get(gid) ?? null;
+      if (humansInChannel(guild, channelId).length > 0) {
+        adoptExternalTemp({ channelId, guildId: gid });
+        continue;
+      }
+      if (inVoiceGrace(client, Date.now(), gid)) continue;
+      leave(client, 'channel-not-allowed', gid);
       left++;
     }
   }
@@ -2407,7 +2467,7 @@ export async function route(msg) {
       saveState();
       refresh();
       const inVoice = connections.size;
-      bots.forEach(leave);
+      bots.forEach((c) => leave(c, 'quiet'));
       return msg.reply(
         `quiet. stopped ${sessions} session(s), ${convos} convo(s)/pack(s), ${following} follower(s)`
         + `${eventsEnded ? `, ${eventsEnded} event(s)` : ''}; `
@@ -2755,7 +2815,8 @@ export async function route(msg) {
       if (!cast.length) return msg.reply('whole army is asleep.');
       await loadVoiceProfile();
       for (const b of cast.sort(() => Math.random() - 0.5).slice(0, 8)) {
-        speakWithProfile(b, store.byId(b.jarvis.id) ?? b.jarvis, text);
+        speakWithProfile(b, store.byId(b.jarvis.id) ?? b.jarvis, text,
+          { guildId: msg.guildId });
         await sleep(400);
       }
       return msg.react('😂');
@@ -2818,7 +2879,7 @@ export async function route(msg) {
     case 'jvc': {
       const ch = msg.member?.voice?.channel;
       if (!ch) return msg.reply('get in a voice channel first.');
-      if (!voiceAllowedHere(msg.guildId, ch.id)) {
+      if (!voiceJoinAllowedHere(msg.guildId, ch.id, null, msg.guild)) {
         return msg.reply(blockedVoice(ch.id));
       }
       await msg.react('⏳');
@@ -2905,14 +2966,14 @@ export async function route(msg) {
       const ch = msg.member?.voice?.channel;
       if (!rec) return msg.reply('unknown bot.');
       if (!ch) return msg.reply('get in a voice channel first.');
-      if (!voiceAllowedHere(msg.guildId, ch.id)) {
+      if (!voiceJoinAllowedHere(msg.guildId, ch.id, null, msg.guild)) {
         return msg.reply(blockedVoice(ch.id));
       }
       const c = live.get(rec.id);
       if (!c) return msg.reply(`${rec.label} is offline.`);
       wakeBot(rec); // owner explicitly summoned it
-      await join(c, ch.id);
-      if (rec.listener) attachEars(c, rec);
+      await join(c, ch.id, { summonedByOwner: true });
+      if (rec.listener) attachEars(c, rec, msg.guildId);
       return msg.react('✅');
     }
 
@@ -2937,7 +2998,7 @@ export async function route(msg) {
       }
       const ownerVc = msg.member?.voice?.channel;
       const vcWarn = on && ownerVc
-        && !voiceAllowedHere(msg.guildId, ownerVc.id)
+        && !voiceJoinAllowedHere(msg.guildId, ownerVc.id, null, msg.guild)
         ? ` (not into <#${ownerVc.id}> though — voice allowlist; ${config.prefix}channels allow <#${ownerVc.id}>)`
         : '';
       return msg.reply(on
@@ -2946,7 +3007,7 @@ export async function route(msg) {
     }
 
     case 'leave': {
-      bots.forEach(leave); followers.clear();
+      bots.forEach((c) => leave(c, 'owner-leave')); followers.clear();
       return msg.reply('all out.');
     }
 
@@ -3179,11 +3240,10 @@ export async function route(msg) {
         if (!parsed.on) { detachEars(c); continue; }
         // Already in voice + awake? Ears on now, no rejoin needed.
         const awake = awakeRecords([rec]).length > 0;
-        const conn = connections.get(c.user.id);
-        const earsAllowed = !conn
-          || voiceAllowedHere(conn.joinConfig.guildId ?? msg.guildId,
-            conn.joinConfig.channelId);
-        if (awake && conn && earsAllowed && attachEars(c, rec)) attached++;
+        const slots = voiceSlotsOf(c).filter((slot) =>
+          voiceJoinAllowedHere(slot.guildId, slot.channelId, null,
+            c.guilds?.cache?.get(slot.guildId)));
+        if (awake && slots.length && attachEars(c, rec)) attached++;
       }
       const names = parsed.targets.map((x) => x.label).join(', ');
       if (!parsed.on) {
@@ -3231,15 +3291,17 @@ export async function route(msg) {
       if (!rec) return msg.reply('unknown bot.');
       const c = live.get(rec.id);
       if (!c) return msg.reply(`${rec.label} is offline.`);
-      const conn = connections.get(c.user.id);
-      if (conn && !voiceAllowedHere(
-        conn.joinConfig.guildId ?? msg.guildId, conn.joinConfig.channelId)) {
-        enforceVoiceAllowlist(conn.joinConfig.guildId ?? msg.guildId);
-        return msg.reply(blockedVoice(conn.joinConfig.channelId));
+      const slot = voiceSlotsOf(c)
+        .find((x) => x.guildId === msg.guildId) ?? voiceSlotsOf(c)[0];
+      if (slot && !voiceJoinAllowedHere(slot.guildId, slot.channelId,
+        null, c.guilds?.cache?.get(slot.guildId))) {
+        enforceVoiceAllowlist(slot.guildId);
+        return msg.reply(blockedVoice(slot.channelId));
       }
       wakeBot(rec);
       await loadVoiceProfile();
-      const queued = speakWithProfile(c, rec, words.join(' '));
+      const queued = speakWithProfile(c, rec, words.join(' '),
+        slot ? { guildId: slot.guildId, channelId: slot.channelId } : {});
       return queued ? msg.react('✅') : msg.reply(`${rec.label}'s speech queue is full.`);
     }
 
@@ -4074,7 +4136,7 @@ export async function joinGroup(channelId, n, {
     ?.guilds?.cache?.find?.((g) => g.channels?.cache?.has(channelId))?.id
     ?? null;
   if (gid && channelKind === 'voice'
-    && !voiceAllowedHere(gid, channelId, group)) {
+    && !voiceJoinAllowedHere(gid, channelId, group)) {
     log.warn('jtc', `voice gate refused <#${channelId}> in guild ${gid}`
       + `${group ? ` for group ${group.name}` : ''} (allowlist)`);
     return { brought: 0, botIds: [], leaderId: null, actingLeaderId: null, blocked: true };
@@ -4083,8 +4145,11 @@ export async function joinGroup(channelId, n, {
   let candidates = [...live.entries()].map(([id, client]) => ({
     id, client, rec: store.byId(id),
     asleep: !awakeIds.has(id),
-    inVoice: Boolean(client.user?.id && connections.has(client.user.id)
-      && connections.get(client.user.id).joinConfig.channelId !== channelId)
+    // In voice IN THIS GUILD elsewhere = never yanked. A VC in
+    // another server does not block joining here.
+    inVoice: Boolean(client.user?.id && gid
+      && hasVoiceConnection(client, gid)
+      && currentVoiceChannel(client, gid) !== channelId)
   })).filter((c) => c.rec?.enabled);
   if (group) {
     const members = new Set(group.memberIds);
@@ -4105,8 +4170,9 @@ export async function joinGroup(channelId, n, {
     if (asleep && wake) wakeBot(rec);
     await sleep(i === 0 ? delays[0] : delays[i] - delays[i - 1]);
     try {
-      await join(client, channelId);
-      if (rec.listener) attachEars(client, rec);
+      await join(client, channelId,
+        { summonedByOwner: Boolean(isOwner || wake) });
+      if (rec.listener) attachEars(client, rec, gid);
       brought++;
       broughtIds.push(rec.id);
       markActivity(rec.id, 'vc', i === 0 ? 10 * 60_000 : 5 * 60_000);
@@ -4137,10 +4203,7 @@ async function handleJtc(oldS, newS) {
   // Humans left in the old channel (for temp cleanup decision).
   let humansInOld = null;
   if (oldS.channelId && jtcTemps.has(oldS.channelId)) {
-    const oldCh = guild.channels.cache.get(oldS.channelId);
-    humansInOld = oldCh
-      ? [...oldCh.members.values()].filter((m) => !m.user.bot).length
-      : 0;
+    humansInOld = humansInChannel(guild, oldS.channelId).length;
   }
   const decision = jtcDecision({
     config: jtc, temps: jtcTemps, guildId: guild.id,
@@ -4159,7 +4222,9 @@ async function handleJtc(oldS, newS) {
       const c = live.get(botId);
       // A bot a mod moved out of the temp stays where it was put;
       // cleanup only collects bots still sitting in the temp.
-      if (c && currentVoiceChannel(c) === temp.channelId) leave(c);
+      if (c && currentVoiceChannel(c, temp.guildId) === temp.channelId) {
+        leave(c, 'jtc-temp-empty', temp.guildId);
+      }
     }
     const ch = guild.channels.cache.get(temp.channelId);
     await ch?.delete('join-to-create: empty').catch(() => {});
@@ -4212,7 +4277,7 @@ async function handleJtc(oldS, newS) {
       // lobby's allowlist allowance everywhere.
       jtcTemps.set(temp.id, {
         channelId: temp.id, guildId: guild.id,
-        ownerId: newS.id, botIds: []
+        ownerId: newS.id, botIds: [], createdAt: Date.now()
       });
     } catch {
       // Missing Manage Channels / Move Members: never crash, the
@@ -4233,7 +4298,7 @@ async function handleJtc(oldS, newS) {
       if (entry) entry.botIds = botIds;
       else jtcTemps.set(temp.id, {
         channelId: temp.id, guildId: guild.id,
-        ownerId: newS.id, botIds
+        ownerId: newS.id, botIds, createdAt: Date.now()
       });
     }
     if (actingLeaderId) {
@@ -4267,24 +4332,78 @@ function handleBotVoiceMove(oldS, newS) {
     .find(([, c]) => c.user?.id === newS.id);
   if (!entry) return null;
   const [recId, client] = entry;
-  if (!connections.has(client.user.id)) return null;
+  if (!hasVoiceConnection(client, guild.id)) return null;
+  const humans = newS.channelId
+    ? humansInChannel(guild, newS.channelId).length : 0;
   const decision = noteExternalVoiceMove(client, {
     guildId: guild.id,
     oldChannelId: oldS.channelId ?? null,
     newChannelId: newS.channelId ?? null,
     approved: guildApproved(state, guild.id),
     allowed: !newS.channelId
-      || voiceAllowedHere(guild.id, newS.channelId)
+      || voiceAllowedHere(guild.id, newS.channelId),
+    blacklisted: voiceBlacklistedHere(guild.id, newS.channelId),
+    humans,
+    adopted: Boolean(newS.channelId && externalTemps.has(newS.channelId))
   });
   if (decision.action === 'stay') {
-    // Keep JTC temp membership truthful for cleanup.
+    // Someone else's temp (Bleed voicemaster): adopt it so empty /
+    // allowlist rules never evict from it while a human is there.
+    // Our own temps are already registered; never double-register.
+    if (newS.channelId && !jtcTemps.has(newS.channelId)
+      && !voiceAllowedHere(guild.id, newS.channelId)) {
+      const ch = guild.channels.cache.get(newS.channelId);
+      adoptExternalTemp({
+        channelId: newS.channelId, guildId: guild.id
+      });
+      log.info('voice',
+        `${store.byId(recId)?.label ?? recId} adopted external temp `
+        + `<#${newS.channelId}>${looksLikeExternalTemp({
+          name: ch?.name, createdTimestamp: ch?.createdTimestamp
+        }) ? ' (voicemaster-style)' : ''} — staying while humans present`);
+    }
+    // Keep JTC temp membership truthful for cleanup (this guild).
     for (const temp of jtcTemps.values()) {
       if (temp.guildId !== guild.id) continue;
       temp.botIds = (temp.botIds ?? []).filter((id) => id !== recId);
       if (temp.channelId === newS.channelId) temp.botIds.push(recId);
     }
     log.info('voice',
-      `${store.byId(recId)?.label ?? recId} moved to <#${newS.channelId}> in ${guild.name ?? guild.id} — staying`);
+      `${store.byId(recId)?.label ?? recId} moved to <#${newS.channelId}> in ${guild.name ?? guild.id} — staying (${decision.reason})`);
+  }
+  if (decision.action === 'disconnected' && oldS.channelId) {
+    // External disconnect (Bleed lock/limit kick, mod, shuffle):
+    // owner-summoned bots rejoin ONCE while a human is still
+    // there; a second kick is respected.
+    const intent = summonedIntent(client, guild.id);
+    const humansThere = humansInChannel(guild, oldS.channelId).length;
+    const verdict = rejoinDecision({
+      intent, guildId: guild.id, channelId: oldS.channelId,
+      humans: humansThere,
+      approved: guildApproved(state, guild.id),
+      blacklisted: voiceBlacklistedHere(guild.id, oldS.channelId),
+      channelExists: Boolean(guild.channels.cache.get(oldS.channelId))
+    });
+    logEvent('vc-disconnect', {
+      bot: store.byId(recId)?.label ?? recId, guildId: guild.id,
+      detail: `removed-from-voice <#${oldS.channelId}> rejoin=${verdict.reason}`
+    });
+    if (verdict.rejoin) {
+      claimRejoin(client, guild.id);
+      const rec = store.byId(recId);
+      setTimeout(async () => {
+        try {
+          await join(client, oldS.channelId);
+          if (rec?.listener) attachEars(client, rec, guild.id);
+          logEvent('vc-rejoin', {
+            bot: rec?.label ?? recId, guildId: guild.id,
+            detail: `rejoined <#${oldS.channelId}> after external disconnect`
+          });
+        } catch (e) {
+          log.warn('voice rejoin', e.message);
+        }
+      }, 3000).unref?.();
+    }
   }
   return decision;
 }
@@ -4296,7 +4415,8 @@ export async function onVoiceState(oldS, newS) {
   await handleJtc(oldS, newS).catch(() => {});
   if (newS.id !== config.ownerId || !newS.channelId) return;
   const guildId = newS.guild?.id ?? oldS.guild?.id ?? null;
-  if (guildId && !voiceAllowedHere(guildId, newS.channelId)) {
+  if (guildId && !voiceJoinAllowedHere(guildId, newS.channelId,
+    null, newS.guild ?? oldS.guild)) {
     log.warn('vcfollow',
       `owner in disallowed vc <#${newS.channelId}> — followers staying out`);
     return;
@@ -4306,10 +4426,11 @@ export async function onVoiceState(oldS, newS) {
     if (!c) continue;
     const followerRec = store.byId(id);
     if (followerRec) wakeBot(followerRec); // following the owner = up
-    if (connections.get(c.user.id)?.joinConfig.channelId === newS.channelId) continue;
-    const joined = await join(c, newS.channelId).then(() => true).catch(() => false);
+    if (currentVoiceChannel(c, guildId) === newS.channelId) continue;
+    const joined = await join(c, newS.channelId, { summonedByOwner: true })
+      .then(() => true).catch(() => false);
     const rec = store.byId(id);
-    if (joined && rec?.listener) attachEars(c, rec);
+    if (joined && rec?.listener) attachEars(c, rec, guildId);
     if (joined) markActivity(id, 'vc', 5 * 60_000);
     await sleep(900);
   }
@@ -4426,7 +4547,7 @@ export async function joinBots(channelId, recs, {
   wake = true, guildId = null, group = null
 } = {}) {
   const gid = guildId ?? group?.guildId ?? null;
-  if (gid && !voiceAllowedHere(gid, channelId, group)) {
+  if (gid && !voiceJoinAllowedHere(gid, channelId, group)) {
     log.warn('summon', `voice gate refused <#${channelId}> (allowlist)`);
     return 0;
   }
@@ -4436,10 +4557,11 @@ export async function joinBots(channelId, recs, {
     const client = live.get(rec.id);
     if (!client) continue;
     if (wake) wakeBot(rec);
-    const ok = await join(client, channelId).then(() => true).catch(() => false);
+    const ok = await join(client, channelId, { summonedByOwner: wake })
+      .then(() => true).catch(() => false);
     if (ok) {
       brought++;
-      if (rec.listener) attachEars(client, rec);
+      if (rec.listener) attachEars(client, rec, gid);
       markActivity(rec.id, 'vc',
         brought === 1 ? 10 * 60_000 : 5 * 60_000);
     }
@@ -4507,10 +4629,9 @@ export async function runPanelEffects(effects, ctx) {
           if (!c) continue;
           if (!on) detachEars(c);
           else {
-            const conn = connections.get(c.user.id);
-            if (conn && voiceAllowedHere(
-              conn.joinConfig.guildId ?? ctx.guildId,
-              conn.joinConfig.channelId)) attachEars(c, r);
+            if (voiceSlotsOf(c).some((slot) => voiceJoinAllowedHere(
+              slot.guildId, slot.channelId, null,
+              c.guilds?.cache?.get(slot.guildId)))) attachEars(c, r);
           }
         }
       } else if (effect === 'channelsChanged') {

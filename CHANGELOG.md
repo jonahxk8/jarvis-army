@@ -6,6 +6,44 @@ summarized from the README release sections (the historical record);
 Nothing here claims live verification — see
 `docs/AUDIT-ENTERPRISE.md` for what is and is not verified.
 
+## 3.7.9 — multi-server voice + external J2C temp compatibility
+
+- Root cause of bots joining then leaving a Bleed voicemaster
+  temp ("1umk's channel") within a minute: external temps are
+  not in `jtcTemps` and never on the voice allowlist, so the
+  stay-after-move handler and the 60s autopilot sweep treated
+  allowlist-miss as eviction. Also, all voice state was a
+  single slot per bot, so VC activity in one server
+  disconnected another.
+- Voice singletons keyed bot x guild (`voiceKey`): connections,
+  tracked channel/joinedAt, ears, TTS players/queues,
+  mute/deafen, summoned intent, last-leave. `join` replaces
+  only that guild's slot; `leave(client, reason, guildId)`
+  scopes, no guild = all (quiet/sleep/owner-leave/kill).
+  Dashboard occupants/`voiceStates`, voice-presence provider,
+  host-bot lookup, autojoin/group/vc-social sweeps, JTC temps
+  and cleanup are all per guild.
+- External temps adopted (`externalTemps` in jtc.js) when a bot
+  lands in one with a human present: never deleted by our JTC
+  cleanup, never allowlist/empty-evicted while a human is
+  there; summon/jvc/vcfollow/dashboard/chat join-vc may enter
+  them. Blacklist + unapproved server still hard-refuse.
+  Human counting unions channel.members + guild voice states
+  so the temp owner never counts as absent.
+- Join grace 2 min (`VC_JOIN_GRACE_MS`): no empty/disallowed/
+  excess eviction inside it; own JTC temps younger than grace
+  never cleaned up.
+- Owner-summoned intent: external disconnect while a human is
+  present rejoins once after 3s (`rejoinDecision`), second
+  kick respected.
+- Every VC leave logs a reason to events/logs (`vc-leave`
+  with reason + channel + guild; `vc-disconnect`/`vc-rejoin`
+  for external kicks). Fixed `bots.forEach(leave)` passing the
+  array index as the reason.
+- Tests: +5 (external temp human-present/adopted/blacklist,
+  join grace, rejoin-once, two guilds simultaneous with
+  scoped move/leave, young-temp cleanup grace). 907/907.
+
 ## 3.7.8 — join-to-create + stay after move + Live mobile actions
 
 - External voice moves (mod drag, temp-channel shuffle) retarget

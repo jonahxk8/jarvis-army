@@ -797,6 +797,18 @@ export function sanitizeSettings(raw) {
           ? String(bot.voiceGuildId) : null,
         voiceMuted: Boolean(bot.voiceMuted),
         voiceDeafened: Boolean(bot.voiceDeafened),
+        voiceStates: (Array.isArray(bot.voiceStates)
+          ? bot.voiceStates : []).slice(0, 50)
+          .filter((x) => x && typeof x === 'object')
+          .map((x) => ({
+            channelId: DISCORD_ID_RE.test(String(x.channelId ?? ''))
+              ? String(x.channelId) : null,
+            guildId: DISCORD_ID_RE.test(String(x.guildId ?? ''))
+              ? String(x.guildId) : null,
+            muted: Boolean(x.muted),
+            deafened: Boolean(x.deafened)
+          }))
+          .filter((x) => x.channelId && x.guildId),
         personality: sanitizePersonality(bot.personality)
       });
     }
@@ -4390,8 +4402,17 @@ function voiceControlCard(srv) {
     box.appendChild(row);
   });
 
+  var voiceStateHere = function (b) {
+    var states = b.voiceStates && b.voiceStates.length
+      ? b.voiceStates
+      : (b.voiceGuildId ? [{ channelId: b.voiceChannelId,
+          guildId: b.voiceGuildId, muted: b.voiceMuted,
+          deafened: b.voiceDeafened }] : []);
+    return states.filter(function (x) { return x.guildId === srv.id; })[0]
+      || null;
+  };
   var inVoice = inGuild.filter(function (b) {
-    return b.inVoice && b.voiceGuildId === srv.id;
+    return Boolean(voiceStateHere(b));
   });
   box.appendChild(el('div', 'more-head', 'Bots in voice'));
   if (!inVoice.length) {
@@ -4401,24 +4422,25 @@ function voiceControlCard(srv) {
     var row = el('div', 'toggle-row');
     row.appendChild(botAvatar(bot, 36));
     var grow = el('div', 'grow');
+    var vsHere = voiceStateHere(bot) || {};
     var chan = voiceChannels.filter(function (c) {
-      return c.id === bot.voiceChannelId;
+      return c.id === vsHere.channelId;
     })[0];
     grow.appendChild(el('div', 'row-label', botName(bot)));
     grow.appendChild(el('div', 'row-desc',
       (chan ? chan.name : 'voice')
-      + (bot.voiceMuted ? ' \\u00b7 muted' : '')
-      + (bot.voiceDeafened ? ' \\u00b7 deafened' : '')));
+      + (vsHere.muted ? ' \\u00b7 muted' : '')
+      + (vsHere.deafened ? ' \\u00b7 deafened' : '')));
     row.appendChild(grow);
-    row.appendChild(btn(bot.voiceMuted ? 'Unmute' : 'Mute', 'ghost',
+    row.appendChild(btn(vsHere.muted ? 'Unmute' : 'Mute', 'ghost',
       function () {
         act('vcState', { guildId: srv.id, botIds: [bot.id],
-          muted: !bot.voiceMuted }, { successMsg: 'Mute updated' });
+          muted: !vsHere.muted }, { successMsg: 'Mute updated' });
       }));
-    row.appendChild(btn(bot.voiceDeafened ? 'Undeafen' : 'Deafen',
+    row.appendChild(btn(vsHere.deafened ? 'Undeafen' : 'Deafen',
       'ghost', function () {
         act('vcState', { guildId: srv.id, botIds: [bot.id],
-          deafened: !bot.voiceDeafened },
+          deafened: !vsHere.deafened },
         { successMsg: 'Deafen updated' });
       }));
     row.appendChild(btn('Leave', 'ghost', function () {

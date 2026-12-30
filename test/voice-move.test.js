@@ -7,10 +7,15 @@ import assert from 'node:assert/strict';
 process.env.MOTHER_TOKEN ??= 'test';
 process.env.OWNER_ID ??= '123456789012345678';
 const {
-  connections, currentVoiceChannel, currentVoiceGuild, leave,
-  noteExternalVoiceMove, voiceMoveDecision
+  claimRejoin, connections, currentVoiceChannel, currentVoiceGuild,
+  hasVoiceConnection, inVoiceGrace, lastVcLeave, leave,
+  noteExternalVoiceMove, noteSummoned, rejoinDecision,
+  summonedIntent, voiceKey, voiceMoveDecision, voiceSlotsOf
 } = await import('../src/voice.js');
-import { jtcDecision, jtcTemps } from '../src/jtc.js';
+import {
+  adoptExternalTemp, externalTemps, jtcDecision, jtcTemps,
+  looksLikeExternalTemp
+} from '../src/jtc.js';
 
 const fakeBot = (id, guildId, channelId) => {
   const client = { user: { id } };
@@ -21,7 +26,7 @@ const fakeBot = (id, guildId, channelId) => {
     rejoin(opts) { this.rejoins.push(opts); },
     destroy() { this.destroyed = true; }
   };
-  connections.set(id, conn);
+  connections.set(voiceKey(id, guildId), conn);
   return { client, conn };
 };
 
@@ -113,7 +118,7 @@ test('disconnect / unapproved / disallowed ends the stay', () => {
     assert.ok(['disconnected', 'leave'].includes(d.action), d.action);
     assert.equal(conn.destroyed, true);
     assert.equal(currentVoiceChannel(client), null);
-    assert.equal(connections.has(id), false);
+    assert.equal(hasVoiceConnection(client, 'g1'), false);
   }
 });
 
@@ -124,4 +129,121 @@ test('no connection: move event is a harmless no-op', () => {
   });
   assert.equal(d.action, 'none');
   assert.equal(currentVoiceChannel(client), null);
+});
+
+test('external temp (Bleed voicemaster): human present never evicts', () => {
+  // "1umk's channel" is not allowlisted and not in jtcTemps.
+  assert.equal(looksLikeExternalTemp({ name: "1umk's channel" }), true);
+  const { client, conn } = fakeBot('bot-bleed-1', 'g1', 'bleedTemp');
+  const d = noteExternalVoiceMove(client, {
+    guildId: 'g1', oldChannelId: null, newChannelId: 'bleedTemp',
+    allowed: false, humans: 1
+  });
+  assert.equal(d.action, 'stay');
+  assert.equal(d.reason, 'human-present');
+  assert.equal(conn.destroyed, false);
+  assert.equal(conn.rejoins.length, 0); // no rejoin flicker
+  assert.equal(currentVoiceChannel(client, 'g1'), 'bleedTemp');
+  // Adopted: stays even if a later sweep tick miscounts humans.
+  adoptExternalTemp({ channelId: 'bleedTemp', guildId: 'g1' });
+  const d2 = noteExternalVoiceMove(client, {
+    guildId: 'g1', oldChannelId: 'bleedTemp', newChannelId: 'bleedTemp',
+    allowed: false, humans: 0, adopted: externalTemps.has('bleedTemp')
+  });
+  assert.equal(d2.action, 'stay');
+  externalTemps.delete('bleedTemp');
+  // Blacklist still evicts instantly, reason logged.
+  const d3 = noteExternalVoiceMove(client, {
+    guildId: 'g1', oldChannelId: 'bleedTemp', newChannelId: 'bleedTemp',
+    allowed: false, blacklisted: true, humans: 3
+  });
+  assert.equal(d3.action, 'leave');
+  assert.equal(lastVcLeave(client, 'g1').reason, 'blacklisted');
+});
+
+test('join grace: allowlist-miss sweep seconds after join stays', () => {
+  const now = Date.now();
+  assert.equal(voiceMoveDecision({
+    trackedChannelId: 'bleedTemp', newChannelId: 'bleedTemp',
+    guildId: 'g1', allowed: false, humans: 0,
+    joinedAt: now - 5_000, now
+  }).reason, 'join-grace');
+  assert.equal(voiceMoveDecision({
+    trackedChannelId: 'bleedTemp', newChannelId: 'bleedTemp',
+    guildId: 'g1', allowed: false, humans: 0,
+    joinedAt: now - 10 * 60_000, now
+  }).action, 'leave');
+});
+
+test('owner-summoned rejoin once, then respected', () => {
+  const client = { user: { id: 'bot-rejoin-1' } };
+  noteSummoned(client, { guildId: 'g1', channelId: 'bleedTemp', byOwner: true });
+  const intent = summonedIntent(client, 'g1');
+  assert.equal(rejoinDecision({
+    intent, guildId: 'g1', channelId: 'bleedTemp', humans: 1
+  }).rejoin, true);
+  claimRejoin(client, 'g1');
+  assert.equal(rejoinDecision({
+    intent, guildId: 'g1', channelId: 'bleedTemp', humans: 1
+  }).reason, 'already-rejoined-once');
+  assert.equal(rejoinDecision({
+    intent: { byOwner: false, rejoins: 0, at: Date.now() },
+    humans: 1
+  }).rejoin, false);
+  assert.equal(rejoinDecision({
+    intent: { byOwner: true, rejoins: 0, at: Date.now(),
+      guildId: 'g1', channelId: 'bleedTemp' },
+    guildId: 'g1', channelId: 'bleedTemp', humans: 0
+  }).reason, 'no-humans');
+});
+
+test('multi-server: two guilds simultaneous, scoped leave/move', () => {
+  const a = fakeBot('bot-multi-1', 'gA', 'vcA');
+  const client = a.client;
+  const connB = {
+    joinConfig: { guildId: 'gB', channelId: 'vcB' },
+    rejoins: [], destroyed: false,
+    rejoin(opts) { this.rejoins.push(opts); },
+    destroy() { this.destroyed = true; }
+  };
+  connections.set(voiceKey('bot-multi-1', 'gB'), connB);
+  assert.equal(voiceSlotsOf(client).length, 2);
+  assert.equal(currentVoiceChannel(client, 'gA'), 'vcA');
+  assert.equal(currentVoiceChannel(client, 'gB'), 'vcB');
+  // Move in B does not touch A.
+  const d = noteExternalVoiceMove(client, {
+    guildId: 'gB', oldChannelId: 'vcB', newChannelId: 'vcB2'
+  });
+  assert.equal(d.action, 'stay');
+  assert.equal(currentVoiceChannel(client, 'gB'), 'vcB2');
+  assert.equal(currentVoiceChannel(client, 'gA'), 'vcA');
+  assert.equal(a.conn.destroyed, false);
+  assert.equal(inVoiceGrace(client, Date.now(), 'gB'), true);
+  // Leave B only; A stays connected.
+  leave(client, 'empty-vc', 'gB');
+  assert.equal(connB.destroyed, true);
+  assert.equal(hasVoiceConnection(client, 'gB'), false);
+  assert.equal(hasVoiceConnection(client, 'gA'), true);
+  assert.equal(currentVoiceChannel(client, 'gA'), 'vcA');
+  assert.equal(lastVcLeave(client, 'gB').reason, 'empty-vc');
+  // Disconnect event in A leaves A; nothing else exists to hurt.
+  const d2 = noteExternalVoiceMove(client, {
+    guildId: 'gA', oldChannelId: 'vcA', newChannelId: null
+  });
+  assert.equal(d2.action, 'disconnected');
+  assert.equal(hasVoiceConnection(client), false);
+});
+
+test('our JTC temp younger than grace is never cleaned up', () => {
+  const temps = new Map([['t1', {
+    channelId: 't1', guildId: 'g1', ownerId: 'u1',
+    createdAt: Date.now() - 5_000
+  }]]);
+  const d = jtcDecision({
+    config: { channelId: 'lobby', min: 3, max: 5 }, temps,
+    guildId: 'g1', userId: 'u1', oldChannelId: 't1',
+    newChannelId: null, humansInOld: 0
+  });
+  assert.equal(d.action, 'none');
+  assert.equal(d.reason, 'temp-grace');
 });

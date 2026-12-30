@@ -16,6 +16,8 @@ import {
   rateThing, roastBattle, storyOpener, wouldYouRather
 } from './games.js';
 import { join as voiceJoin, leave as voiceLeave, speak } from './voice.js';
+import { isBlacklisted } from './channels.js';
+import { adoptExternalTemp, externalTemps } from './jtc.js';
 import {
   createPingLimiter, discordConceptReply, executeDiscordAction,
   parseDiscordAction
@@ -1026,7 +1028,15 @@ function maybeSpeak(client, rec, {
     if (!spoken) return false;
     const presence = voicePresenceFor(rec.id, guildId);
     if (!presence || presence.humans < 1) return false;
-    if (!voiceGate(state, guildId, presence.channelId)) return false;
+    // External temp (Bleed) with humans present may speak;
+    // blacklist/unapproved still block.
+    if (!guildApproved(state, guildId)
+      || isBlacklisted(state.guilds?.[guildId]?.channelAccess,
+        presence.channelId)) return false;
+    if (!voiceGate(state, guildId, presence.channelId)
+      && !externalTemps.has(presence.channelId)) {
+      adoptExternalTemp({ channelId: presence.channelId, guildId });
+    }
     if (targetId && presence.humanIds.length
       && !presence.humanIds.includes(String(targetId))
       && !fastLane) return false;
@@ -1044,7 +1054,9 @@ function maybeSpeak(client, rec, {
     const vcKey = `${guildId}:${presence.channelId}`;
     const run = async () => {
       const profile = voiceProfileFor(rec);
-      const result = speak(client, spoken, profile, { priority });
+      const result = speak(client, spoken, profile, {
+        priority, guildId, channelId: presence.channelId
+      });
       if (result && typeof result.catch === 'function') await result.catch(() => {});
     };
     const enqueue = () => {
@@ -2870,10 +2882,22 @@ async function tryDiscordAction(entry, msg, actingChannel, plan) {
     joinVc: async () => {
       const vcId = msg.member?.voice?.channelId;
       if (!vcId) throw new Error('youre not in vc');
-      if (!gateAllows(msg.guildId, vcId)) throw new Error('missing access');
-      await voiceJoin(entry.client, vcId);
+      // Voice gate (not text): allowlisted, or external J2C temp
+      // with the asker/human in it. Blacklist/unapproved refuse.
+      const hard = !guildApproved(state, msg.guildId)
+        || isBlacklisted(state.guilds?.[msg.guildId]?.channelAccess, vcId);
+      if (hard || (!voiceGate(state, msg.guildId, vcId)
+        && !externalTemps.has(vcId))) {
+        if (!hard) adoptExternalTemp({ channelId: vcId, guildId: msg.guildId });
+        else throw new Error('missing access');
+      }
+      await voiceJoin(entry.client, vcId, {
+        summonedByOwner: msg.author.id === config.ownerId
+      });
     },
-    leaveVc: async () => { voiceLeave(entry.client); },
+    leaveVc: async () => {
+      voiceLeave(entry.client, 'asked-to-leave', msg.guildId);
+    },
     setMute: async (muted) => {
       const me = guild?.members?.cache?.get(entry.client.user?.id);
       if (!me?.voice?.channelId) throw new Error('not in vc');
@@ -4021,7 +4045,7 @@ export async function runConvo(channel, recA, recB, turns,
           const spoken = speakEligibleText(text);
           if (spoken) {
             const result = speak(cl, spoken, voiceProfileFor(rec),
-              { priority: 'normal' });
+              { priority: 'normal', guildId });
             if (result?.catch) result.catch(() => {});
           }
         } catch { /* TTS never breaks text */ }

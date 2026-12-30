@@ -5,6 +5,7 @@ import { config, log } from './core.js';
 import { truncate } from './util.js';
 import { parseNameCalls } from './interact.js';
 import { resolveAiConfig } from './freestack.js';
+import { logEvent } from './logging.js';
 
 // Heavy voice deps load defensively: the pure ears logic below
 // (routing, echo/VAD guards, rate limits) must stay importable in
@@ -29,16 +30,154 @@ const {
 const voiceProfileModule = await import('./voice-profile.js')
   .catch(() => null);
 
-export const connections = new Map();
-const voiceStates = new Map(); // clientId -> {muted, deafened}
-const players = new Map();
-const queues = new Map();
-const listening = new Map(); // clientId -> { conn, onStart }
-// Where Discord actually has each bot right now. A mod dragging a
-// bot to another VC does not update the @discordjs/voice
-// joinConfig, so tracked state (updated on VoiceStateUpdate via
-// noteExternalVoiceMove) wins over joinConfig everywhere.
-const trackedVoice = new Map(); // clientId -> { guildId, channelId }
+// MULTI-SERVER: every voice singleton is keyed bot x guild
+// (`${botId}:${guildId}`). A bot can sit in a VC in server A and
+// server B at once; joining/leaving/moving/empty rules in one
+// guild never touch the other. (Previously one slot per bot:
+// joining B destroyed A's connection — the multi-server bug.)
+export const voiceKey = (botId, guildId) => `${botId}:${guildId ?? ''}`;
+const keyBot = (key) => String(key).split(':')[0];
+const keyGuild = (key) => String(key).split(':').slice(1).join(':') || null;
+export const connections = new Map(); // bot:guild -> VoiceConnection
+const voiceStates = new Map(); // bot:guild -> {muted, deafened}
+const players = new Map(); // bot:guild -> AudioPlayer
+const queues = new Map(); // bot:guild -> {player, items, running}
+const listening = new Map(); // bot:guild -> { conn, onStart, ... }
+// Where Discord actually has each bot right now, per guild. A mod
+// dragging a bot to another VC does not update the
+// @discordjs/voice joinConfig, so tracked state (updated on
+// VoiceStateUpdate via noteExternalVoiceMove) wins over
+// joinConfig everywhere.
+const trackedVoice = new Map(); // bot:guild -> {guildId, channelId, joinedAt}
+
+// All live voice slots for one bot: [{guildId, channelId, conn, joinedAt}]
+export function voiceSlotsOf(client) {
+  const id = client?.user?.id;
+  if (!id) return [];
+  const out = [];
+  for (const [key, conn] of connections) {
+    if (keyBot(key) !== String(id)) continue;
+    const guildId = keyGuild(key) ?? conn?.joinConfig?.guildId ?? null;
+    out.push({
+      guildId,
+      channelId: trackedVoice.get(key)?.channelId
+        ?? conn?.joinConfig?.channelId ?? null,
+      conn,
+      joinedAt: trackedVoice.get(key)?.joinedAt ?? null
+    });
+  }
+  return out;
+}
+export const connectionFor = (client, guildId = null) => {
+  if (!client?.user?.id) return null;
+  if (guildId) return connections.get(voiceKey(client.user.id, guildId)) ?? null;
+  return voiceSlotsOf(client)[0]?.conn ?? null;
+};
+export const hasVoiceConnection = (client, guildId = null) =>
+  guildId ? Boolean(connectionFor(client, guildId))
+    : voiceSlotsOf(client).length > 0;
+export const inVoiceChannel = (client, channelId) =>
+  voiceSlotsOf(client).some((slot) => slot.channelId === channelId);
+
+// No empty/disallowed eviction in the first two minutes after a
+// bot lands in a VC: external join-to-create systems (Bleed
+// voicemaster etc.) move/rename/lock temps around the bot, member
+// caches lag the move, and a sweep ticking seconds after join must
+// not bounce the bot straight back out. Blacklist / unapproved
+// server / explicit leave still apply instantly.
+export const VC_JOIN_GRACE_MS = 2 * 60_000;
+export const voiceJoinedAt = (client, guildId = null) => {
+  if (!client?.user?.id) return null;
+  if (guildId) {
+    return trackedVoice.get(voiceKey(client.user.id, guildId))?.joinedAt ?? null;
+  }
+  return voiceSlotsOf(client)[0]?.joinedAt ?? null;
+};
+export const inVoiceGrace = (client, now = Date.now(), guildId = null) => {
+  const at = voiceJoinedAt(client, guildId);
+  return at !== null && now - at < VC_JOIN_GRACE_MS;
+};
+
+// Owner-summoned intent: if an external system (Bleed lock/limit,
+// a mod, a temp shuffle) disconnects a bot the owner explicitly
+// summoned, it may rejoin ONCE while a human is still there. A
+// second disconnect is respected — no fight with the temp owner.
+const summonedIntents = new Map(); // bot:guild -> intent
+export const SUMMON_REJOIN_WINDOW_MS = 30 * 60_000;
+export function noteSummoned(client, {
+  guildId = null, channelId = null, byOwner = false, now = Date.now()
+} = {}) {
+  if (!client?.user?.id || !channelId) return null;
+  const intent = {
+    guildId, channelId, byOwner: Boolean(byOwner), at: now, rejoins: 0
+  };
+  summonedIntents.set(voiceKey(client.user.id, guildId), intent);
+  return intent;
+}
+export const summonedIntent = (client, guildId = null) => {
+  if (!client?.user?.id) return null;
+  if (guildId) {
+    return summonedIntents.get(voiceKey(client.user.id, guildId)) ?? null;
+  }
+  for (const [key, intent] of summonedIntents) {
+    if (keyBot(key) === String(client.user.id)) return intent;
+  }
+  return null;
+};
+export function clearSummoned(client, guildId = null) {
+  if (!client?.user?.id) return;
+  if (guildId) {
+    summonedIntents.delete(voiceKey(client.user.id, guildId));
+    return;
+  }
+  for (const key of [...summonedIntents.keys()]) {
+    if (keyBot(key) === String(client.user.id)) summonedIntents.delete(key);
+  }
+}
+// Pure: may this bot rejoin after an external disconnect?
+export function rejoinDecision({
+  intent = null, guildId = null, channelId = null, humans = 0,
+  approved = true, blacklisted = false, channelExists = true,
+  now = Date.now()
+} = {}) {
+  if (!intent?.byOwner) return { rejoin: false, reason: 'not-owner-summoned' };
+  if (intent.rejoins >= 1) return { rejoin: false, reason: 'already-rejoined-once' };
+  if (now - intent.at > SUMMON_REJOIN_WINDOW_MS) {
+    return { rejoin: false, reason: 'summon-expired' };
+  }
+  if (channelId && intent.channelId !== channelId) {
+    return { rejoin: false, reason: 'different-channel' };
+  }
+  if (guildId && intent.guildId && intent.guildId !== guildId) {
+    return { rejoin: false, reason: 'different-server' };
+  }
+  if (!approved) return { rejoin: false, reason: 'unapproved-server' };
+  if (blacklisted) return { rejoin: false, reason: 'blacklisted' };
+  if (!channelExists) return { rejoin: false, reason: 'channel-gone' };
+  if (humans <= 0) return { rejoin: false, reason: 'no-humans' };
+  return { rejoin: true, reason: 'owner-summoned-human-present' };
+}
+export function claimRejoin(client, guildId = null) {
+  const intent = summonedIntent(client, guildId);
+  if (intent) intent.rejoins++;
+  return intent;
+}
+
+// Last VC leave per bot, with reason — "why'd they leave" must be
+// answerable from !logs/dashboard instead of guesswork.
+const lastVcLeaves = new Map(); // bot:guild -> {reason, channelId, guildId, at}
+export const lastVcLeave = (client, guildId = null) => {
+  if (!client?.user?.id) return null;
+  if (guildId) {
+    return lastVcLeaves.get(voiceKey(client.user.id, guildId)) ?? null;
+  }
+  let latest = null;
+  for (const [key, rec] of lastVcLeaves) {
+    if (keyBot(key) === String(client.user.id)
+      && (!latest || rec.at > latest.at)) latest = rec;
+  }
+  return latest;
+};
 
 const MAX_QUEUE = 5;
 const MAX_TTS_CHARS = 300;
@@ -208,19 +347,26 @@ const priorityValue = (opts = {}) => {
   return priority;
 };
 
-export function getPlayer(clientId) {
-  if (players.has(clientId)) return players.get(clientId);
+// One player + queue per bot x guild: an AudioPlayer subscribed
+// by two guilds' connections would broadcast speech to both.
+export function getPlayer(clientId, guildId = null) {
+  const key = voiceKey(clientId, guildId);
+  if (players.has(key)) return players.get(key);
   if (!createAudioPlayer) return null; // voice lib missing: speak() no-ops
   const p = createAudioPlayer({ behaviors: { noSubscriber: NoSubscriberBehavior.Play } });
-  players.set(clientId, p);
-  queues.set(clientId, { player: p, items: [], running: false });
+  players.set(key, p);
+  queues.set(key, { player: p, items: [], running: false });
   return p;
 }
 
-export function destroyPlayer(clientId) {
+export function destroyPlayer(clientId, guildId = null) {
   if (!clientId) return;
-  players.get(clientId)?.stop(true);
-  players.delete(clientId); queues.delete(clientId);
+  const keys = guildId ? [voiceKey(clientId, guildId)]
+    : [...players.keys()].filter((k) => keyBot(k) === String(clientId));
+  for (const key of keys) {
+    players.get(key)?.stop(true);
+    players.delete(key); queues.delete(key);
+  }
 }
 
 // Pitch/rate/energy shaping via ffmpeg: asetrate shifts pitch,
@@ -300,11 +446,23 @@ async function synth(rawText, profile) {
 // line gracefully; speech failures never affect text chat.
 export function speak(client, text, pitchOrProfile = 1, opts = {}) {
   try {
-    const q = client?.user?.id ? queues.get(client.user.id) : null;
+    if (!client?.user?.id) return false;
+    // Resolve which guild's VC this line is for: explicit guild,
+    // else the guild holding opts.channelId, else the sole slot.
+    const slots = voiceSlotsOf(client);
+    const slot = (opts.guildId
+      && slots.find((x) => x.guildId === opts.guildId))
+      || (opts.channelId
+        && slots.find((x) => x.channelId === opts.channelId))
+      || (!opts.guildId && !opts.channelId && slots.length === 1
+        ? slots[0] : null);
+    if (!slot) return false; // ambiguous multi-guild: never guess
+    const key = voiceKey(client.user.id, slot.guildId);
+    if (!queues.has(key)) getPlayer(client.user.id, slot.guildId);
+    const q = queues.get(key);
     const spoken = spokenTextSafe(text);
     if (!q || !spoken) return false;
     if (q.items.length >= MAX_QUEUE) return false;
-    const conn = connections.get(client.user.id);
     // Legacy numeric-pitch callers (chat debate-in-VC, commands JTC
     // greeting, welcome-in-VC) still get the bot's individual voice:
     // resolve the profile from the speaking bot's record.
@@ -317,15 +475,15 @@ export function speak(client, text, pitchOrProfile = 1, opts = {}) {
         Number.isFinite(opts.maxChars) ? opts.maxChars : MAX_TTS_CHARS),
       profile,
       priority: priorityValue(opts),
-      channelId: opts.channelId ?? currentVoiceChannel(client),
-      guildId: opts.guildId ?? currentVoiceGuild(client),
+      channelId: opts.channelId ?? slot.channelId,
+      guildId: slot.guildId,
       at: Date.now()
     };
     // Leader/owner lines jump this bot's own queue too.
     const insertAt = q.items.findIndex((i) => i.priority < item.priority);
     if (insertAt === -1) q.items.push(item);
     else q.items.splice(insertAt, 0, item);
-    if (!q.running) drain(client.user.id);
+    if (!q.running) drain(key);
     return true;
   } catch (e) {
     log.warn('tts queue', e.message);
@@ -333,8 +491,9 @@ export function speak(client, text, pitchOrProfile = 1, opts = {}) {
   }
 }
 
-async function drain(clientId) {
-  const q = queues.get(clientId);
+async function drain(key) {
+  const clientId = keyBot(key);
+  const q = queues.get(key);
   if (!q || q.running) return;
   q.running = true;
   try {
@@ -378,7 +537,7 @@ async function drain(clientId) {
   }
 }
 
-export async function join(client, channelId) {
+export async function join(client, channelId, { summonedByOwner = false } = {}) {
   if (!joinVoiceChannel) throw new Error('@discordjs/voice not installed');
   // The channel may live in any guild this bot is in — not
   // necessarily the first one in its cache.
@@ -388,21 +547,28 @@ export async function join(client, channelId) {
     throw new Error('bot is not in that channel\'s server (or the channel is not cached)');
   }
 
-  const existing = connections.get(client.user.id);
+  // Only THIS guild's slot is replaced. A connection in another
+  // server is never touched by joining here.
+  const key = voiceKey(client.user.id, guild.id);
+  const existing = connections.get(key);
   if (existing) {
-    if (currentVoiceChannel(client) === channelId
-      && currentVoiceGuild(client) === guild.id) return existing;
-    unlisten(client);
+    if (currentVoiceChannel(client, guild.id) === channelId) {
+      if (summonedByOwner) {
+        noteSummoned(client, { guildId: guild.id, channelId, byOwner: true });
+      }
+      return existing;
+    }
+    unlisten(client, guild.id);
     existing.destroy();
-    connections.delete(client.user.id);
-    trackedVoice.delete(client.user.id);
+    connections.delete(key);
+    trackedVoice.delete(key);
   }
 
   const conn = joinVoiceChannel({
     channelId, guildId: guild.id, adapterCreator: guild.voiceAdapterCreator,
-    selfMute: voiceStates.get(client.user.id)?.muted ?? false,
-    selfDeaf: voiceStates.get(client.user.id)?.deafened ?? false,
-    group: client.user.id
+    selfMute: voiceStates.get(key)?.muted ?? false,
+    selfDeaf: voiceStates.get(key)?.deafened ?? false,
+    group: key
   });
 
   conn.on(VoiceConnectionStatus.Disconnected, async () => {
@@ -414,42 +580,64 @@ export async function join(client, channelId) {
     } catch {
       // Only tear down if this connection is still the live one —
       // a move/rejoin may have replaced it while we waited.
-      if (connections.get(client.user.id) !== conn) return;
-      unlisten(client);
-      conn.destroy();
-      connections.delete(client.user.id);
-      trackedVoice.delete(client.user.id);
+      if (connections.get(key) !== conn) return;
+      // External disconnect (temp lock/limit kick, mod, network):
+      // logged with reason; owner-summoned rejoin is decided by
+      // the VoiceStateUpdate handler in commands.js. Scoped to
+      // this guild — other servers' VCs stay connected.
+      leave(client, 'connection-disconnected', guild.id);
     }
   });
 
-  conn.subscribe(getPlayer(client.user.id));
-  connections.set(client.user.id, conn);
-  trackedVoice.set(client.user.id, { guildId: guild.id, channelId });
+  conn.subscribe(getPlayer(client.user.id, guild.id));
+  connections.set(key, conn);
+  trackedVoice.set(key, {
+    guildId: guild.id, channelId, joinedAt: Date.now()
+  });
+  if (summonedByOwner) {
+    noteSummoned(client, { guildId: guild.id, channelId, byOwner: true });
+  }
   return conn;
 }
 
-// The voice channel this bot is currently connected to, or null.
-// Tracked state wins: it follows external moves (a mod dragging
-// the bot), which joinConfig never hears about.
-export const currentVoiceChannel = (client) =>
-  client?.user?.id
-    ? trackedVoice.get(client.user.id)?.channelId
-      ?? connections.get(client.user.id)?.joinConfig.channelId ?? null
-    : null;
-export const currentVoiceGuild = (client) =>
-  client?.user?.id
-    ? trackedVoice.get(client.user.id)?.guildId
-      ?? connections.get(client.user.id)?.joinConfig.guildId ?? null
-    : null;
+// The voice channel this bot is connected to IN A GUILD, or
+// null. Tracked state wins: it follows external moves (a mod
+// dragging the bot), which joinConfig never hears about. Without
+// a guildId it answers for the sole/first slot (legacy callers);
+// multi-guild callers must pass guildId or use voiceSlotsOf.
+export const currentVoiceChannel = (client, guildId = null) => {
+  if (!client?.user?.id) return null;
+  if (guildId) {
+    const key = voiceKey(client.user.id, guildId);
+    return trackedVoice.get(key)?.channelId
+      ?? connections.get(key)?.joinConfig.channelId ?? null;
+  }
+  return voiceSlotsOf(client)[0]?.channelId ?? null;
+};
+export const currentVoiceGuild = (client, guildId = null) => {
+  if (!client?.user?.id) return null;
+  if (guildId) {
+    return hasVoiceConnection(client, guildId) ? guildId : null;
+  }
+  return voiceSlotsOf(client)[0]?.guildId ?? null;
+};
 
 // Pure decision for a bot VoiceStateUpdate. Staying is the
 // default: a move is not a leave. Only an explicit disconnect
-// (newChannelId null), an unapproved server, or a disallowed
-// (blacklisted / not allowlisted) destination ends the stay.
+// (newChannelId null), an unapproved server, or a BLACKLISTED
+// destination ends the stay instantly. A merely not-allowlisted
+// destination — the normal case for someone else's join-to-create
+// temp (Bleed voicemaster "1umk's channel" is never on our voice
+// allowlist and never in jtcTemps) — does NOT evict a bot while a
+// human is in the channel, inside the join grace, or in an
+// adopted external temp. Allowlist-miss eviction only applies to
+// an empty channel past grace.
 export function voiceMoveDecision({
   trackedGuildId = null, trackedChannelId = null,
   guildId = null, oldChannelId = null, newChannelId = null,
-  approved = true, allowed = true
+  approved = true, allowed = true, blacklisted = false,
+  humans = 0, joinedAt = null, now = Date.now(),
+  graceMs = VC_JOIN_GRACE_MS, adopted = false
 } = {}) {
   if (!newChannelId) {
     return trackedChannelId || oldChannelId
@@ -457,7 +645,15 @@ export function voiceMoveDecision({
       : { action: 'none', reason: 'not-in-voice' };
   }
   if (!approved) return { action: 'leave', reason: 'unapproved-server' };
-  if (!allowed) return { action: 'leave', reason: 'channel-not-allowed' };
+  if (blacklisted) return { action: 'leave', reason: 'blacklisted' };
+  if (!allowed) {
+    if (adopted) return { action: 'stay', reason: 'external-temp-adopted' };
+    if (humans > 0) return { action: 'stay', reason: 'human-present' };
+    if (joinedAt !== null && now - joinedAt < graceMs) {
+      return { action: 'stay', reason: 'join-grace' };
+    }
+    return { action: 'leave', reason: 'channel-not-allowed' };
+  }
   if (trackedChannelId === newChannelId
     && (!guildId || !trackedGuildId || trackedGuildId === guildId)) {
     return { action: 'none', reason: 'already-tracked' };
@@ -477,26 +673,35 @@ export function voiceMoveDecision({
 // old one. Returns the decision.
 export function noteExternalVoiceMove(client, {
   guildId = null, oldChannelId = null, newChannelId = null,
-  approved = true, allowed = true
+  approved = true, allowed = true, blacklisted = false,
+  humans = 0, adopted = false, now = Date.now()
 } = {}) {
   const id = client?.user?.id;
   if (!id) return { action: 'none', reason: 'no-client' };
-  const conn = connections.get(id);
+  // Scoped to the guild the event came from; other guilds' slots
+  // are never read or touched here.
+  const conn = connectionFor(client, guildId);
   const decision = voiceMoveDecision({
-    trackedGuildId: currentVoiceGuild(client),
-    trackedChannelId: currentVoiceChannel(client),
-    guildId, oldChannelId, newChannelId, approved, allowed
+    trackedGuildId: guildId,
+    trackedChannelId: currentVoiceChannel(client, guildId),
+    guildId, oldChannelId, newChannelId, approved, allowed,
+    blacklisted, humans, adopted, now,
+    joinedAt: voiceJoinedAt(client, guildId)
   });
   if (!conn) return { ...decision, action: 'none', reason: 'no-connection' };
   if (decision.action === 'disconnected' || decision.action === 'leave') {
-    leave(client);
+    leave(client, decision.reason, guildId);
     return decision;
   }
   if (decision.action !== 'stay') return decision;
-  const fromChannelId = currentVoiceChannel(client);
-  trackedVoice.set(id, {
-    guildId: guildId ?? currentVoiceGuild(client),
-    channelId: newChannelId
+  const fromChannelId = currentVoiceChannel(client, guildId);
+  trackedVoice.set(voiceKey(id, guildId), {
+    guildId,
+    channelId: newChannelId,
+    // Arrival in a new channel restarts the join grace; a stay
+    // decision for the channel we already sit in keeps it.
+    joinedAt: fromChannelId === newChannelId
+      ? voiceJoinedAt(client, guildId) ?? now : now
   });
   try {
     if (conn.joinConfig) {
@@ -504,60 +709,105 @@ export function noteExternalVoiceMove(client, {
       if (guildId) conn.joinConfig.guildId = guildId;
     }
   } catch { /* joinConfig frozen: tracked state still wins */ }
-  const ears = listening.get(id);
+  const ears = listening.get(voiceKey(id, guildId));
   if (ears) {
     ears.channelId = newChannelId;
     if (guildId) ears.guildId = guildId;
   }
+  if (fromChannelId === newChannelId) {
+    // Already sitting there (own join event / adopted external
+    // temp): staying means doing nothing, not a rejoin flicker.
+    return { ...decision, fromChannelId, channelId: newChannelId };
+  }
   try {
     conn.rejoin?.({
       channelId: newChannelId,
-      selfMute: voiceStates.get(id)?.muted ?? false,
-      selfDeaf: voiceStates.get(id)?.deafened ?? false
+      selfMute: voiceStates.get(voiceKey(id, guildId))?.muted ?? false,
+      selfDeaf: voiceStates.get(voiceKey(id, guildId))?.deafened ?? false
     });
   } catch (e) { log.warn('voice move rejoin', e.message); }
   log.info('voice', `${id} moved ${fromChannelId ?? '?'} -> ${newChannelId}, staying`);
   return { ...decision, fromChannelId, channelId: newChannelId };
 }
 
-// Where a bot's ears are attached right now (follows moves).
-export const listeningChannelOf = (client) =>
-  client?.user?.id ? listening.get(client.user.id)?.channelId ?? null : null;
+// Where a bot's ears are attached in a guild (follows moves).
+export const listeningChannelOf = (client, guildId = null) => {
+  if (!client?.user?.id) return null;
+  if (guildId) {
+    return listening.get(voiceKey(client.user.id, guildId))?.channelId ?? null;
+  }
+  for (const [key, entry] of listening) {
+    if (keyBot(key) === String(client.user.id)) return entry.channelId ?? null;
+  }
+  return null;
+};
 
-export const voiceStateOf = (client) => ({
-  muted: voiceStates.get(client?.user?.id)?.muted ?? false,
-  deafened: voiceStates.get(client?.user?.id)?.deafened ?? false
-});
+export const voiceStateOf = (client, guildId = null) => {
+  const key = client?.user?.id
+    ? voiceKey(client.user.id, guildId ?? voiceSlotsOf(client)[0]?.guildId)
+    : null;
+  return {
+    muted: (key && voiceStates.get(key)?.muted) ?? false,
+    deafened: (key && voiceStates.get(key)?.deafened) ?? false
+  };
+};
 
 // Dashboard mute/deafen toggles: self-mute/self-deafen via the
 // live connection's rejoin (no server-mute permission games).
 // State is remembered so a move/rejoin keeps it; leave() resets.
-export function setVoiceState(client, { muted, deafened } = {}) {
+export function setVoiceState(client, { muted, deafened } = {}, guildId = null) {
   if (!client?.user?.id) return null;
-  const conn = connections.get(client.user.id);
+  const gid = guildId ?? voiceSlotsOf(client)[0]?.guildId ?? null;
+  const conn = connectionFor(client, gid);
   if (!conn) return null;
   const next = {
     muted: muted === undefined
-      ? voiceStateOf(client).muted : Boolean(muted),
+      ? voiceStateOf(client, gid).muted : Boolean(muted),
     deafened: deafened === undefined
-      ? voiceStateOf(client).deafened : Boolean(deafened)
+      ? voiceStateOf(client, gid).deafened : Boolean(deafened)
   };
-  voiceStates.set(client.user.id, next);
+  voiceStates.set(voiceKey(client.user.id, gid), next);
   try {
     conn.rejoin({ selfMute: next.muted, selfDeaf: next.deafened });
   } catch (e) { log.warn('voice state', e.message); }
   return next;
 }
 
-export function leave(client) {
+// Every VC leave carries a reason into events/logs (!logs +
+// dashboard Logs): explicit, owner-leave, dashboard-leave, sleep,
+// quiet, blacklisted, channel-not-allowed, unapproved-server,
+// jtc-temp-empty, empty-vc, autojoin-over-max, group-vc-empty,
+// removed-from-voice / connection-disconnected (external kick —
+// Bleed lock/limit, mod disconnect, network), kill, asked-to-leave.
+export function leave(client, reason = 'explicit', guildId = null) {
   if (!client?.user?.id) return;
-  const q = queues.get(client.user.id);
-  if (q) q.items.length = 0; // no ghost speech after leaving
-  unlisten(client);
-  connections.get(client.user.id)?.destroy();
-  connections.delete(client.user.id);
-  trackedVoice.delete(client.user.id);
-  voiceStates.delete(client.user.id);
+  const guildIds = guildId ? [guildId]
+    : voiceSlotsOf(client).map((slot) => slot.guildId);
+  for (const gid of guildIds) {
+    const key = voiceKey(client.user.id, gid);
+    const wasConnected = connections.has(key) || trackedVoice.has(key);
+    if (!wasConnected) continue;
+    const channelId = currentVoiceChannel(client, gid);
+    const q = queues.get(key);
+    if (q) q.items.length = 0; // no ghost speech after leaving
+    unlisten(client, gid);
+    connections.get(key)?.destroy();
+    connections.delete(key);
+    trackedVoice.delete(key);
+    voiceStates.delete(key);
+    lastVcLeaves.set(key, {
+      reason, channelId, guildId: gid, at: Date.now()
+    });
+    log.info('vc-leave',
+      `${client.user.id} left ${channelId ?? '?'} in ${gid ?? '?'}: ${reason}`);
+    try {
+      logEvent('vc-leave', {
+        bot: client.jarvis?.label ?? client.user.id,
+        guildId: gid ?? undefined,
+        detail: `${reason} <#${channelId ?? '?'}>`
+      });
+    } catch { /* logging never blocks a leave */ }
+  }
 }
 
 function wav(pcm) {
@@ -772,8 +1022,9 @@ export function registerArmyBotIds(ids = []) {
 }
 
 export const isArmyBotId = (userId) => Boolean(userId) && (
-  armyBotIds.has(String(userId)) || connections.has(String(userId))
-  || [...listening.keys()].includes(String(userId)));
+  armyBotIds.has(String(userId))
+  || [...connections.keys()].some((k) => keyBot(k) === String(userId))
+  || [...listening.keys()].some((k) => keyBot(k) === String(userId)));
 
 // Stamp a speaking interval; returns finish() to close it. Called
 // by drain() around actual TTS playback.
@@ -1129,18 +1380,27 @@ export function listen(client, onUtterance, opts = {}) {
     log.warn('listen requested but prism-media/@discordjs/voice missing — ears stay off');
     return false;
   }
-  const conn = client?.user?.id ? connections.get(client.user.id) : null;
+  // Ears attach per bot x guild. opts.guildId picks the slot;
+  // without it, the sole connection (ambiguous multi-guild with
+  // no guild named attaches nothing rather than guessing).
+  const slots = client?.user?.id ? voiceSlotsOf(client) : [];
+  const slot = (opts.guildId
+    && slots.find((x) => x.guildId === opts.guildId))
+    || (slots.length === 1 ? slots[0] : null);
+  const conn = slot?.conn ?? null;
   if (!conn) return false;
-  const existing = listening.get(client.user.id);
+  const key = voiceKey(client.user.id, slot.guildId);
+  const existing = listening.get(key);
   if (existing?.conn === conn) {
-    existing.channelId = currentVoiceChannel(client) ?? existing.channelId;
-    existing.guildId = currentVoiceGuild(client) ?? existing.guildId;
+    existing.channelId = currentVoiceChannel(client, slot.guildId)
+      ?? existing.channelId;
+    existing.guildId = slot.guildId;
     existing.onUtterance = onUtterance;
     existing.opts = opts;
     existing.bot = opts.bot ?? existing.bot;
     return true;
   }
-  if (existing) unlisten(client);
+  if (existing) unlisten(client, slot.guildId);
 
   const entry = {
     conn, onUtterance, opts,
@@ -1239,7 +1499,7 @@ export function listen(client, onUtterance, opts = {}) {
     else setTimeout(begin, 350).unref?.();
   };
   conn.receiver.speaking.on('start', entry.onStart);
-  listening.set(client.user.id, entry);
+  listening.set(key, entry);
   return true;
 }
 
@@ -1299,15 +1559,20 @@ export async function processVoiceUtterance({
   if (!queued.queued) drop('queue-full', userId);
 }
 
-export function unlisten(client) {
+export function unlisten(client, guildId = null) {
   const id = client?.user?.id;
   if (!id) return;
-  const entry = listening.get(id);
-  if (!entry) return;
-  entry.conn.receiver.speaking.off?.('start', entry.onStart);
-  entry.active.clear();
-  listening.delete(id);
+  const keys = guildId ? [voiceKey(id, guildId)]
+    : [...listening.keys()].filter((k) => keyBot(k) === String(id));
+  for (const key of keys) {
+    const entry = listening.get(key);
+    if (!entry) continue;
+    entry.conn.receiver.speaking.off?.('start', entry.onStart);
+    entry.active.clear();
+    listening.delete(key);
+  }
 }
 
 export const listenerCount = () => listening.size;
-export const attachedListenerIds = () => [...listening.keys()];
+export const attachedListenerIds = () =>
+  [...new Set([...listening.keys()].map(keyBot))];

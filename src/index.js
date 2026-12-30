@@ -10,14 +10,15 @@ import { config, log, setStats, startHealth } from './core.js';
 import { initLogging, logEvent, recentLogs } from './logging.js';
 import { drainStoreRecoveryEvents, store, unseal } from './store.js';
 import {
-  attachEars, detachEars, kill, killAll, live, refreshBotIdentity,
-  setGuildJoinPromptHook, spawn, spawnAll
+  attachEars, detachEars, humansInVc, kill, killAll, live,
+  refreshBotIdentity, setGuildJoinPromptHook, spawn, spawnAll
 } from './army.js';
 import {
-  connections, currentVoiceChannel, currentVoiceGuild, join, leave,
+  connections, currentVoiceChannel, hasVoiceConnection, join, leave,
   registerArmyBotIds, setVoiceState, speak, voiceProfileForBot,
-  voiceStateOf
+  voiceSlotsOf, voiceStateOf
 } from './voice.js';
+import { adoptExternalTemp, externalTemps } from './jtc.js';
 import {
   enforceVoiceAllowlist, followers, handleAikeyInteraction,
   handleAikeyModal, handleMybotInteraction, handleMybotModal,
@@ -111,17 +112,17 @@ const mother = new Client({
 chatNs.setVoicePresenceProvider?.(() => {
   const out = [];
   for (const [botId, client] of live.entries()) {
-    const conn = client?.user?.id ? connections.get(client.user.id) : null;
-    const channelId = conn?.joinConfig?.channelId ?? null;
-    const guildId = conn?.joinConfig?.guildId ?? null;
-    if (!channelId || !guildId) continue;
-    const channel = mother.guilds.cache.get(guildId)
-      ?.channels?.cache?.get(channelId);
-    const humans = channel?.members
-      ? [...channel.members.values()]
-        .filter((m) => !m.user?.bot).map((m) => m.id)
-      : [];
-    out.push({ botId, guildId, channelId, humans });
+    for (const slot of voiceSlotsOf(client)) {
+      const { guildId, channelId } = slot;
+      if (!channelId || !guildId) continue;
+      const guild = mother.guilds.cache.get(guildId);
+      const channel = guild?.channels?.cache?.get(channelId);
+      const humans = channel?.members
+        ? [...channel.members.values()]
+          .filter((m) => !m.user?.bot).map((m) => m.id)
+        : [];
+      out.push({ botId, guildId, channelId, humans });
+    }
   }
   return out;
 });
@@ -363,7 +364,18 @@ function dashVcGate(guildId, channelId = null) {
     return { error: 'that is not a voice channel in that server' };
   }
   if (!voiceGate(state, String(guildId), String(channelId))) {
-    return { error: 'that vc is blacklisted / not on the allowlist' };
+    // Owner dashboard join into someone else's J2C temp (Bleed
+    // voicemaster) with a human present is allowed; blacklist is not.
+    const guild = mother.guilds.cache.get(String(guildId));
+    const hard = isBlacklisted(
+      state.guilds?.[String(guildId)]?.channelAccess, String(channelId));
+    if (hard || (humansInVc(guild, String(channelId)) === 0
+      && !externalTemps.has(String(channelId)))) {
+      return { error: 'that vc is blacklisted / not on the allowlist' };
+    }
+    adoptExternalTemp({
+      channelId: String(channelId), guildId: String(guildId)
+    });
   }
   return { channel };
 }
@@ -400,8 +412,8 @@ async function dashVcJoin({ guildId, channelId, botIds, group }) {
   for (const { rec, client } of targets.list) {
     try {
       wakeBot(rec);
-      await join(client, String(channelId));
-      if (rec.listener) attachEars(client, rec);
+      await join(client, String(channelId), { summonedByOwner: true });
+      if (rec.listener) attachEars(client, rec, String(guildId));
       joined.push(rec.label);
       logEvent('vc-join', { bot: rec.label,
         detail: `#${gate.channel.name} (dashboard)` });
@@ -532,7 +544,7 @@ const dashboardActions = {
     saveState();
     refresh();
     const inVoice = connections.size;
-    for (const client of live.values()) leave(client);
+    for (const client of live.values()) leave(client, 'quiet');
     return {
       ok: true,
       data: { quiet: true, sessions, convos, following, silenced, inVoice }
@@ -582,11 +594,16 @@ const dashboardActions = {
     if (!client) return dashFail(`${rec.label} is offline`);
     wakeBot(rec);
     if (channel.isVoiceBased?.()) {
-      if (!voiceGate(state, channel.guildId, channel.id)) {
+      if (!voiceGate(state, channel.guildId, channel.id)
+        && (isBlacklisted(state.guilds?.[channel.guildId]?.channelAccess,
+          channel.id)
+          || humansInVc(mother.guilds.cache.get(channel.guildId),
+            channel.id) === 0)) {
         return dashFail('that vc is not on the allowlist');
       }
-      await join(client, channel.id);
-      if (rec.listener) attachEars(client, rec);
+      adoptExternalTemp({ channelId: channel.id, guildId: channel.guildId });
+      await join(client, channel.id, { summonedByOwner: true });
+      if (rec.listener) attachEars(client, rec, channel.guildId);
       return { ok: true, data: { bot: rec.label, channel: channel.name } };
     }
     if (!channel.isTextBased?.()) return dashFail('unknown channel type');
@@ -612,8 +629,8 @@ const dashboardActions = {
     if (targets.error) return dashFail(targets.error);
     const left = [];
     for (const { rec, client } of targets.list) {
-      if (currentVoiceGuild(client) !== String(guildId)) continue;
-      leave(client);
+      if (!hasVoiceConnection(client, String(guildId))) continue;
+      leave(client, 'dashboard-leave', String(guildId));
       left.push(rec.label);
     }
     logEvent('vc-leave', { detail: `${left.length} bot(s) left voice` });
@@ -630,8 +647,8 @@ const dashboardActions = {
     if (targets.error) return dashFail(targets.error);
     const changed = [];
     for (const { rec, client } of targets.list) {
-      if (currentVoiceGuild(client) !== String(guildId)) continue;
-      if (setVoiceState(client, { muted, deafened })) {
+      if (!hasVoiceConnection(client, String(guildId))) continue;
+      if (setVoiceState(client, { muted, deafened }, String(guildId))) {
         changed.push(rec.label);
       }
     }
@@ -652,9 +669,9 @@ const dashboardActions = {
       return dashFail(`${rec.label} is not in that server`);
     }
     wakeBot(rec);
-    if (currentVoiceChannel(client) !== String(channelId)) {
-      await join(client, String(channelId));
-      if (rec.listener) attachEars(client, rec);
+    if (currentVoiceChannel(client, String(guildId)) !== String(channelId)) {
+      await join(client, String(channelId), { summonedByOwner: true });
+      if (rec.listener) attachEars(client, rec, String(guildId));
     }
     const line = String(text ?? '').trim().slice(0, 200)
       || `yo, ${rec.displayName ?? rec.label} here. voice check`;
@@ -1302,17 +1319,19 @@ const dashboardAdapter = createDashboardAdapter({
   botAvatar: (rec) => live.get(rec.id)?.user
     ?.displayAvatarURL({ size: 128 }) ?? rec.customAvatarUrl ?? null,
   inVoiceIds: () => new Set([...live.entries()]
-    .filter(([, client]) => client?.user?.id
-      && connections.has(client.user.id))
+    .filter(([, client]) => hasVoiceConnection(client))
     .map(([id]) => id)),
+  // Every guild slot the bot holds (multi-server occupants).
   voiceStateOf: (rec) => {
     const client = live.get(rec.id);
-    if (!client?.user?.id || !connections.has(client.user.id)) return null;
-    return {
-      channelId: currentVoiceChannel(client),
-      guildId: currentVoiceGuild(client),
-      ...voiceStateOf(client)
-    };
+    const slots = voiceSlotsOf(client);
+    if (!slots.length) return null;
+    const states = slots.map((slot) => ({
+      channelId: slot.channelId,
+      guildId: slot.guildId,
+      ...voiceStateOf(client, slot.guildId)
+    }));
+    return { ...states[0], states };
   },
   logs: recentLogs,
   save: saveState,
@@ -1330,7 +1349,7 @@ const dashboardAdapter = createDashboardAdapter({
       const client = live.get(rec.id);
       if (client) {
         if (!entry.listener) detachEars(client);
-        else if (connections.has(client.user.id)) attachEars(client, rec);
+        else if (hasVoiceConnection(client)) attachEars(client, rec);
       }
     }
   }
@@ -1693,13 +1712,16 @@ mother.on(Events.InteractionCreate, async (i) => {
       const ch = i.member?.voice?.channel;
       if (!rec || !live.has(rec.id)) return i.editReply(slashReply('no such live bot.'));
       if (!ch) return i.editReply(slashReply('join a voice channel first.'));
-      if (!voiceGate(state, i.guildId, ch.id)) {
+      if (!voiceGate(state, i.guildId, ch.id)
+        && (isBlacklisted(state.guilds?.[i.guildId]?.channelAccess, ch.id)
+          || humansInVc(i.guild, ch.id) === 0)) {
         return i.editReply(slashReply('that vc is not on the allowlist.'));
       }
+      adoptExternalTemp({ channelId: ch.id, guildId: i.guildId });
       const c = live.get(rec.id);
       wakeBot(rec);
-      await join(c, ch.id);
-      if (rec.listener) attachEars(c, rec);
+      await join(c, ch.id, { summonedByOwner: true });
+      if (rec.listener) attachEars(c, rec, i.guildId);
       return i.editReply(slashReply(`${rec.label} summoned.`));
     }
 
@@ -1956,8 +1978,7 @@ function hostBotIn(guildId, channelId) {
   const present = [...live.entries()]
     .map(([id, client]) => ({ id, client, rec: store.byId(id) }))
     .filter(({ id, client, rec }) => rec?.enabled && awake.has(id)
-      && connections.get(client.user.id)?.joinConfig.channelId === channelId
-      && connections.get(client.user.id)?.joinConfig.guildId === guildId);
+      && currentVoiceChannel(client, guildId) === channelId);
   if (!present.length) return null;
   const leaderIds = new Set(listGroups(state)
     .filter((g) => !g.guildId || g.guildId === guildId)

@@ -18,6 +18,45 @@ export const JTC_MAX_TEMPS_PER_GUILD = 5;
 // autopilot/dashboard can tell a temp VC from a random channel
 // without a circular import.
 export const jtcTemps = new Map();
+
+// Temps WE did not create — Bleed voicemaster and friends
+// ("1umk's channel"). Adopted when a bot lands in one with a
+// human present: our JTC cleanup never deletes them, empty /
+// allowlist-miss rules never evict a bot from them while a human
+// is there, and moves inside them are followed. Keyed by
+// channelId (snowflakes are global); entries carry guildId so
+// every rule stays scoped per guild.
+// channelId -> {channelId, guildId, ownerId, adoptedAt, lastHumanAt}
+export const externalTemps = new Map();
+
+export function adoptExternalTemp({ channelId, guildId, ownerId = null,
+  now = Date.now() } = {}) {
+  if (!channelId || !guildId) return null;
+  const existing = externalTemps.get(channelId);
+  if (existing) {
+    existing.lastHumanAt = now;
+    if (ownerId && !existing.ownerId) existing.ownerId = ownerId;
+    return existing;
+  }
+  const entry = {
+    channelId, guildId, ownerId, adoptedAt: now, lastHumanAt: now
+  };
+  externalTemps.set(channelId, entry);
+  return entry;
+}
+
+// Name/shape heuristic for another system's temp VC. Adoption
+// does not require this (human-present is enough); it only
+// labels/logs and lets doctor explain what a channel probably is.
+export function looksLikeExternalTemp({ name = null, createdTimestamp = null,
+  now = Date.now() } = {}) {
+  if (name && /['’]s\s+(channel|vc|room|voice)$/i.test(String(name).trim())) {
+    return true;
+  }
+  return Boolean(createdTimestamp
+    && now - createdTimestamp < 15 * 60_000
+    && name && /['’]s\b/.test(String(name)));
+}
 export const JTC_DEFAULT_MIN = 3;
 export const JTC_DEFAULT_MAX = 5;
 
@@ -210,13 +249,21 @@ export function selectGroup(candidates, {
 // Returns {action:'create'|'cleanup'|'move-existing'|'none', ...}
 export function jtcDecision({
   config, temps = [], guildId, userId, isBot = false,
-  oldChannelId = null, newChannelId = null, humansInOld = null
+  oldChannelId = null, newChannelId = null, humansInOld = null,
+  now = Date.now(), graceMs = 2 * 60_000
 } = {}) {
   const list = temps instanceof Map ? [...temps.values()] : [...temps];
   // Cleanup first: someone left a temp channel and no humans remain.
+  // Only temps WE created are ever in this registry, so external
+  // (Bleed voicemaster) temps are never cleaned up by us. A temp
+  // younger than the join grace is never cleaned either: the owner
+  // may still be mid-move into it and member caches lag.
   const oldTemp = oldChannelId
     ? list.find((t) => t.channelId === oldChannelId) : null;
   if (oldTemp && oldChannelId !== newChannelId && humansInOld === 0) {
+    if (oldTemp.createdAt && now - oldTemp.createdAt < graceMs) {
+      return { action: 'none', reason: 'temp-grace', temp: oldTemp };
+    }
     return { action: 'cleanup', temp: oldTemp };
   }
   if (isBot || !config?.channelId || newChannelId !== config.channelId) {

@@ -704,7 +704,7 @@ export function createDashboardAdapter({
     const stats = statsToday();
     return {
       meta: {
-        version: process.env.npm_package_version || '3.7.8',
+        version: process.env.npm_package_version || '3.7.9',
         uptimeSec: Math.floor(process.uptime())
       },
       servers: serverList,
@@ -765,7 +765,14 @@ export function createDashboardAdapter({
               voiceChannelId: vs?.channelId ?? null,
               voiceGuildId: vs?.guildId ?? null,
               voiceMuted: Boolean(vs?.muted),
-              voiceDeafened: Boolean(vs?.deafened)
+              voiceDeafened: Boolean(vs?.deafened),
+              // Multi-server: one entry per guild VC slot.
+              voiceStates: (vs?.states ?? (vs ? [vs] : [])).map((x) => ({
+                channelId: x.channelId ?? null,
+                guildId: x.guildId ?? null,
+                muted: Boolean(x.muted),
+                deafened: Boolean(x.deafened)
+              }))
             };
           })(),
           personality: {

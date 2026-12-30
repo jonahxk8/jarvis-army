@@ -20,10 +20,12 @@ import {
 import { store } from './store.js';
 import { attachEars, live } from './army.js';
 import {
-  connections, currentVoiceChannel, currentVoiceGuild, join, leave,
-  speak, voiceProfileForBot
+  currentVoiceChannel, hasVoiceConnection, inVoiceGrace, join,
+  leave, speak, voiceProfileForBot, voiceSlotsOf
 } from './voice.js';
-import { jtcTemps, normalizeJtc } from './jtc.js';
+import { adoptExternalTemp, externalTemps, jtcTemps, normalizeJtc }
+  from './jtc.js';
+import { isBlacklisted } from './channels.js';
 import {
   contextStore, greetingRecentlyAnswered, humanActive, isBusy,
   isLightTouchText, lastHumanTopic, revivalTick, runConvo, sendAsBot,
@@ -338,8 +340,22 @@ function voiceChannelsOf(guild) {
     .filter((ch) => ch?.members && (ch.isVoiceBased?.()
       || ch.type === 2 || ch.type === 13));
 }
-const humansIn = (channel) => [...(channel?.members?.values() ?? [])]
-  .filter((m) => !m.user?.bot);
+const humansIn = (channel) => {
+  const byId = new Map();
+  for (const m of channel?.members?.values?.() ?? []) {
+    if (!m.user?.bot) byId.set(m.id, m);
+  }
+  // Voice-state cache union: channel.members can lag an external
+  // temp move; the temp owner must count as present.
+  const guild = channel?.guild ?? null;
+  for (const vs of guild?.voiceStates?.cache?.values?.() ?? []) {
+    if (vs.channelId === channel?.id && vs.member
+      && !vs.member.user?.bot) byId.set(vs.id, vs.member);
+  }
+  return [...byId.values()];
+};
+const voiceBlacklisted = (guildId, channelId) => isBlacklisted(
+  state.guilds?.[guildId]?.channelAccess, channelId);
 
 // Signals for one guild, approximated from what the runtime can see:
 // contextStore (distinct human speakers / human messages), voice
@@ -465,10 +481,20 @@ async function tick() {
     if (!ch) continue;
     const members = awakeEntries(g.guildId);
     const here = members.filter(({ client }) =>
-      connections.get(client.user.id)?.joinConfig.channelId === g.channelId);
+      currentVoiceChannel(client, g.guildId) === g.channelId);
     if (!voiceGate(state, g.guildId, g.channelId)) {
-      // Allowlist wins over a stale autojoin config: bots leave.
-      for (const { client } of here) leave(client);
+      // Blacklist/unapproved wins over a stale autojoin config.
+      // Allowlist-miss alone never evicts with a human present or
+      // inside join grace (external temp protection).
+      const hard = !guildApproved(state, g.guildId)
+        || voiceBlacklisted(g.guildId, g.channelId);
+      if (hard || (humansIn(ch).length === 0)) {
+        for (const { client } of here) {
+          if (!hard && inVoiceGrace(client, Date.now(), g.guildId)) continue;
+          leave(client, hard ? 'blacklisted' : 'channel-not-allowed',
+            g.guildId);
+        }
+      }
       continue;
     }
     const min = g.min ?? 3;
@@ -477,7 +503,8 @@ async function tick() {
       const group = listGroups(state).find((grp) =>
         grp.settings?.vcChannelId === g.channelId
         && (!grp.guildId || grp.guildId === g.guildId));
-      let picks = members.filter(({ client }) => !connections.has(client.user.id));
+      let picks = members.filter(({ client }) =>
+        !hasVoiceConnection(client, g.guildId));
       if (group) {
         picks = orderByLeader(group, picks);
       } else {
@@ -492,15 +519,20 @@ async function tick() {
       for (const entry of picks.slice(0, min - here.length)) {
         const joined = await join(entry.client, g.channelId)
           .then(() => true).catch(() => false);
-        if (joined && entry.rec.listener) attachEars(entry.client, entry.rec);
+        if (joined && entry.rec.listener) {
+          attachEars(entry.client, entry.rec, g.guildId);
+        }
         if (joined) markActivityFor([entry.rec], 'vc', 10 * 60_000);
         await sleep(1100);
       }
     } else if (here.length > max) {
-      const excess = [...here].sort(() => Math.random() - 0.5)
+      // Never excess-evict a bot inside its join grace.
+      const excess = [...here]
+        .filter(({ client }) => !inVoiceGrace(client, Date.now(), g.guildId))
+        .sort(() => Math.random() - 0.5)
         .slice(0, here.length - max);
       for (const { client } of excess) {
-        leave(client);
+        leave(client, 'autojoin-over-max', g.guildId);
         await sleep(600);
       }
     }
@@ -631,17 +663,28 @@ async function groupAutomationTick() {
           ...vcOrder(state, castOrder.slice(1))].filter(Boolean);
         for (const entry of joinOrder) {
           if (!entry.client.guilds.cache.has(channel.guildId)) continue;
-          if (connections.has(entry.client.user.id)) continue;
+          if (hasVoiceConnection(entry.client, channel.guildId)) continue;
           const joined = await join(entry.client, channel.id)
             .then(() => true).catch(() => false);
-          if (joined && entry.rec.listener) attachEars(entry.client, entry.rec);
+          if (joined && entry.rec.listener) {
+            attachEars(entry.client, entry.rec, channel.guildId);
+          }
           if (joined) markActivityFor([entry.rec], 'group', 10 * 60_000);
           await sleep(900);
         }
       } else if (!allowed || humans === 0) {
         for (const entry of castOrder) {
-          if (connections.get(entry.client.user.id)?.joinConfig.channelId
-            === channel.id) leave(entry.client);
+          if (currentVoiceChannel(entry.client, channel.guildId)
+            !== channel.id) continue;
+          // Grace + human-present protection, scoped to this guild.
+          if (humans > 0 && !voiceBlacklisted(channel.guildId, channel.id)) {
+            continue;
+          }
+          if (inVoiceGrace(entry.client, Date.now(), channel.guildId)
+            && !voiceBlacklisted(channel.guildId, channel.id)) continue;
+          leave(entry.client,
+            humans === 0 ? 'group-vc-empty' : 'channel-not-allowed',
+            channel.guildId);
         }
       }
     }
@@ -706,7 +749,7 @@ async function executeIntervention(guild, channel, kind, signals, now) {
       if (!vc) { executed = 'question'; lines = [{ entry: lead, text: opener('question').text }]; break; }
       lines = [{ entry: lead, text: opener('vc-invite', { vcName: vc.name }).text }];
       const inVc = cast.find((e) =>
-        connections.get(e.client.user.id)?.joinConfig.channelId === vc.id);
+        currentVoiceChannel(e.client, guild.id) === vc.id);
       if (inVc && inVc.id !== lead.id) {
         lines.push({ entry: inVc, text: 'im already in there. its fine' });
       }
@@ -1331,40 +1374,62 @@ async function vcSocialTick() {
     .map(([id, client]) => ({ id, client, rec: store.byId(id) }))
     .filter((e) => e.rec);
 
-  // Leave disallowed VCs immediately; leave long-empty VCs (except
-  // the configured autojoin channel, which is meant to hold bots).
+  // Per bot x guild slot: leave blacklisted/unapproved VCs
+  // immediately; leave long-empty VCs (except the configured
+  // autojoin channel, which is meant to hold bots). A mere
+  // allowlist miss NEVER evicts while a human is present or
+  // inside join grace — that is someone else's J2C temp (Bleed
+  // voicemaster), adopted instead. Our JTC temps inherit lobby
+  // allowance; external temps are never cleaned up by us.
   for (const entry of allEntries) {
-    const conn = connections.get(entry.client.user.id);
-    if (!conn) continue;
-    // Tracked state follows external moves; joinConfig may lag.
-    const channelId = currentVoiceChannel(entry.client);
-    const guildId = currentVoiceGuild(entry.client);
-    if (!channelId || !guildId) continue;
-    const guild = mother.guilds.cache.get(guildId);
-    const channel = guild?.channels.cache.get(channelId);
-    const key = `${entry.id}:${channelId}`;
-    // JTC temps inherit their lobby's allowance.
-    const tempLobbyId = jtcTemps.has(channelId)
-      ? normalizeJtc(guildCfg(guildId).jtc)?.channelId : null;
-    const allowedHere = voiceGate(state, guildId, channelId)
-      || (tempLobbyId && voiceGate(state, guildId, tempLobbyId));
-    if (guild && !allowedHere) {
-      leave(entry.client);
-      emptyVcSince.delete(key);
-      continue;
-    }
-    if (!channel) continue;
-    const humans = humansIn(channel).length;
-    const isAutoJoin = guildCfg(guildId).autoJoin?.channelId === channelId;
-    if (humans === 0 && !isAutoJoin) {
-      const since = emptyVcSince.get(key) ?? now;
-      emptyVcSince.set(key, since);
-      if (now - since > 10 * 60_000) {
-        leave(entry.client);
+    for (const slot of voiceSlotsOf(entry.client)) {
+      const channelId = slot.channelId;
+      const guildId = slot.guildId;
+      if (!channelId || !guildId) continue;
+      const guild = mother.guilds.cache.get(guildId);
+      const channel = guild?.channels.cache.get(channelId);
+      const key = `${entry.id}:${guildId}:${channelId}`;
+      const tempLobbyId = jtcTemps.has(channelId)
+        ? normalizeJtc(guildCfg(guildId).jtc)?.channelId : null;
+      const allowedHere = voiceGate(state, guildId, channelId)
+        || (tempLobbyId && voiceGate(state, guildId, tempLobbyId));
+      const humans = channel ? humansIn(channel).length : 0;
+      if (guild && !allowedHere) {
+        if (!guildApproved(state, guildId)) {
+          leave(entry.client, 'unapproved-server', guildId);
+          emptyVcSince.delete(key);
+          continue;
+        }
+        if (voiceBlacklisted(guildId, channelId)) {
+          leave(entry.client, 'blacklisted', guildId);
+          emptyVcSince.delete(key);
+          continue;
+        }
+        if (humans > 0) {
+          adoptExternalTemp({ channelId, guildId });
+        } else if (!externalTemps.has(channelId)
+          && !inVoiceGrace(entry.client, now, guildId)) {
+          leave(entry.client, 'channel-not-allowed', guildId);
+          emptyVcSince.delete(key);
+          continue;
+        }
+      }
+      if (!channel) continue;
+      const isAutoJoin = guildCfg(guildId).autoJoin?.channelId === channelId;
+      if (humans === 0 && !isAutoJoin
+        && !inVoiceGrace(entry.client, now, guildId)) {
+        const since = emptyVcSince.get(key) ?? now;
+        emptyVcSince.set(key, since);
+        if (now - since > 10 * 60_000) {
+          leave(entry.client, 'empty-vc', guildId);
+          emptyVcSince.delete(key);
+          if (externalTemps.has(channelId)) {
+            externalTemps.delete(channelId);
+          }
+        }
+      } else {
         emptyVcSince.delete(key);
       }
-    } else {
-      emptyVcSince.delete(key);
     }
   }
   if (!hoursOk || !systemEnabled(state, 'voiceLife')) return;
@@ -1379,7 +1444,7 @@ async function vcSocialTick() {
       for (const ch of vcs) {
         const humans = humansIn(ch);
         const botsHere = entries.filter((e) =>
-          connections.get(e.client.user.id)?.joinConfig.channelId === ch.id);
+          currentVoiceChannel(e.client, guild.id) === ch.id);
         const decision = vcAutoDecision({
           config: vcAuto, humans: humans.length,
           botsHere: botsHere.length,
@@ -1391,7 +1456,7 @@ async function vcSocialTick() {
         if (decision.action !== 'join') continue;
         let picks = entries.filter((e) =>
           e.client.guilds.cache.has(guild.id)
-          && !connections.has(e.client.user.id));
+          && !hasVoiceConnection(e.client, guild.id));
         const squad = listGroups(state).find((grp) =>
           (!grp.guildId || grp.guildId === guild.id)
           && grp.memberIds.some((id) => picks.some((e) => e.id === id)));
@@ -1403,7 +1468,7 @@ async function vcSocialTick() {
           if (!joined) continue;
           joinedAny = true;
           logEvent('vc-join', { bot: entry.rec.label, detail: ch.name });
-          if (entry.rec.listener) attachEars(entry.client, entry.rec);
+          if (entry.rec.listener) attachEars(entry.client, entry.rec, guild.id);
           markActivityFor([entry.rec], 'vc', 10 * 60_000);
           const first = humans[0];
           const name = first?.displayName ?? first?.user?.username;
@@ -1424,7 +1489,7 @@ async function vcSocialTick() {
       if (humans < 2) continue;
       if (now - (vcSilenceAt.get(ch.id) ?? 0) < 25 * 60_000) continue;
       const host = entries.find((e) =>
-        connections.get(e.client.user.id)?.joinConfig.channelId === ch.id);
+        currentVoiceChannel(e.client, guild.id) === ch.id);
       if (!host || Math.random() >= 0.35) continue;
       vcSilenceAt.set(ch.id, now);
       speak(host.client, stripSendDelimiter(vcSilencePrompt()),
@@ -1441,19 +1506,19 @@ async function vcSocialTick() {
       .sort((a, b) => b.humans - a.humans)[0];
     if (!liveVc) continue;
     const botsThere = entries.filter((e) =>
-      connections.get(e.client.user.id)?.joinConfig.channelId === liveVc.ch.id);
+      currentVoiceChannel(e.client, guild.id) === liveVc.ch.id);
     if (botsThere.length >= 3) continue;
     const mover = entries.find((e) => {
       if (!e.client.guilds.cache.has(guild.id)) return false;
-      const conn = connections.get(e.client.user.id);
-      if (!conn) return true; // idle awake bot can pull up
-      if (conn.joinConfig.guildId !== guild.id) return false;
-      if (guildCfg(guild.id).autoJoin?.channelId === conn.joinConfig.channelId) {
+      const hereChannel = currentVoiceChannel(e.client, guild.id);
+      if (!hereChannel) return true; // idle in this guild can pull up
+      if (guildCfg(guild.id).autoJoin?.channelId === hereChannel) {
         return false;
       }
-      const from = guild.channels.cache.get(conn.joinConfig.channelId);
+      if (inVoiceGrace(e.client, now, guild.id)) return false;
+      const from = guild.channels.cache.get(hereChannel);
       return from && humansIn(from).length <= 1
-        && conn.joinConfig.channelId !== liveVc.ch.id;
+        && hereChannel !== liveVc.ch.id;
     });
     if (!mover) continue;
     // Group restriction still applies to the destination.
@@ -1467,7 +1532,7 @@ async function vcSocialTick() {
       .then(() => true).catch(() => false);
     if (!joined) continue;
     vcMoveAt.set(guild.id, now);
-    if (mover.rec.listener) attachEars(mover.client, mover.rec);
+    if (mover.rec.listener) attachEars(mover.client, mover.rec, guild.id);
     markActivityFor([mover.rec], 'vc', 10 * 60_000);
     setTimeout(() => speak(mover.client,
       stripSendDelimiter(pick(['pulled up. what did i miss', 'yo. continue',

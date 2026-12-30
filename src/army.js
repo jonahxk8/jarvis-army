@@ -2,10 +2,13 @@ import { Client, Events, GatewayIntentBits, Partials } from 'discord.js';
 import { config, log } from './core.js';
 import { store } from './store.js';
 import {
-  capSpokenReply, connections, currentVoiceChannel, destroyPlayer,
-  getPlayer, join, leave, listen, registerArmyBotIds, speak, unlisten,
-  voiceProfileForBot
+  capSpokenReply, currentVoiceChannel, destroyPlayer,
+  hasVoiceConnection, join, leave, listen, registerArmyBotIds,
+  speak, unlisten, voiceProfileForBot, voiceSlotsOf
 } from './voice.js';
+import { isBlacklisted } from './channels.js';
+import { adoptExternalTemp, externalTemps } from './jtc.js';
+import { guildApproved } from './whitelist.js';
 import { raiseAlert, resolveAlert } from './alert-sink.js';
 import { maySpeak, think } from './brain.js';
 import {
@@ -51,8 +54,8 @@ onSleepTransition(async (t) => {
   if (!client) return;
   if (t.to === 'asleep') {
     detachEars(client);
-    leave(client);
-  } else if (t.rec.listener && connections.has(client.user?.id)) {
+    leave(client, 'sleep'); // every guild: sleeping bots sit out
+  } else if (t.rec.listener && hasVoiceConnection(client)) {
     attachEars(client, t.rec);
   }
 });
@@ -372,7 +375,6 @@ export async function spawn(rec, retries = 3) {
         // Capture real Discord identity (username / global name /
         // guild nicknames) so "Xo hi" wakes it with no !rename.
         refreshBotIdentity(client, rec);
-        getPlayer(client.user.id);
         live.set(rec.id, client);
         // Scoped own bot: leave any guild that is not its home
         // (added elsewhere while offline, scope changed, ...).
@@ -472,7 +474,7 @@ export function kill(rec) {
   unregisterBot(rec);
   if (!c) return;
   live.delete(rec.id);
-  leave(c); // guards a missing user itself
+  leave(c, 'kill'); // every guild; guards a missing user itself
   if (c.user?.id) destroyPlayer(c.user.id);
   c.destroy();
 }
@@ -493,12 +495,21 @@ export function voiceGuildOf(channelId) {
 export { currentVoiceChannel };
 
 export async function joinAll(channelId, { wake = false } = {}) {
-  // Allowlist wins even for an owner summon-all: if the channel's
-  // guild is known and the channel is not allowed, nobody joins.
+  // Blacklist/unapproved wins even for an owner summon-all. A
+  // mere allowlist miss does not: someone else's J2C temp (Bleed
+  // voicemaster) with the owner/human in it is joinable.
   const guildId = voiceGuildOf(channelId);
   if (guildId && !voiceGate(state, guildId, channelId)) {
-    log.warn(`joinAll refused: ${channelId} is not on the voice allowlist`);
-    return 0;
+    const guild = [...live.values()]
+      .map((c) => c.guilds?.cache?.get(guildId)).find(Boolean);
+    const humans = guild ? humansInVc(guild, channelId) : 0;
+    const hard = !guildApproved(state, guildId)
+      || isBlacklisted(state.guilds?.[guildId]?.channelAccess, channelId);
+    if (hard || (humans === 0 && !externalTemps.has(channelId))) {
+      log.warn(`joinAll refused: ${channelId} is not on the voice allowlist`);
+      return 0;
+    }
+    adoptExternalTemp({ channelId, guildId });
   }
   // Owner explicitly bringing the army in wakes sleepers; autopilot
   // wander-join never does (it filters awake bots itself).
@@ -517,8 +528,8 @@ export async function joinAll(channelId, { wake = false } = {}) {
   let n = 0;
   for (const { client, rec } of entries) {
     try {
-      await join(client, channelId);
-      if (rec.listener) attachEars(client, rec);
+      await join(client, channelId, { summonedByOwner: wake });
+      if (rec.listener) attachEars(client, rec, guildId);
       n++;
     } catch (e) { log.warn(`join ${rec.label}: ${e.message}`); }
     await sleep(config.stagger);
@@ -528,13 +539,55 @@ export async function joinAll(channelId, { wake = false } = {}) {
 
 const soundboardAt = new Map(); // botId -> last soundboard bit
 
-export function attachEars(client, rec) {
-  // Allowlist: no ears in a voice channel the guild has not allowed.
-  const channelId = currentVoiceChannel(client);
-  const guildId = channelId ? voiceGuildOf(channelId) : null;
-  if (guildId && channelId && !voiceGate(state, guildId, channelId)) {
+export function humansInVc(guild, channelId) {
+  if (!guild || !channelId) return 0;
+  const ids = new Set();
+  const channel = guild.channels?.cache?.get(channelId);
+  for (const m of channel?.members?.values?.() ?? []) {
+    if (!m.user?.bot) ids.add(m.id);
+  }
+  for (const vs of guild.voiceStates?.cache?.values?.() ?? []) {
+    if (vs.channelId === channelId && vs.member && !vs.member.user?.bot) {
+      ids.add(vs.id);
+    }
+  }
+  return ids.size;
+}
+
+// Ears may attach in a guild slot when allowlisted, or in an
+// adopted/human-occupied external temp; never blacklisted or in
+// an unapproved server.
+const earsAllowedHere = (client, guildId, channelId) => {
+  if (!guildId || !channelId) return false;
+  if (!guildApproved(state, guildId)) return false;
+  if (isBlacklisted(state.guilds?.[guildId]?.channelAccess, channelId)) {
     return false;
   }
+  if (voiceGate(state, guildId, channelId)) return true;
+  const guild = client.guilds?.cache?.get(guildId) ?? null;
+  if (humansInVc(guild, channelId) > 0) {
+    adoptExternalTemp({ channelId, guildId });
+    return true;
+  }
+  return externalTemps.has(channelId);
+};
+
+// Attach ears per bot x guild slot. With guildId, that slot
+// only; without, every slot the bot currently holds.
+export function attachEars(client, rec, guildId = null) {
+  const slots = voiceSlotsOf(client)
+    .filter((slot) => !guildId || slot.guildId === guildId)
+    .filter((slot) => earsAllowedHere(client, slot.guildId, slot.channelId));
+  let attached = false;
+  for (const slot of slots) {
+    if (attachEarsInGuild(client, rec, slot.guildId, slot.channelId)) {
+      attached = true;
+    }
+  }
+  return attached;
+}
+
+function attachEarsInGuild(client, rec, guildId, channelId) {
   // Routing pool for voice.js: every live bot with identity +
   // in-VC/awake flags, so "zo you there" routes to zo (who answers
   // in zo's own voice) even when another bot transcribed it.
@@ -546,7 +599,7 @@ export function attachEars(client, rec) {
       ?? c?.user?.globalName ?? null,
     nicknamesByGuild: r.nicknamesByGuild ?? {},
     listener: Boolean(r.listener),
-    inChannel: Boolean(c) && currentVoiceChannel(c) === channelId,
+    inChannel: Boolean(c) && currentVoiceChannel(c, guildId) === channelId,
     awake: !isAsleep(r.id)
   });
   return listen(client, async ({
@@ -554,7 +607,7 @@ export function attachEars(client, rec) {
     channelId: heardIn, guildId: heardGuild
   }) => {
     const gid = heardGuild ?? (heardIn ? voiceGuildOf(heardIn) : null);
-    if (gid && heardIn && !voiceGate(state, gid, heardIn)) return;
+    if (gid && heardIn && !earsAllowedHere(client, gid, heardIn)) return;
     // Who answers: the routed target when it is another live bot
     // in this VC (think + speak as THAT bot, its voice profile);
     // otherwise the listening bot whose handler ran.
@@ -565,7 +618,7 @@ export function attachEars(client, rec) {
       const targetClient = live.get(targetId);
       const targetRec = store.byId(targetId);
       if (targetClient && targetRec
-        && currentVoiceChannel(targetClient) === heardIn
+        && currentVoiceChannel(targetClient, gid) === heardIn
         && !isAsleep(targetId)) {
         speakClient = targetClient;
         speakRec = targetRec;
@@ -600,7 +653,7 @@ export function attachEars(client, rec) {
       if (gameKind && systemEnabled(state, 'voiceLife')) {
         const cast = [speaker,
           ...[...live.values()]
-            .filter((c) => currentVoiceChannel(c) === heardIn)
+            .filter((c) => currentVoiceChannel(c, gid) === heardIn)
             .map((c) => store.byId(c.jarvis?.id)?.label).filter(Boolean)];
         for (const line of voiceGameLines(gameKind, cast).slice(0, 3)) {
           speak(speakClient, line, voiceProfileForBot(speakRec),
@@ -645,7 +698,7 @@ export function attachEars(client, rec) {
       for (const [id, other] of live) {
         if (chimed >= 2) break;
         if (id === speakRec.id) continue;
-        if (currentVoiceChannel(other) !== heardIn) continue;
+        if (currentVoiceChannel(other, gid) !== heardIn) continue;
         const orec = store.byId(id);
         if (!orec || isAsleep(id)) continue;
         if (!orec.listener && Math.random() > 0.35) continue;
@@ -667,8 +720,10 @@ export function attachEars(client, rec) {
         return r ? botMeta(r, c) : null;
       })
       .filter(Boolean),
-    isAwake: (bot) => !isAsleep(bot?.id ?? rec.id)
+    isAwake: (bot) => !isAsleep(bot?.id ?? rec.id),
+    guildId
   });
 }
 
-export const detachEars = (client) => unlisten(client);
+export const detachEars = (client, guildId = null) =>
+  unlisten(client, guildId);

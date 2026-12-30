@@ -1,6 +1,6 @@
 # jarvis-army
 
-**v3.7.8** — one "mother" Discord bot that commands a pool of other
+**v3.7.9** — one "mother" Discord bot that commands a pool of other
 bots: the army. Every army bot runs the JARVIS persona
 (`persona/jarvis.md`) — normal group-chat voice, not a butler — with
 its own label, voice pitch, and a real personality (one of 12
@@ -29,6 +29,40 @@ Voice rule, hard: dry, short, lowercase-ish, a little mean, funny
 because understated and specific. No brand-account energy, no
 motivational poster lines, no forced meme-speak, no emoji spam.
 `test/corny.test.js` audits every line bank against that rule.
+
+## What's new in v3.7.9 — multi-server voice + external J2C temps
+
+- **Voice is per bot x per server:** connections, tracked
+  channel, ears, TTS player/queue, mute/deafen and dashboard
+  occupants are all keyed by guild. A bot can sit in a VC in
+  server A and server B at once; joining, moving, leaving or
+  empty-channel rules in one never touch the other. (Before,
+  one slot per bot meant joining B disconnected A.)
+- **Someone else's join-to-create temp works** (Bleed
+  voicemaster "1umk's channel" etc.): external temps are adopted
+  when a bot lands in one with a human present. Our JTC cleanup
+  never deletes them, and allowlist-miss / empty rules never
+  evict a bot from them while a human is there. Owner summon
+  (`!summon`, `!jvc`, vcfollow, dashboard, "join vc") can bring
+  bots into them; blacklist and unapproved servers still refuse.
+- **Join grace:** no empty/disallowed eviction in the first
+  2 minutes after a bot lands in a VC, and our own JTC temps
+  younger than that are never cleaned up (owner mid-move).
+- **Kicked bots rejoin once:** if an external system
+  disconnects an owner-summoned bot while a human is still
+  there, it rejoins once after 3s; a second kick is respected.
+- **Every VC leave logs its reason** (`!logs` / dashboard
+  Logs): `blacklisted`, `channel-not-allowed`, `empty-vc`,
+  `jtc-temp-empty`, `removed-from-voice` (external kick),
+  `dashboard-leave`, `sleep`, `quiet`, etc.
+- **Bleed voicemaster settings that still kick bots:** locking
+  the temp (`voicemaster lock` / deny Connect for @everyone),
+  a user limit at/below current occupants, hiding/ghosting the
+  channel from the bot roles, or the temp owner disconnecting
+  members. If bots keep getting kicked, check the temp's
+  permission overwrites for the army roles (Connect + View
+  Channel) and raise/remove the user limit; the rejoin-once
+  above covers a single accidental kick, not a locked channel.
 
 ## What's new in v3.7.8 — join-to-create + stay after move + Live mobile
 
