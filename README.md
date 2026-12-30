@@ -1,6 +1,6 @@
 # jarvis-army
 
-**v3.10.0** — one "mother" Discord bot that commands a pool of other
+**v3.11.0** — one "mother" Discord bot that commands a pool of other
 bots: the army. Every army bot runs the JARVIS persona
 (`persona/jarvis.md`) — normal group-chat voice, not a butler — with
 its own label, voice pitch, and a real personality (one of 12
@@ -1375,3 +1375,26 @@ Discord, orchestrated in `src/intelligence.js`).
   `!vcjoin auto on|off`, `!vcjoin min <humans>`, `!vcjoin max <bots>`.
 - 200+ greeting replies and 200+ welcome lines (`src/greetings.js`),
   incl. Jamaican patois variants (wagwan, big up, bless up, mi deh yah).
+
+
+## v3.11.0 — voice overhaul (DAVE)
+
+Discord made DAVE end-to-end encryption mandatory for all voice
+calls on 2026-03-01. The old stack (`@discordjs/voice@^0.18` on
+Node 20) had no DAVE support, so bots could sit in VC but never
+send or receive audible audio. v3.11.0 moves to
+`@discordjs/voice@^0.19.2` (bundles `@snazzah/davey`),
+`discord.js@^14.29.0`, `@discordjs/opus@^0.11.0`, Node >= 22.12
+(Dockerfile `node:22-bookworm-slim`).
+
+- Join waits for the voice gateway + DAVE handshake (Ready),
+  `daveEncryption: true` always, connection error/state logging.
+- Speaking is tracked end to end: queued -> tts-fetched ->
+  connection-ready -> playing -> finished (or the real error).
+  Dashboard Speak test and `!voicetest [label]` report every
+  stage; "Speaking" is never claimed for silent failure.
+- TTS responses validated (Google block pages are not audio);
+  ffmpeg shaping failure falls back to raw audio; persisted
+  dashboard mute/deafen cleared for speak test and ears.
+- Boot logs the voice stack + dependency report; `!doctor`
+  includes it. Ears undeafen on attach.

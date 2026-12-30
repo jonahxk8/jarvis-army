@@ -5432,7 +5432,7 @@ function voiceControlCard(srv) {
     var params = { guildId: srv.id, channelId: speakChan.value,
       botId: speakBot.value };
     if (VC_SPEAK_TEXT.trim()) params.text = VC_SPEAK_TEXT.trim();
-    act('vcSpeak', params, { successMsg: 'Speaking' });
+    act('vcSpeak', params, { showData: 'Speak test result' });
   }, 'voice'));
   box.appendChild(speakRow);
   return box;

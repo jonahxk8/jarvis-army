@@ -704,7 +704,7 @@ export function createDashboardAdapter({
     const stats = statsToday();
     return {
       meta: {
-        version: process.env.npm_package_version || '3.10.0',
+        version: process.env.npm_package_version || '3.11.0',
         uptimeSec: Math.floor(process.uptime())
       },
       servers: serverList,

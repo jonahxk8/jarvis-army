@@ -15,7 +15,8 @@ import {
 } from './army.js';
 import {
   connections, currentVoiceChannel, hasVoiceConnection, join, leave,
-  registerArmyBotIds, setVoiceState, speak, voiceProfileForBot,
+  registerArmyBotIds, setVoiceState, speak, speakTracked,
+  voiceDependencyReport, voiceProfileForBot, voiceStackSummary,
   voiceSlotsOf, voiceStateOf
 } from './voice.js';
 import { adoptExternalTemp, externalTemps } from './jtc.js';
@@ -1019,18 +1020,31 @@ const dashboardActions = {
       return dashFail(`${rec.label} is not in that server`);
     }
     wakeBot(rec);
+    const stages = [];
     if (currentVoiceChannel(client, String(guildId)) !== String(channelId)) {
       await join(client, String(channelId), { summonedByOwner: true });
+      stages.push('joined');
       if (rec.listener) attachEars(client, rec, String(guildId));
-    }
+    } else stages.push('already-in-vc');
+    // A persisted dashboard mute must not make the test silent.
+    setVoiceState(client, { muted: false, deafened: false },
+      String(guildId));
     const line = String(text ?? '').trim().slice(0, 200)
       || `yo, ${rec.displayName ?? rec.label} here. voice check`;
-    const queued = speak(client, line, voiceProfileForBot(rec),
+    // Await the real pipeline: tts fetched -> connection ready
+    // -> playing -> finished. "Speaking" is only claimed when
+    // audio actually played.
+    const result = await speakTracked(client, line,
+      voiceProfileForBot(rec),
       { priority: 'owner', channelId: String(channelId),
         guildId: String(guildId) });
-    return queued
-      ? { ok: true, data: { bot: rec.label, channel: gate.channel.name } }
-      : dashFail(`${rec.label} could not speak right now`);
+    const trail = [...stages,
+      ...result.stages.map((x) => x.detail
+        ? `${x.stage} (${x.detail})` : x.stage)].join(' -> ');
+    return result.ok
+      ? { ok: true, data: { bot: rec.label, channel: gate.channel.name,
+          stages: trail, ms: result.ms, stack: voiceStackSummary() } }
+      : dashFail(`${rec.label} did not speak: ${result.error} [${trail}]`);
   },
   say: async ({ channelId, botId, text } = {}) => {
     const rec = store.byId(botId);
@@ -1807,6 +1821,8 @@ const validEmoji = (emoji) =>
 
 mother.once(Events.ClientReady, async () => {
   log.info(`mother online as ${mother.user.tag}`);
+  log.info('voice-stack', voiceStackSummary());
+  log.info('voice-deps', voiceDependencyReport().replace(/\n/g, ' | '));
 
   const cmd = new SlashCommandBuilder().setName('token').setDescription('Manage the bot pool')
     .addSubcommand((s) => s.setName('add').setDescription('Add a token and bring it online')

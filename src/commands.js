@@ -6,8 +6,9 @@ import {
   claimRejoin, connections, currentVoiceChannel, describeEars,
   hasVoiceConnection, inVoiceGrace, join, leave,
   noteExternalVoiceMove, rejoinDecision, summonedIntent,
-  listenerCount, parseListenArg, setListenerState, speak,
-  voiceProfileForBot, voiceSlotsOf
+  listenerCount, parseListenArg, setListenerState, setVoiceState,
+  speak, speakTracked, voiceProfileForBot, voiceSlotsOf,
+  voiceStackSummary
 } from './voice.js';
 import {
   aiDoctor, aiStackStatus, callEngine, memoryStats, reset
@@ -194,7 +195,7 @@ export function helpText() {
   const p = config.prefix;
   return [
     `**setup** — ${p}setup (server setup steps + army invite links) · ${p}aikey (free AI key for advanced speak; server owner/admin) · /aikey set (private key entry) · ${p}mybot (add your own bot to this server)`,
-    `**voice** — ${p}jvc [n] · ${p}jtc <#voice> [min] [max] · ${p}jtc group <name|none> · ${p}jtc off · ${p}summon <label> · ${p}leave · ${p}vcfollow [off] · ${p}vcmute/${p}vcunmute · ${p}listen <label|all|off|<label> off> · ${p}say <label> <words> · ${p}mock [words]`,
+    `**voice** — ${p}jvc [n] · ${p}jtc <#voice> [min] [max] · ${p}jtc group <name|none> · ${p}jtc off · ${p}summon <label> · ${p}leave · ${p}vcfollow [off] · ${p}vcmute/${p}vcunmute · ${p}listen <label|all|off|<label> off> · ${p}say <label> <words> · ${p}voicetest [label] · ${p}mock [words]`,
     `**channels** — ${p}channels [list] · allow/deny/blacklist/unblacklist <#ch...> · mode all|allowlist · clear (blacklist = bots never act there; owner commands work anywhere)`,
     `**chat** — ${p}chat [@user] [label] · ${p}endchat · ${p}convo [turns] [topic] · ${p}stopconvo · ${p}react [emoji]`,
     `**modes** (this channel) — ${p}interact [off|all on|all off] · ${p}ai [off] · ${p}reactmode [off] · ${p}autochat [on|off|auto] · ${p}vibe chill|normal|chaotic · ${p}speed slow|normal|fast|instant|<0.25-4> (here; ${p}speed global <...>, ${p}speed reset) · ${p}rate <0.02-1>`,
@@ -2319,6 +2320,7 @@ export async function route(msg) {
         (() => { const speakOn = Object.values(state.channels ?? {}).filter((c) => c.speakReplies).length; const presets = {}; for (const r of store.all()) { const k = r.voice?.preset ?? 'seeded'; presets[k] = (presets[k] ?? 0) + 1; } return `voices — ${Object.entries(presets).map(([k, v]) => `${k} ${v}`).join(', ') || 'none'} · speak replies on in ${speakOn} ch`; })(),
         ...aiDoctor(state).lines.map((line) => sanitizeBotText(line)),
         describeEars({ attached: listenerCount(), set: listeners }),
+        voiceStackSummary(),
         (() => { const m = memoryLongStats(state); return `long memory — ${m.people} people, ${m.items} item(s) (takes ${m.takes}, bits ${m.bits}, jokes ${m.jokes}, phrases ${m.phrases}), oldest ${m.oldestDays}d · ${config.prefix}memory @user`; })(),
         (() => { const r = recoveryStats(state); const kinds = Object.entries(r.byKind).map(([k, n]) => `${k} ${n}`).join(', '); return `recovery — ${r.active} active session(s)${kinds ? ` (${kinds})` : ''}, ${r.closedPending} close line(s) pending`; })(),
         alertsStatus(state).text,
@@ -3018,6 +3020,45 @@ export async function route(msg) {
       await join(c, ch.id, { summonedByOwner: true });
       if (rec.listener) attachEars(c, rec, msg.guildId);
       return msg.react('✅');
+    }
+
+    case 'voicetest': {
+      // Full pipeline diagnostic: join (DAVE handshake) -> TTS
+      // fetch -> connection ready -> playing -> finished, with
+      // every stage reported. No more silent "Speaking".
+      const rec = (arg && (store.get(arg) ?? resolveBotLoose(rest).rec))
+        || store.all().find((r) => live.has(r.id));
+      if (!rec) return msg.reply('no bots online to test.');
+      const c = live.get(rec.id);
+      if (!c) return msg.reply(`${rec.label} is offline.`);
+      const ch = msg.member?.voice?.channel
+        ?? msg.guild?.channels.cache.get(
+          currentVoiceChannel(c, msg.guildId) ?? '');
+      if (!ch) {
+        return msg.reply(`get in a voice channel first, then ${config.prefix}voicetest ${rec.label}\n${voiceStackSummary()}`);
+      }
+      if (!voiceJoinAllowedHere(msg.guildId, ch.id, null, msg.guild)) {
+        return msg.reply(blockedVoice(ch.id));
+      }
+      wakeBot(rec);
+      const stages = [];
+      if (currentVoiceChannel(c, msg.guildId) !== ch.id) {
+        await join(c, ch.id, { summonedByOwner: true });
+        stages.push('joined');
+        if (rec.listener) attachEars(c, rec, msg.guildId);
+      } else stages.push('already-in-vc');
+      setVoiceState(c, { muted: false, deafened: false }, msg.guildId);
+      const result = await speakTracked(c,
+        `yo, ${rec.displayName ?? rec.label} here. voice check, can you hear me`,
+        voiceProfileForBot(rec),
+        { priority: 'owner', channelId: ch.id, guildId: msg.guildId });
+      const trail = [...stages, ...result.stages.map((x) => x.detail
+        ? `${x.stage} (${x.detail})` : x.stage)].join(' -> ');
+      return msg.reply(
+        `${result.ok ? '✅' : '❌'} voicetest ${rec.label} in ${ch.name}: ${trail}`
+        + `${result.ok ? '' : `\nfailed: ${result.error}`}`
+        + `\n${voiceStackSummary()}`
+        + `\nears: ${rec.listener ? 'on for this bot' : `off (${config.prefix}listen ${rec.label})`} · ${describeEars({ attached: listenerCount(), set: store.all().filter((b) => b.listener).length })}`);
     }
 
     case 'vcmute':

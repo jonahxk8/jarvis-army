@@ -77,7 +77,7 @@ test('D4: synth() routes every provider fetch through fetchTts', () => {
   assert.doesNotMatch(synth, /(?<!fetchTts|fetchImpl)await fetch\(/);
   assert.match(synth, /fetchTts\('https:\/\/api\.elevenlabs\.io/);
   assert.match(synth, /fetchTts\('https:\/\/api\.openai\.com/);
-  assert.match(synth, /fetchTts\(u\.url\)/);
+  assert.match(synth, /fetchTts\(u\.url[,)]/);
 });
 
 test('D3: brain receipt-callback log carries ids/length, not content', () => {

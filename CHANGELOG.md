@@ -6,6 +6,23 @@ summarized from the README release sections (the historical record);
 Nothing here claims live verification — see
 `docs/AUDIT-ENTERPRISE.md` for what is and is not verified.
 
+## 3.11.0 — voice overhaul (DAVE E2EE)
+
+- Root cause of silent VC / deaf ears: Discord made DAVE E2EE
+  mandatory 2026-03-01; pinned @discordjs/voice ^0.18 on Node 20
+  had no DAVE support. Upgraded @discordjs/voice ^0.19.2
+  (@snazzah/davey), discord.js ^14.29.0, @discordjs/opus ^0.11.0,
+  engines Node >=22.12, Dockerfile node:22.
+- Join waits for Ready (DAVE handshake), daveEncryption always on,
+  connection error/stateChange logging, boot dependency report.
+- speakTracked stages queued/tts-fetched/connection-ready/playing/
+  finished/error; dashboard Speak test awaits real playback and
+  shows stages; !voicetest [label] command + catalog; !doctor
+  voice stack line.
+- TTS validation (non-audio rejected), ffmpeg shaping fallback,
+  mute/deafen cleared for tests/ears, player idle-without-playing
+  is an error not success.
+
 ## 3.10.0 — human engine deepening + human texture + free APIs
 
 - Local engine: advice/story/debate/tease/hypothetical/follow-up/relay/multi-person discourse, venting/joke relevance, memory callbacks topic-gated with stance-flip lines, bot-to-bot chain caps, ambient silence in human-human convo.

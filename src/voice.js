@@ -21,9 +21,46 @@ const prism = await import('prism-media')
   .then((m) => m.default ?? null).catch(() => null);
 const voiceLib = await import('@discordjs/voice').catch(() => null);
 const {
-  EndBehaviorType, NoSubscriberBehavior, StreamType, VoiceConnectionStatus,
-  createAudioPlayer, createAudioResource, entersState, joinVoiceChannel
+  AudioPlayerStatus, EndBehaviorType, NoSubscriberBehavior, StreamType,
+  VoiceConnectionStatus, createAudioPlayer, createAudioResource,
+  entersState, generateDependencyReport, joinVoiceChannel,
+  version: voiceLibVersion
 } = voiceLib ?? {};
+
+// Discord made DAVE end-to-end encryption mandatory for every
+// voice call on 2026-03-01; pre-DAVE libraries (@discordjs/voice
+// <= 0.18, no @snazzah/davey) are rejected by the voice gateway
+// (close 4017) or sit in the channel unable to send/receive a
+// single audible frame — bots "in VC" but silent, ears deaf.
+// DAVE support landed in @discordjs/voice 0.19 (Node >= 22.12).
+export const VOICE_LIB_VERSION = voiceLibVersion ?? null;
+export const daveCapable = () => {
+  const [maj, min] = String(voiceLibVersion ?? '0.0').split('.').map(Number);
+  return maj > 0 || min >= 19;
+};
+export function voiceDependencyReport() {
+  try {
+    return generateDependencyReport?.() ?? '@discordjs/voice not installed';
+  } catch (e) {
+    return `dependency report failed: ${e.message}`;
+  }
+}
+// One line for !doctor / !voicetest. Never includes secrets.
+export function voiceStackSummary() {
+  const report = voiceDependencyReport();
+  const davey = report.match(/@snazzah\/davey: ([^\n]+)/)?.[1]?.trim();
+  const opus = report.match(/@discordjs\/opus: ([^\n]+)/)?.[1]?.trim();
+  const ffmpeg = report.match(/FFmpeg\n- version: ([^\n]+)/)?.[1]?.trim();
+  return `voice lib @discordjs/voice ${voiceLibVersion ?? 'missing'}`
+    + ` · DAVE ${daveCapable() ? `on (davey ${davey ?? '?'})`
+      : 'MISSING — pre-0.19 lib cannot speak/hear since Discord '
+        + 'made DAVE mandatory 2026-03-01; update @discordjs/voice '
+        + 'to ^0.19.2 and run Node >= 22.12'}`
+    + ` · opus ${opus ?? '?'} · ffmpeg ${ffmpeg ?? '?'}`
+    + ` · node ${process.version}`
+    + ` · tts ${config.elevenLabs ? 'elevenlabs'
+      : config.openai ? 'openai' : googleTTS ? 'google (free)' : 'MISSING'}`;
+}
 
 // Per-bot TTS voice profiles (pure module, built alongside): loaded
 // defensively so speech still works with local fallbacks if it is
@@ -350,11 +387,19 @@ const priorityValue = (opts = {}) => {
 
 // One player + queue per bot x guild: an AudioPlayer subscribed
 // by two guilds' connections would broadcast speech to both.
+// Test hooks (mocked player/synth); production never sets these.
+let voiceTestHooks = {};
+export function setVoiceTestHooks(hooks = {}) {
+  voiceTestHooks = hooks ?? {};
+}
+
 export function getPlayer(clientId, guildId = null) {
   const key = voiceKey(clientId, guildId);
   if (players.has(key)) return players.get(key);
-  if (!createAudioPlayer) return null; // voice lib missing: speak() no-ops
-  const p = createAudioPlayer({ behaviors: { noSubscriber: NoSubscriberBehavior.Play } });
+  if (!createAudioPlayer && !voiceTestHooks.createPlayer) return null;
+  const p = voiceTestHooks.createPlayer
+    ? voiceTestHooks.createPlayer()
+    : createAudioPlayer({ behaviors: { noSubscriber: NoSubscriberBehavior.Play } });
   players.set(key, p);
   queues.set(key, { player: p, items: [], running: false });
   return p;
@@ -381,6 +426,8 @@ function shapeAudio(buf, { pitch = 1, rate = 1, energy = null } = {}) {
   }
   if (energy !== null) filters.push(`volume=${(0.65 + energy * 0.7).toFixed(3)}`);
   if (!filters.length || !ffmpegPath) return Promise.resolve(buf);
+  // Shaping is cosmetic: if ffmpeg chokes, speak the raw audio
+  // instead of going silent.
   return new Promise((resolve, reject) => {
     const ff = spawnProc(ffmpegPath, [
       '-hide_banner', '-loglevel', 'error', '-i', 'pipe:0',
@@ -389,8 +436,11 @@ function shapeAudio(buf, { pitch = 1, rate = 1, energy = null } = {}) {
     ]);
     const out = [];
     ff.stdout.on('data', (d) => out.push(d));
-    ff.on('error', reject);
-    ff.on('close', (c) => (c === 0 ? resolve(Buffer.concat(out)) : reject(new Error(`ffmpeg ${c}`))));
+    ff.on('error', () => resolve(buf));
+    ff.on('close', (c) => {
+      const shaped = Buffer.concat(out);
+      resolve(c === 0 && shaped.length > 100 ? shaped : buf);
+    });
     ff.stdin.end(buf);
   });
 }
@@ -431,8 +481,26 @@ async function synth(rawText, profile) {
       lang: profile.lang, slow: profile.rate < 0.9, splitPunct: ',.'
     });
     const parts = [];
-    for (const u of urls) parts.push(Buffer.from(await (await fetchTts(u.url)).arrayBuffer()));
+    for (const u of urls) {
+      const r = await fetchTts(u.url, {
+        headers: { 'user-agent': 'Mozilla/5.0 (compatible; jarvis-army)' }
+      });
+      if (!r.ok) throw new Error(`google tts ${r.status}`);
+      const part = Buffer.from(await r.arrayBuffer());
+      // An HTML consent/block page is not audio; feeding it to the
+      // player is silent failure. MP3 frames start FF Fx or ID3.
+      const isMp3 = part.length > 100 && (part.subarray(0, 3).toString() === 'ID3'
+        || (part[0] === 0xff && (part[1] & 0xe0) === 0xe0));
+      if (!isMp3) {
+        throw new Error(`google tts returned non-audio (${part.length} bytes, `
+          + `${r.headers?.get?.('content-type') ?? 'unknown type'})`);
+      }
+      parts.push(part);
+    }
     buf = Buffer.concat(parts);
+  }
+  if (!buf?.length || buf.length < 100) {
+    throw new Error(`tts returned ${buf?.length ?? 0} bytes`);
   }
   return shapeAudio(buf, {
     pitch: profile.pitch,
@@ -478,7 +546,8 @@ export function speak(client, text, pitchOrProfile = 1, opts = {}) {
       priority: priorityValue(opts),
       channelId: opts.channelId ?? slot.channelId,
       guildId: slot.guildId,
-      at: Date.now()
+      at: Date.now(),
+      onStage: typeof opts.onStage === 'function' ? opts.onStage : null
     };
     // Leader/owner lines jump this bot's own queue too.
     const insertAt = q.items.findIndex((i) => i.priority < item.priority);
@@ -492,6 +561,41 @@ export function speak(client, text, pitchOrProfile = 1, opts = {}) {
   }
 }
 
+// speak() + a promise that settles with the REAL outcome:
+// { ok, stages: [{stage, at, detail}], error } where stage is
+// queued -> tts-fetched -> connection-ready -> playing ->
+// finished (or error). Dashboard speak test and !voicetest use
+// this so "Speaking" is never claimed for silent failure.
+export function speakTracked(client, text, pitchOrProfile = 1, opts = {}) {
+  const stages = [];
+  const startedAt = Date.now();
+  return new Promise((resolve) => {
+    let settled = false;
+    const done = (ok, error = null) => {
+      if (settled) return;
+      settled = true;
+      resolve({ ok, error, stages, ms: Date.now() - startedAt });
+    };
+    const queued = speak(client, text, pitchOrProfile, {
+      ...opts,
+      onStage: (stage, detail = null) => {
+        stages.push({ stage, at: Date.now() - startedAt, detail });
+        try { opts.onStage?.(stage, detail); } catch { /* hook */ }
+        if (stage === 'finished') done(true);
+        if (stage === 'error') done(false, detail);
+      }
+    });
+    if (!queued) {
+      stages.push({ stage: 'error', at: 0, detail: 'not queued (no voice slot, empty text, or queue full)' });
+      done(false, stages[0].detail);
+      return;
+    }
+    stages.unshift({ stage: 'queued', at: 0, detail: null });
+    setTimeout(() => done(false, 'timed out waiting for playback'),
+      opts.timeoutMs ?? 45_000).unref?.();
+  });
+}
+
 async function drain(key) {
   const clientId = keyBot(key);
   const q = queues.get(key);
@@ -502,8 +606,19 @@ async function drain(key) {
       const item = q.items.shift();
       let release = null;
       let finishSpeaking = null;
+      const stage = (name, detail = null) => {
+        try { item.onStage?.(name, detail); } catch { /* hook */ }
+        log.info('voice-speak', `${clientId} ${name}${detail ? ` ${detail}` : ''}`);
+        try {
+          logEvent('voice-speak', {
+            bot: clientId, guildId: item.guildId ?? undefined,
+            detail: `${name}${detail ? ` ${detail}` : ''}`.slice(0, 200)
+          });
+        } catch { /* logging never blocks speech */ }
+      };
       try {
-        const buf = await synth(item.text, item.profile);
+        const buf = await (voiceTestHooks.synth ?? synth)(item.text, item.profile);
+        stage('tts-fetched', `${buf.length} bytes`);
         // One voice at a time per VC: synth first (parallel-safe),
         // then hold the channel lock only for playback + pause.
         if (item.channelId) {
@@ -517,16 +632,56 @@ async function drain(key) {
         finishSpeaking = markBotSpeaking({
           botId: clientId, channelId: item.channelId
         });
-        await new Promise((res) => {
-          const finish = () => { q.player.off('idle', finish); q.player.off('error', finish); res(); };
-          q.player.once('idle', finish);
-          q.player.once('error', finish);
-          q.player.play(createAudioResource(Readable.from(buf), { inputType: StreamType.Arbitrary }));
+        // Never play into a dead/unready connection: with
+        // NoSubscriberBehavior.Play the player happily "plays"
+        // to nobody and goes idle — the silent speak test.
+        // Wait for Ready (DAVE handshake included), re-subscribe
+        // this guild's player, and only then play.
+        const conn = connections.get(key);
+        if (!conn) throw new Error('voice connection gone before playback');
+        if (VoiceConnectionStatus && conn.state?.status !== VoiceConnectionStatus.Ready) {
+          await entersState(conn, VoiceConnectionStatus.Ready, 15_000)
+            .catch(() => {
+              throw new Error(`voice connection not ready (state ${conn.state?.status ?? 'unknown'}) — DAVE handshake or permissions?`);
+            });
+        }
+        stage('connection-ready', conn.state?.status ?? 'ready');
+        conn.subscribe(q.player);
+        await new Promise((res, rej) => {
+          let played = false;
+          const cleanup = () => {
+            q.player.off('idle', onIdle);
+            q.player.off('error', onError);
+            q.player.off('stateChange', onState);
+          };
+          const onIdle = () => {
+            cleanup();
+            if (played) res();
+            else rej(new Error('player went idle without playing (no subscriber / undecodable audio)'));
+          };
+          const onError = (e) => { cleanup(); rej(e); };
+          const onState = (oldState, newState) => {
+            if (newState.status === (AudioPlayerStatus?.Playing ?? 'playing')) {
+              played = true;
+              stage('playing');
+            }
+          };
+          q.player.once('idle', onIdle);
+          q.player.once('error', onError);
+          q.player.on('stateChange', onState);
+          const resource = voiceTestHooks.createResource
+            ? voiceTestHooks.createResource(buf)
+            : createAudioResource(Readable.from(buf),
+              { inputType: StreamType.Arbitrary });
+          resource.playStream?.once?.('error', onError);
+          q.player.play(resource);
         });
+        stage('finished');
         if (item.profile.pauseMs > 0) {
           await new Promise((r) => setTimeout(r, item.profile.pauseMs));
         }
       } catch (e) {
+        stage('error', e.message);
         log.warn('tts', e.message); // skip speech, never crash
       } finally {
         try { finishSpeaking?.(); } catch { /* best-effort */ }
@@ -565,11 +720,36 @@ export async function join(client, channelId, { summonedByOwner = false } = {}) 
     trackedVoice.delete(key);
   }
 
+  if (!daveCapable()) {
+    log.warn('voice', `@discordjs/voice ${voiceLibVersion} has no DAVE `
+      + 'support — Discord rejects/silences pre-DAVE voice since '
+      + '2026-03-01. Update to ^0.19.2 on Node >= 22.12.');
+  }
   const conn = joinVoiceChannel({
     channelId, guildId: guild.id, adapterCreator: guild.voiceAdapterCreator,
     selfMute: voiceStates.get(key)?.muted ?? false,
     selfDeaf: voiceStates.get(key)?.deafened ?? false,
+    // DAVE E2EE is mandatory; never opt out (max_dave_protocol_
+    // version 0 makes the gateway refuse the handshake).
+    daveEncryption: true,
     group: key
+  });
+  // A VoiceConnection with no 'error' listener crashes the
+  // process on gateway/DAVE errors; state changes are the
+  // diagnostic trail for "joined but silent".
+  conn.on('error', (e) => {
+    log.warn('voice-connection', `${client.user.id} ${e.message}`);
+    try {
+      logEvent('voice-error', {
+        bot: client.jarvis?.label ?? client.user.id,
+        guildId: guild.id, detail: String(e.message).slice(0, 200)
+      });
+    } catch { /* logging only */ }
+  });
+  conn.on('stateChange', (oldState, newState) => {
+    log.info('voice-state',
+      `${client.user.id} ${oldState.status} -> ${newState.status}`
+      + (newState.reason ? ` (${newState.reason})` : ''));
   });
 
   conn.on(VoiceConnectionStatus.Disconnected, async () => {
@@ -597,6 +777,25 @@ export async function join(client, channelId, { summonedByOwner = false } = {}) 
   });
   if (summonedByOwner) {
     noteSummoned(client, { guildId: guild.id, channelId, byOwner: true });
+  }
+  // Joining the channel list is not being able to speak: wait
+  // for the voice gateway + DAVE handshake (Ready) so callers
+  // (speak test, !voicetest, greetings) never play into a
+  // half-open connection. Timeout keeps the connection (it may
+  // still come up) but tells the caller plainly.
+  try {
+    await entersState(conn, VoiceConnectionStatus.Ready, 20_000);
+    log.info('voice', `${client.user.id} ready in ${channelId} (DAVE ${daveCapable() ? 'on' : 'MISSING'})`);
+  } catch {
+    log.warn('voice', `${client.user.id} join to ${channelId} not ready `
+      + `after 20s (state ${conn.state?.status ?? 'unknown'}) — `
+      + 'check Connect/Speak permissions and DAVE lib version');
+    try {
+      logEvent('voice-error', {
+        bot: client.jarvis?.label ?? client.user.id, guildId: guild.id,
+        detail: `join not ready (state ${conn.state?.status ?? 'unknown'})`
+      });
+    } catch { /* logging only */ }
   }
   return conn;
 }
@@ -1528,6 +1727,14 @@ export function listen(client, onUtterance, opts = {}) {
   };
   conn.receiver.speaking.on('start', entry.onStart);
   listening.set(key, entry);
+  // A self-deafened bot receives nothing. Dashboard deafen state
+  // persists across joins, so ears attaching must clear it.
+  if (voiceStates.get(key)?.deafened) {
+    setVoiceState(client, { deafened: false }, slot.guildId);
+    log.info('ears', `${client.user.id} was self-deafened — undeafened for ears`);
+  }
+  log.info('ears', `${client.user.id} listening in ${entry.channelId} `
+    + `(stt ${stt.provider}/${stt.model})`);
   return true;
 }
 
