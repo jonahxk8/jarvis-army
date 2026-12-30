@@ -688,7 +688,21 @@ export function sanitizeSettings(raw) {
             id: String(channel.id),
             name: cleanString(channel.name, 100) ?? 'channel',
             type: cleanChannelType(channel.type),
-            parentName: cleanString(channel.parentName, 100)
+            parentName: cleanString(channel.parentName, 100),
+            voiceMembers: (Array.isArray(channel.voiceMembers)
+              ? channel.voiceMembers : []).slice(0, 100)
+              .filter((m) => isObj(m)
+                && DISCORD_ID_RE.test(String(m.id ?? '')))
+              .map((m) => ({
+                id: String(m.id),
+                name: cleanString(m.name, 80) ?? 'someone',
+                avatarUrl: cleanCdnUrl(m.avatarUrl),
+                bot: Boolean(m.bot),
+                selfMute: Boolean(m.selfMute),
+                selfDeaf: Boolean(m.selfDeaf),
+                serverMute: Boolean(m.serverMute),
+                serverDeaf: Boolean(m.serverDeaf)
+              }))
           });
         }
       }
@@ -776,6 +790,13 @@ export function sanitizeSettings(raw) {
           ? String(bot.scopeGuildId) : null,
         asleep: Boolean(bot.asleep),
         inVoice: Boolean(bot.inVoice),
+        voiceChannelId: DISCORD_ID_RE.test(
+          String(bot.voiceChannelId ?? ''))
+          ? String(bot.voiceChannelId) : null,
+        voiceGuildId: DISCORD_ID_RE.test(String(bot.voiceGuildId ?? ''))
+          ? String(bot.voiceGuildId) : null,
+        voiceMuted: Boolean(bot.voiceMuted),
+        voiceDeafened: Boolean(bot.voiceDeafened),
         personality: sanitizePersonality(bot.personality)
       });
     }
@@ -1172,7 +1193,18 @@ const ACTION_PARAMS = {
   // Compose @/# autocomplete: member + channel picker search.
   mentionSearch: { guildId: 'id?', channelId: 'id?', query: 'phrase?' },
   // Live Chat stream: no params = every server/channel combined.
-  liveFeed: { guildId: 'id?', channelId: 'id?' }
+  liveFeed: { guildId: 'id?', channelId: 'id?' },
+  // Voice control: pick bots explicitly, a group, or neither
+  // (= every army bot in that server).
+  vcJoin: { guildId: 'id', channelId: 'id', botIds: 'bots?', group: 'group?' },
+  vcLeave: { guildId: 'id', botIds: 'bots?', group: 'group?' },
+  vcState: {
+    guildId: 'id', botIds: 'bots?', group: 'group?',
+    muted: 'bool?', deafened: 'bool?'
+  },
+  vcSpeak: {
+    guildId: 'id', channelId: 'id', botId: 'bot', text: 'phrase?'
+  }
 };
 export const DASHBOARD_ACTIONS = Object.freeze(Object.keys(ACTION_PARAMS));
 
@@ -1710,7 +1742,7 @@ border:1px solid var(--line2);border-radius:12px;padding:5px 6px 5px 8px;min-hei
 .server-picker select{background:transparent;border:0;min-height:0;padding:4px 2px;
 font-weight:600;font-size:14px;max-width:190px}
 .server-picker select:focus{box-shadow:none}
-.server-context{display:flex;align-items:center;gap:12px;flex-wrap:wrap;
+.server-context{display:flex;align-items:center;gap:12px;flex-wrap:wrap;flex:none;
 background:linear-gradient(180deg,var(--panel2),var(--panel));
 border:1px solid var(--line);border-radius:var(--radius);
 padding:12px 16px;margin-bottom:16px}
@@ -1956,12 +1988,12 @@ font-size:13px;color:var(--muted)}
 #tk-compose{width:100%;min-height:56px}
 /* live chat: discord-like shell */
 body.lv-page #content{height:100dvh}
-body.lv-page #main{flex:1;min-height:0;max-width:none;margin:0;padding:0;display:flex}
+body.lv-page #main{flex:1;min-height:0;max-width:none;margin:0;padding:0;display:flex;flex-direction:column}
 body.lv-full #sidebar,body.lv-full #topbar,body.lv-full #bottomnav{display:none!important}
 body.lv-full #app{grid-template-columns:minmax(0,1fr)}
 body.lv-full #content{height:100dvh}
-body.lv-full #main{flex:1;min-height:0;max-width:none;margin:0;padding:0;display:flex}
-.dc-shell{flex:1;min-height:0;display:grid;grid-template-columns:240px minmax(0,1fr) 220px;
+body.lv-full #main{flex:1;min-height:0;max-width:none;margin:0;padding:0;display:flex;flex-direction:column}
+.dc-shell{flex:1 1 auto;min-height:0;display:grid;grid-template-columns:240px minmax(0,1fr) 220px;
 background:#1e1f22;border-top:1px solid var(--line);overflow:hidden;width:100%}
 .dc-shell.no-members{grid-template-columns:240px minmax(0,1fr)}
 .dc-side{background:#2b2d31;display:flex;flex-direction:column;min-height:0;border-right:1px solid rgba(0,0,0,.35)}
@@ -2146,6 +2178,7 @@ border-radius:50%;background:#2b2d31;color:#b5bac1;font-size:18px}
 @media(max-width:1100px){.dc-shell{grid-template-columns:220px minmax(0,1fr) 190px}
 .dc-shell.no-members{grid-template-columns:220px minmax(0,1fr)}}
 @media(max-width:820px){
+.server-context{padding:10px 12px;margin-bottom:12px;gap:9px}
 .dc-shell,.dc-shell.no-members{grid-template-columns:minmax(0,1fr)}
 .dc-side{position:fixed;top:0;bottom:0;left:0;width:min(82vw,300px);z-index:55;
 transform:translateX(-105%);transition:transform .22s ease;box-shadow:8px 0 30px rgba(0,0,0,.5)}
@@ -2569,7 +2602,8 @@ function channelList() {
     (srv.channels || []).forEach(function (ch) {
       byId[ch.id] = {
         id: ch.id, name: ch.name, type: ch.type,
-        parentName: ch.parentName, guildId: srv.id, guildName: srv.name
+        parentName: ch.parentName, guildId: srv.id, guildName: srv.name,
+        voiceMembers: ch.voiceMembers || []
       };
     });
   });
@@ -3302,7 +3336,11 @@ function render() {
     servers: pageServers, invite: pageInvite,
     religion: pageReligion, ai: pageAi, logs: pageLogs, settings: pageSettings
   };
-  var contextBar = (pageScoped() || PAGE === 'overview')
+  // Live is a full-height Discord shell that already names the server
+  // in its own sidebar; a context bar sibling in the flex #main
+  // stretched full-height and squeezed the shell off-screen (v3.7.5).
+  var contextBar = (PAGE !== 'live'
+    && (pageScoped() || PAGE === 'overview'))
     ? serverContextBar() : null;
   if (contextBar) main.appendChild(contextBar);
   (builders[PAGE] || pageOverview)(main);
@@ -4270,6 +4308,173 @@ function channelRow(ch) {
 }
 
 // --- voice ------------------------------------------------------------
+var VC_TARGET = 'all', VC_SPEAK_TEXT = '';
+function vcTargetParams() {
+  if (VC_TARGET.indexOf('group:') === 0) {
+    return { group: VC_TARGET.slice(6) };
+  }
+  if (VC_TARGET !== 'all') return { botIds: [VC_TARGET] };
+  return {};
+}
+function voiceControlCard(srv) {
+  var box = card('voice-control');
+  box.appendChild(cardHead('Voice control',
+    'Who is in voice, and move the army around. Blacklisted '
+    + 'channels and unapproved servers are refused.'));
+  var inGuild = bots().filter(function (b) {
+    return (b.guildIds || []).indexOf(srv.id) >= 0;
+  });
+  var pickRow = el('div', 'select-row');
+  var pickGrow = el('div', 'grow');
+  pickGrow.style.flex = '1';
+  pickGrow.appendChild(el('div', 'row-label', 'Bots'));
+  pickGrow.appendChild(el('div', 'row-desc',
+    'One bot, a whole group, or every army bot in this server'));
+  pickRow.appendChild(pickGrow);
+  var options = [{ value: 'all', label: 'All bots in server' }]
+    .concat((S.groups || []).filter(function (g) {
+      return !g.guildId || g.guildId === srv.id;
+    }).map(function (g) {
+      return { value: 'group:' + g.name, label: 'Group: ' + g.name };
+    }))
+    .concat(inGuild.map(function (b) {
+      return { value: b.id, label: botName(b)
+        + (b.online ? '' : ' (offline)') };
+    }));
+  if (!options.some(function (o) { return o.value === VC_TARGET; })) {
+    VC_TARGET = 'all';
+  }
+  pickRow.appendChild(selectEl(options, VC_TARGET, function (v) {
+    VC_TARGET = v;
+  }, 'Bots to control'));
+  box.appendChild(pickRow);
+
+  var voiceChannels = channelList().filter(function (ch) {
+    return ch.guildId === srv.id && isVoiceType(ch.type);
+  });
+  if (!voiceChannels.length) {
+    box.appendChild(el('p', 'note', 'No voice channels visible here.'));
+  }
+  voiceChannels.forEach(function (ch) {
+    var row = el('div', 'toggle-row');
+    var hash = el('span', 'channel-hash');
+    hash.appendChild(icon('volume'));
+    row.appendChild(hash);
+    var grow = el('div', 'grow');
+    grow.appendChild(el('div', 'row-label', ch.name
+      + (ch.blacklisted ? ' (blacklisted)' : '')));
+    var members = ch.voiceMembers || [];
+    grow.appendChild(el('div', 'row-desc', members.length
+      ? members.map(function (m) {
+        return m.name + (m.bot ? ' [bot]' : '')
+          + (m.selfMute || m.serverMute ? ' (muted)' : '')
+          + (m.selfDeaf || m.serverDeaf ? ' (deafened)' : '');
+      }).join(', ')
+      : 'Empty'));
+    row.appendChild(grow);
+    var joinBtn = btn('Join / move here', 'ghost', function () {
+      var params = vcTargetParams();
+      params.guildId = srv.id;
+      params.channelId = ch.id;
+      act('vcJoin', params, { successMsg: 'Bots joined ' + ch.name });
+    });
+    if (ch.blacklisted) joinBtn.disabled = true;
+    row.appendChild(joinBtn);
+    box.appendChild(row);
+  });
+
+  var inVoice = inGuild.filter(function (b) {
+    return b.inVoice && b.voiceGuildId === srv.id;
+  });
+  box.appendChild(el('div', 'more-head', 'Bots in voice'));
+  if (!inVoice.length) {
+    box.appendChild(el('p', 'note', 'No army bots in voice here right now.'));
+  }
+  inVoice.forEach(function (bot) {
+    var row = el('div', 'toggle-row');
+    row.appendChild(botAvatar(bot, 36));
+    var grow = el('div', 'grow');
+    var chan = voiceChannels.filter(function (c) {
+      return c.id === bot.voiceChannelId;
+    })[0];
+    grow.appendChild(el('div', 'row-label', botName(bot)));
+    grow.appendChild(el('div', 'row-desc',
+      (chan ? chan.name : 'voice')
+      + (bot.voiceMuted ? ' \\u00b7 muted' : '')
+      + (bot.voiceDeafened ? ' \\u00b7 deafened' : '')));
+    row.appendChild(grow);
+    row.appendChild(btn(bot.voiceMuted ? 'Unmute' : 'Mute', 'ghost',
+      function () {
+        act('vcState', { guildId: srv.id, botIds: [bot.id],
+          muted: !bot.voiceMuted }, { successMsg: 'Mute updated' });
+      }));
+    row.appendChild(btn(bot.voiceDeafened ? 'Undeafen' : 'Deafen',
+      'ghost', function () {
+        act('vcState', { guildId: srv.id, botIds: [bot.id],
+          deafened: !bot.voiceDeafened },
+        { successMsg: 'Deafen updated' });
+      }));
+    row.appendChild(btn('Leave', 'ghost', function () {
+      act('vcLeave', { guildId: srv.id, botIds: [bot.id] },
+        { successMsg: botName(bot) + ' left voice' });
+    }));
+    box.appendChild(row);
+  });
+
+  var bulk = el('div', 'btn-row');
+  bulk.style.marginTop = '12px';
+  bulk.appendChild(btn('Leave (picked)', 'ghost', function () {
+    var params = vcTargetParams();
+    params.guildId = srv.id;
+    act('vcLeave', params, { successMsg: 'Picked bots left voice' });
+  }));
+  bulk.appendChild(btn('Mute picked', 'ghost', function () {
+    var params = vcTargetParams();
+    params.guildId = srv.id;
+    params.muted = true;
+    act('vcState', params, { successMsg: 'Picked bots muted' });
+  }));
+  bulk.appendChild(btn('Unmute picked', 'ghost', function () {
+    var params = vcTargetParams();
+    params.guildId = srv.id;
+    params.muted = false;
+    act('vcState', params, { successMsg: 'Picked bots unmuted' });
+  }));
+  box.appendChild(bulk);
+
+  box.appendChild(el('div', 'more-head', 'Speak test'));
+  var speakRow = el('div', 'select-row');
+  var speakBot = selectEl(inGuild.filter(function (b) {
+    return b.online;
+  }).map(function (b) {
+    return { value: b.id, label: botName(b) };
+  }), null, function () {}, 'Bot to speak');
+  var speakChan = selectEl(voiceChannels.filter(function (c) {
+    return !c.blacklisted;
+  }).map(function (c) {
+    return { value: c.id, label: c.name };
+  }), null, function () {}, 'Voice channel');
+  var speakText = el('input');
+  speakText.type = 'text';
+  speakText.placeholder = 'Say this (blank = voice check)';
+  speakText.value = VC_SPEAK_TEXT;
+  speakText.oninput = function () { VC_SPEAK_TEXT = speakText.value; };
+  speakRow.appendChild(speakBot);
+  speakRow.appendChild(speakChan);
+  speakRow.appendChild(speakText);
+  speakRow.appendChild(btn('Speak', '', function () {
+    if (!speakBot.value || !speakChan.value) {
+      toast('Pick a bot and a voice channel first', true);
+      return;
+    }
+    var params = { guildId: srv.id, channelId: speakChan.value,
+      botId: speakBot.value };
+    if (VC_SPEAK_TEXT.trim()) params.text = VC_SPEAK_TEXT.trim();
+    act('vcSpeak', params, { successMsg: 'Speaking' });
+  }, 'voice'));
+  box.appendChild(speakRow);
+  return box;
+}
 function pageVoice(main) {
   var servers = serversList().filter(function (srv) {
     return SERVER === 'all' || srv.id === SERVER;
@@ -4279,6 +4484,7 @@ function pageVoice(main) {
       'Voice controls appear once the bots join a server.'));
   }
   servers.forEach(function (srv) {
+    main.appendChild(voiceControlCard(srv));
     main.appendChild(voiceServerCard(srv));
   });
 

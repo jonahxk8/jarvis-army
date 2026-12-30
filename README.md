@@ -1,6 +1,6 @@
 # jarvis-army
 
-**v3.7.5** — one "mother" Discord bot that commands a pool of other
+**v3.7.7** — one "mother" Discord bot that commands a pool of other
 bots: the army. Every army bot runs the JARVIS persona
 (`persona/jarvis.md`) — normal group-chat voice, not a butler — with
 its own label, voice pitch, and a real personality (one of 12
@@ -29,6 +29,21 @@ Voice rule, hard: dry, short, lowercase-ish, a little mean, funny
 because understated and specific. No brand-account energy, no
 motivational poster lines, no forced meme-speak, no emoji spam.
 `test/corny.test.js` audits every line bank against that rule.
+
+## What's new in v3.7.7 — dashboard voice control
+
+- **Voice page controls the army in VC:** per-server voice
+  channels with who's in them, pick one bot / a group / all,
+  Join / move here, Leave, mute/deafen toggles, and a speak
+  test. Whitelist + channel blacklist always respected.
+
+## What's new in v3.7.6 — Live Chat layout fix
+
+- **Live Chat renders again on mobile/desktop:** the per-server
+  context header no longer sits beside the full-height Discord
+  shell (it stretched over the whole screen in v3.7.5). Live
+  names the server in its own sidebar; other scoped pages keep
+  the compact header.
 
 ## What's new in v3.7.5 — inviter DMs, setup links, own bots
 

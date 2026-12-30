@@ -105,6 +105,8 @@ export function createDashboardAdapter({
   botAvatar = null,
   // () -> Set/array of bot record ids currently in voice
   inVoiceIds = () => new Set(),
+  // (rec) -> {channelId, guildId, muted, deafened} | null
+  voiceStateOf = () => null,
   // ({n, level}) -> recent log entries (logging.recentLogs)
   logs = () => [],
   // () -> backup entries (backup.js listBackups shape:
@@ -173,7 +175,18 @@ export function createDashboardAdapter({
             id: String(c.id),
             name: str(c.name),
             type: CHANNEL_TYPES.has(c.type) ? c.type : 'text',
-            parentName: str(c.parentName)
+            parentName: str(c.parentName),
+            voiceMembers: (Array.isArray(c.voiceMembers)
+              ? c.voiceMembers : []).slice(0, 100)
+              .filter((m) => m && m.id != null)
+              .map((m) => ({
+                id: String(m.id), name: str(m.name),
+                avatarUrl: str(m.avatarUrl), bot: Boolean(m.bot),
+                selfMute: Boolean(m.selfMute),
+                selfDeaf: Boolean(m.selfDeaf),
+                serverMute: Boolean(m.serverMute),
+                serverDeaf: Boolean(m.serverDeaf)
+              }))
           })),
         // Directory members (non-bot, capped by index + here):
         // identity source for the users snapshot.
@@ -691,7 +704,7 @@ export function createDashboardAdapter({
     const stats = statsToday();
     return {
       meta: {
-        version: process.env.npm_package_version || '3.7.5',
+        version: process.env.npm_package_version || '3.7.7',
         uptimeSec: Math.floor(process.uptime())
       },
       servers: serverList,
@@ -745,6 +758,16 @@ export function createDashboardAdapter({
           scopeGuildId: rec.scopeGuildId ?? null,
           asleep: asleep.has(rec.id),
           inVoice: voiceIds.has(rec.id),
+          ...(() => {
+            let vs = null;
+            try { vs = voiceStateOf(rec); } catch { vs = null; }
+            return {
+              voiceChannelId: vs?.channelId ?? null,
+              voiceGuildId: vs?.guildId ?? null,
+              voiceMuted: Boolean(vs?.muted),
+              voiceDeafened: Boolean(vs?.deafened)
+            };
+          })(),
           personality: {
             archetype: p.archetype,
             archetypeLabel: p.archetypeLabel,
@@ -1023,7 +1046,8 @@ export function createDashboardAdapter({
     'restoreBackup', 'alertsTest', 'aiTest', 'renameBot', 'pfpBot',
     'addBot', 'removeBot', 'takeoverStart', 'takeoverRelease',
     'takeoverFeed', 'takeoverSend', 'takeoverTyping',
-    'takeoverReact', 'takeoverDelete', 'mentionSearch', 'liveFeed'
+    'takeoverReact', 'takeoverDelete', 'mentionSearch', 'liveFeed',
+    'vcJoin', 'vcLeave', 'vcState', 'vcSpeak'
   ]);
 
   function normalizeActionResult(result, action) {

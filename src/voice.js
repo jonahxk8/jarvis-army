@@ -30,6 +30,7 @@ const voiceProfileModule = await import('./voice-profile.js')
   .catch(() => null);
 
 export const connections = new Map();
+const voiceStates = new Map(); // clientId -> {muted, deafened}
 const players = new Map();
 const queues = new Map();
 const listening = new Map(); // clientId -> { conn, onStart }
@@ -392,7 +393,9 @@ export async function join(client, channelId) {
 
   const conn = joinVoiceChannel({
     channelId, guildId: guild.id, adapterCreator: guild.voiceAdapterCreator,
-    selfMute: false, selfDeaf: false, group: client.user.id
+    selfMute: voiceStates.get(client.user.id)?.muted ?? false,
+    selfDeaf: voiceStates.get(client.user.id)?.deafened ?? false,
+    group: client.user.id
   });
 
   conn.on(VoiceConnectionStatus.Disconnected, async () => {
@@ -423,6 +426,31 @@ export const currentVoiceGuild = (client) =>
     ? connections.get(client.user.id)?.joinConfig.guildId ?? null
     : null;
 
+export const voiceStateOf = (client) => ({
+  muted: voiceStates.get(client?.user?.id)?.muted ?? false,
+  deafened: voiceStates.get(client?.user?.id)?.deafened ?? false
+});
+
+// Dashboard mute/deafen toggles: self-mute/self-deafen via the
+// live connection's rejoin (no server-mute permission games).
+// State is remembered so a move/rejoin keeps it; leave() resets.
+export function setVoiceState(client, { muted, deafened } = {}) {
+  if (!client?.user?.id) return null;
+  const conn = connections.get(client.user.id);
+  if (!conn) return null;
+  const next = {
+    muted: muted === undefined
+      ? voiceStateOf(client).muted : Boolean(muted),
+    deafened: deafened === undefined
+      ? voiceStateOf(client).deafened : Boolean(deafened)
+  };
+  voiceStates.set(client.user.id, next);
+  try {
+    conn.rejoin({ selfMute: next.muted, selfDeaf: next.deafened });
+  } catch (e) { log.warn('voice state', e.message); }
+  return next;
+}
+
 export function leave(client) {
   if (!client?.user?.id) return;
   const q = queues.get(client.user.id);
@@ -430,6 +458,7 @@ export function leave(client) {
   unlisten(client);
   connections.get(client.user.id)?.destroy();
   connections.delete(client.user.id);
+  voiceStates.delete(client.user.id);
 }
 
 function wav(pcm) {

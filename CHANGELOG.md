@@ -6,6 +6,21 @@ summarized from the README release sections (the historical record);
 Nothing here claims live verification — see
 `docs/AUDIT-ENTERPRISE.md` for what is and is not verified.
 
+## 3.7.7 — dashboard voice control
+
+- Voice page: per-server voice channels + occupants, bot picker
+  (one/group/all), vcJoin/vcLeave/vcState/vcSpeak actions
+  (auth + CSRF, whitelist + voice blacklist gates, scoped own
+  bots stay home), self-mute/deafen state kept across moves.
+
+## 3.7.6 — Live Chat layout fix
+
+- Fixed v3.7.5 Live Chat showing only the server-context card:
+  the header is omitted on Live (server already named in the
+  shell sidebar), #main stacks column-wise on Live/fullscreen,
+  and the context bar can no longer stretch. Regression test
+  renders Live at mobile width with an approved server selected.
+
 ## 3.7.5 — inviter DMs, setup army links, own bots, per-server dashboard
 
 - Guild-join DMs go to the person who added the bot (audit log

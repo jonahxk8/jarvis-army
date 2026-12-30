@@ -103,6 +103,56 @@ test('dashboard client init: empty settings render app + takeover', async () => 
     'live chat renders with no live data');
 });
 
+test('live chat: server header cannot block the shell (v3.7.5)', async () => {
+  // Screenshot regression: mobile, approved server selected, Live page
+  // showed only the huge server-context card. #main is flex on Live, so
+  // the context bar stretched full-height beside the shell.
+  const guildId = '123456789012345678';
+  const { sandbox, byId } = await runClient(sanitizeSettings({
+    servers: [{
+      id: guildId, name: '/chant', memberCount: 132,
+      channels: [{ id: '222222222222222222', name: 'chat', type: 'text' }],
+      botsPresent: ['111111111111111111']
+    }],
+    whitelist: { servers: [{ guildId, status: 'approved' }] }
+  }));
+  assert.equal(sandbox.innerWidth, 400, 'mobile-width stub');
+  sandbox.PAGE = 'live';
+  sandbox.SERVER = guildId;
+  byId.main.children = [];
+  sandbox.render();
+  const classes = [];
+  const walk = (node) => {
+    if (!node || typeof node !== 'object') return;
+    if (node.className) classes.push(node.className);
+    (node.children || []).forEach(walk);
+  };
+  byId.main.children.forEach(walk);
+  assert.ok(!classes.some((c) => c.includes('server-context')),
+    'no server-context bar on Live (server is in the shell sidebar)');
+  assert.equal(byId.main.children.length, 1, 'shell is the only child');
+  assert.match(byId.main.children[0].className, /dc-shell/);
+  for (const cls of ['dc-side', 'dc-chans', 'dc-pane', 'dc-feed',
+    'dc-compose', 'dc-drawer-btn']) {
+    assert.ok(classes.some((c) => c.split(' ').includes(cls)),
+      cls + ' present in Live shell');
+  }
+  // Layout guards: column flex so any future sibling stacks above the
+  // shell instead of squeezing it sideways; bar can never stretch.
+  const html = dashboardPageHtml('testnonce');
+  assert.match(html, /body\.lv-page #main\{[^}]*flex-direction:column/);
+  assert.match(html, /body\.lv-full #main\{[^}]*flex-direction:column/);
+  assert.match(html, /\.server-context\{[^}]*flex:none/);
+  assert.match(html, /\.dc-shell\{flex:1 1 auto;min-height:0/);
+  // Scoped non-Live pages still get the compact context bar.
+  sandbox.PAGE = 'users';
+  byId.main.children = [];
+  sandbox.render();
+  assert.ok(byId.main.children
+    .some((c) => String(c.className).includes('server-context')),
+  'context bar still shows on scoped pages');
+});
+
 test('live chat: discord shell + grouping/image helpers', async () => {
   const html = dashboardPageHtml('testnonce');
   for (const cls of ['dc-shell', 'dc-side', 'dc-pane', 'dc-members',
