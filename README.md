@@ -1,6 +1,6 @@
 # jarvis-army
 
-**v3.7.9** — one "mother" Discord bot that commands a pool of other
+**v3.8.0** — one "mother" Discord bot that commands a pool of other
 bots: the army. Every army bot runs the JARVIS persona
 (`persona/jarvis.md`) — normal group-chat voice, not a butler — with
 its own label, voice pitch, and a real personality (one of 12
@@ -29,6 +29,24 @@ Voice rule, hard: dry, short, lowercase-ish, a little mean, funny
 because understated and specific. No brand-account energy, no
 motivational poster lines, no forced meme-speak, no emoji spam.
 `test/corny.test.js` audits every line bank against that rule.
+
+## What's new in v3.8.0 — every command in the dashboard
+
+- **Commands page:** searchable catalog of every owner command
+  (all `!` prefix commands plus `/token`, `/config`, `/setup`,
+  `/aikey`, `/mybot`), grouped, each with a form (bot / server /
+  channel / user pickers, selects, text) and a Run button.
+  Plus a raw command box. Commands run as the owner in the
+  selected server/channel through the same handlers as Discord;
+  replies show on the page, bot actions happen in the channel.
+- **Safety:** dashboard auth + CSRF as everywhere; destructive
+  commands (`!quiet`, `!reset`, `!token remove/nuke`,
+  `!backup restore`, whitelist deny/remove, group/preset delete,
+  `!mybot remove`, `!channels clear`) need a confirm modal and
+  the server refuses them without the confirm flag. Bot tokens
+  never travel in a command line — `/token add`/`bulk` use the
+  dedicated secret forms; token-shaped raw input is refused.
+  Every run is audit-logged (redacted).
 
 ## What's new in v3.7.9 — multi-server voice + external J2C temps
 

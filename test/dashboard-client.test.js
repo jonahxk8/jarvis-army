@@ -101,6 +101,18 @@ test('dashboard client init: empty settings render app + takeover', async () => 
   sandbox.PAGE = 'live';
   assert.doesNotThrow(() => sandbox.render(),
     'live chat renders with no live data');
+  sandbox.PAGE = 'commands';
+  assert.doesNotThrow(() => sandbox.render(),
+    'commands renders with embedded catalog');
+  assert.ok(Array.isArray(sandbox.COMMAND_CATALOG)
+    && sandbox.COMMAND_CATALOG.length > 70, 'catalog embedded');
+  assert.equal(typeof sandbox.pageCommands, 'function');
+  assert.equal(sandbox.cmdBuildLine(
+    sandbox.COMMAND_CATALOG.find((e) => e.id === 'pack'),
+    { user: '123456789012345678', rounds: '2' }).line,
+  '!pack <@123456789012345678> 2');
+  assert.ok(sandbox.cmdIsDangerous('!quiet'));
+  assert.ok(!sandbox.cmdIsDangerous('!doctor'));
 });
 
 test('live chat: server header cannot block the shell (v3.7.5)', async () => {

@@ -6,6 +6,23 @@ summarized from the README release sections (the historical record);
 Nothing here claims live verification — see
 `docs/AUDIT-ENTERPRISE.md` for what is and is not verified.
 
+## 3.8.0 — dashboard Commands page (every command runnable)
+
+- New `src/command-catalog.js`: 81-entry catalog (all prefix
+  commands + slash surface) with form fields; completeness is
+  test-asserted against the `route()` switch and `!help` text.
+- Dashboard Commands page (per-server scoped): search, group
+  filter, per-command forms with bot/user/channel/server
+  pickers, raw command input, output pane, confirm modal for
+  destructive commands.
+- Execution reuses real handlers: prefix commands run through
+  `commands.js route()` with a captured-reply owner message in
+  the selected channel; `/token` subcommands share the new
+  `runTokenCommand()` with the slash handler (no duplicated
+  logic). `runCommand`/`tokenBulk` actions validated in
+  dashboard.js, routed via the adapter; server-side confirm
+  gate + secret refusal + redacted audit log.
+
 ## 3.7.9 — multi-server voice + external J2C temp compatibility
 
 - Root cause of bots joining then leaving a Bleed voicemaster

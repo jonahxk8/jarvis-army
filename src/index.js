@@ -75,7 +75,11 @@ import {
 } from './v3.js';
 import { vcFarewell, vcGreeting } from './content.js';
 import { getGroup, listGroups } from './config.js';
-import { applyMode, clamp, redactTokens } from './util.js';
+import { applyMode, clamp, parseCommand, redactTokens } from './util.js';
+import {
+  commandSecretProblem, isDangerousCommand, payloadToText,
+  redactCommand
+} from './command-catalog.js';
 import {
   awakeRecords, setBotSchedule, setPresenceEnabled,
   setScheduleForceOff, setSleepEnabled, sleepStates, startAlive,
@@ -507,6 +511,351 @@ async function seedLiveChannel(channel) {
   }
 }
 
+
+// --- dashboard Commands page --------------------------------------
+// Every owner command runs from the dashboard through the SAME
+// handlers as Discord: prefix commands go through commands.js
+// route() with a captured-reply message in the selected
+// server/channel context; /token subcommands share
+// runTokenCommand() with the slash handler below. Token add/bulk
+// never travel in a command string (dedicated secret actions).
+async function dashAddBot({ label = null, token } = {}) {
+  const raw = String(token ?? '').trim();
+  if (!raw) return dashFail('token is empty');
+  if (live.size >= config.maxBots
+    || store.all().length >= config.maxBots) {
+    return dashFail(`bot cap reached (${config.maxBots})`);
+  }
+  let rec;
+  try {
+    rec = store.add({ token: raw, label: label || null });
+    const client = await spawn(rec);
+    return {
+      ok: true,
+      data: { bot: { id: rec.id, label: rec.label, username: client.user.username } }
+    };
+  } catch (e) {
+    if (rec) { kill(rec); store.remove(rec.id); }
+    return dashFail(redactTokens(e.message).split(raw).join('«token»'));
+  }
+}
+
+// Shared /token logic (slash + dashboard). opts carry already-
+// resolved ids/labels; ctx = { guildId, channelId, channel,
+// memberVoiceChannel }. Returns { text, title? } — never a token.
+async function runTokenCommand(sub, opts = {}, ctx = {}) {
+  const { guildId = null, channelId = null, channel = null } = ctx;
+  if (sub === 'add' || sub === 'bulk') {
+    return { text: 'use the /token add form — tokens never go in a command line' };
+  }
+  if (sub === 'list') {
+    const rows = store.all().map((b) => `${b.label} — ${live.has(b.id) ? 'online' : 'offline'}${b.limited && live.has(b.id) ? ' (limited: no Message Content)' : b.membersLimited && live.has(b.id) ? ' (no GuildMembers intent)' : ''}${b.lastError ? ` — ${b.lastError}` : ''}`);
+    return { text: rows.join('\n').slice(0, 3600) || 'empty.', title: 'bots' };
+  }
+  if (sub === 'remove' || sub === 'off') {
+    const rec = store.get(opts.label);
+    if (!rec) return { text: 'no such bot.' };
+    kill(rec);
+    if (sub === 'remove') store.remove(rec.id);
+    else store.update(rec.id, { enabled: false });
+    return { text: `${rec.label} ${sub === 'remove' ? 'deleted' : 'offline'}.` };
+  }
+  if (sub === 'on') {
+    const rec = store.get(opts.label);
+    if (!rec) return { text: 'no such bot.' };
+    store.update(rec.id, { enabled: true });
+    await spawn(rec);
+    return { text: `${rec.label} back online.` };
+  }
+  if (sub === 'nuke') { killAll(); return { text: 'all disconnected.' }; }
+  if (sub === 'summon') {
+    const rec = store.get(opts.label);
+    const ch = opts.voiceChannel ?? ctx.memberVoiceChannel ?? null;
+    if (!rec || !live.has(rec.id)) return { text: 'no such live bot.' };
+    if (!ch) return { text: 'join a voice channel first (or pick one).' };
+    if (!voiceGate(state, guildId, ch.id)
+      && (isBlacklisted(state.guilds?.[guildId]?.channelAccess, ch.id)
+        || humansInVc(ctx.guild ?? null, ch.id) === 0)) {
+      return { text: 'that vc is not on the allowlist.' };
+    }
+    adoptExternalTemp({ channelId: ch.id, guildId });
+    const c = live.get(rec.id);
+    wakeBot(rec);
+    await join(c, ch.id, { summonedByOwner: true });
+    if (rec.listener) attachEars(c, rec, guildId);
+    return { text: `${rec.label} summoned.` };
+  }
+  if (sub === 'chat') {
+    if (!textGate(state, guildId, channelId)) {
+      return { text: 'this channel is not on the allowlist.' };
+    }
+    const user = opts.user;
+    if (!user) return { text: 'pick a user.' };
+    const awakeIds = awakeRecords(store.all())
+      .filter((r) => live.has(r.id)).map((r) => r.id);
+    const inGuild = awakeIds.filter((id) =>
+      !guildId || live.get(id)?.guilds.cache.has(guildId));
+    const rec = opts.label
+      ? store.get(opts.label)
+      : store.byId(inGuild[Math.floor(Math.random() * inGuild.length)]);
+    if (!rec || !live.has(rec.id)
+      || (guildId && !live.get(rec.id).guilds.cache.has(guildId))) {
+      return { text: 'no bot available.' };
+    }
+    if (opts.label) wakeBot(rec);
+    const turns = clamp(opts.turns ?? 12, 1, 25);
+    startSession(channelId, user.id, rec.id, turns);
+    return { text: `${rec.label} is talking to ${user.username}.` };
+  }
+  if (sub === 'convo') {
+    if (!textGate(state, guildId, channelId)) {
+      return { text: 'this channel is not on the allowlist.' };
+    }
+    const awakeIds = new Set(awakeRecords(store.all()).map((r) => r.id));
+    const cast = [...live.values()]
+      .filter((c) => awakeIds.has(c.jarvis.id)
+        && (!guildId || c.guilds.cache.has(guildId)))
+      .sort(() => Math.random() - 0.5).slice(0, 2);
+    if (cast.length < 2) {
+      return { text: 'need two awake bots online (!wake all).' };
+    }
+    const [a, b] = cast.map((c) => store.byId(c.jarvis.id));
+    const topic = opts.topic?.slice(0, 200) || null;
+    // Fire and report: a convo runs for minutes; the reply is the
+    // start line, the conversation itself lands in the channel.
+    runConvo(channel, a, b, clamp(opts.turns ?? 6, 1, 20),
+      { clients: live, topic })
+      .catch((e) => log.warn('token convo', e.message));
+    return {
+      text: `starting — ${a.label} vs ${b.label}${topic ? ` on ${topic}` : ''}`
+    };
+  }
+  if (sub === 'react') {
+    if (!textGate(state, guildId, channelId)) {
+      return { text: 'this channel is not on the allowlist.' };
+    }
+    const emoji = String(opts.emoji ?? '').trim();
+    if (!validEmoji(emoji)) return { text: 'that is not a usable emoji.' };
+    if (!live.size) return { text: 'no bots online.' };
+    const count = clamp(opts.count ?? 6, 1, Math.min(30, live.size));
+    const messageId = String(opts.messageId ?? '').trim();
+    let target = null;
+    if (messageId) {
+      if (!/^\d{5,}$/.test(messageId)) {
+        return { text: 'message_id must be a message ID.' };
+      }
+      target = await channel.messages.fetch(messageId).catch(() => null);
+      if (!target) return { text: 'no such message in this channel.' };
+    } else {
+      const latest = await channel.messages.fetch({ limit: 1 })
+        .catch(() => null);
+      target = latest?.first() ?? null;
+      if (!target) return { text: 'no message here to react to yet.' };
+    }
+    const n = await reactAll(target, live, emoji, count);
+    return { text: `reacted ×${n}` };
+  }
+  if (sub === 'autojoin') {
+    if (!guildId) return { text: 'use this in a server.' };
+    const ch = opts.voiceChannel ?? null;
+    const g = guildCfg(guildId);
+    if (!ch) {
+      g.autoJoin = null; saveState();
+      return { text: 'autojoin off.' };
+    }
+    if (ch.type !== ChannelType.GuildVoice
+      && ch.type !== ChannelType.GuildStageVoice) {
+      return { text: 'autojoin needs a voice channel.' };
+    }
+    if (!voiceGate(state, guildId, ch.id)) {
+      return { text: 'that vc is not on the allowlist.' };
+    }
+    const min = clamp(opts.min ?? 3, 0, config.maxBots);
+    const max = clamp(opts.max ?? 8, 0, config.maxBots);
+    if (min > max) {
+      return { text: `min (${min}) cannot be more than max (${max}).` };
+    }
+    g.autoJoin = { channelId: ch.id, min, max };
+    saveState();
+    return { text: `autojoin ${ch.name} ${min}–${max}.` };
+  }
+  if (sub === 'mode') {
+    const mode = String(opts.mode ?? '').toLowerCase();
+    const c = cfg(channelId);
+    if (mode === 'vibe') {
+      if (!['chill', 'normal', 'chaotic'].includes(opts.level)) {
+        return { text: 'usage: mode vibe chill|normal|chaotic' };
+      }
+      c.vibe = opts.level;
+      saveState(); refresh();
+      return { text: `vibe ${c.vibe} here.` };
+    }
+    if (!['interact', 'reply', 'react', 'autochat', 'off'].includes(mode)) {
+      return { text: 'usage: mode interact|reply|react|autochat|vibe|off' };
+    }
+    applyMode(c, mode);
+    saveState(); refresh();
+    return {
+      text: mode === 'off'
+        ? 'all modes + interaction off here.' : `${mode} on.`
+    };
+  }
+  return {
+    text: 'usage: token list|remove|off|on|nuke|summon|chat|convo|react|autojoin|mode'
+  };
+}
+
+// Run one owner command line from the dashboard as the owner, in
+// the selected server/channel. Replies are captured (not posted);
+// bot actions (convo/pack/say/voice) happen in that channel for
+// real, exactly as if typed there.
+async function dashRunCommand({ command, guildId = null,
+  channelId = null, confirmed = false } = {}) {
+  const line = String(command ?? '').trim();
+  const parsed = parseCommand(line, config.prefix);
+  if (!parsed) {
+    return dashFail(`commands start with ${config.prefix} (e.g. ${config.prefix}doctor)`);
+  }
+  const secret = commandSecretProblem(line, config.prefix);
+  if (secret) return dashFail(secret);
+  if (isDangerousCommand(line, config.prefix) && confirmed !== true) {
+    return dashFail(
+      `confirm required: ${redactCommand(line)} is destructive`);
+  }
+  // Resolve context: picked channel > picked server's first text
+  // channel > first approved server mother is in.
+  let channel = channelId ? await dashChannel(channelId) : null;
+  let guild = channel?.guild
+    ?? (guildId ? mother.guilds.cache.get(String(guildId)) : null);
+  if (!guild) {
+    guild = [...mother.guilds.cache.values()]
+      .find((g) => guildApproved(state, g.id))
+      ?? [...mother.guilds.cache.values()][0] ?? null;
+  }
+  if (guild && (!channel || channel.guildId !== guild.id)) {
+    channel = guild.systemChannel
+      ?? [...guild.channels.cache.values()]
+        .find((ch) => ch.isTextBased?.() && !ch.isThread?.())
+      ?? null;
+  }
+  if (!guild || !channel?.isTextBased?.()) {
+    return dashFail('no server text channel available — pick a server');
+  }
+  const member = guild.members.cache.get(String(config.ownerId)) ?? null;
+  const ctx = {
+    guildId: guild.id, channelId: channel.id, channel, guild,
+    memberVoiceChannel: member?.voice?.channel ?? null
+  };
+  logEvent('dashboard-command', {
+    detail: `${redactCommand(line).slice(0, 200)} (#${channel.name})`
+  });
+  try {
+    if (parsed.name === 'token') {
+      const [subRaw, ...rest] = parsed.rest;
+      const sub = String(subRaw ?? 'list').toLowerCase();
+      const mentionId = (re) => line.match(re)?.[1] ?? null;
+      const voiceId = mentionId(/<#(\d{5,25})>/);
+      const userId = mentionId(/<@!?(\d{5,25})>/);
+      const nums = rest.filter((w) => /^\d+$/.test(w)).map(Number);
+      const opts = {
+        label: rest.find((w) => !/^[<#@]/.test(w)
+          && !/^\d+$/.test(w)) ?? null,
+        voiceChannel: voiceId ? await dashChannel(voiceId) : null,
+        user: userId
+          ? (await dashUser(guild.id, userId))?.user ?? null : null,
+        turns: nums[0] ?? null,
+        topic: sub === 'convo'
+          ? rest.filter((w) => !/^\d+$/.test(w)).join(' ') || null
+          : null,
+        emoji: sub === 'react' ? rest[0] : null,
+        count: sub === 'react' ? nums[0] ?? null : null,
+        messageId: sub === 'react'
+          ? rest.find((w) => /^\d{5,25}$/.test(w)) ?? null : null,
+        min: sub === 'autojoin' ? nums[0] ?? null : null,
+        max: sub === 'autojoin' ? nums[1] ?? null : null,
+        mode: sub === 'mode' ? rest[0] : null,
+        level: sub === 'mode' ? rest[1] : null
+      };
+      if (sub === 'chat') {
+        opts.label = rest.find((w) => !/^[<#@]/.test(w)
+          && !/^\d+$/.test(w)) ?? null;
+      }
+      const r = await runTokenCommand(sub, opts, ctx);
+      return {
+        ok: true,
+        data: {
+          command: redactCommand(line), output: r.text,
+          server: guild.name, channel: channel.name
+        }
+      };
+    }
+    // Prefix command: fake owner message, captured replies.
+    const outputs = [];
+    const reactions = [];
+    const Collection = discordBuilders.Collection;
+    const users = new Collection();
+    const members = new Collection();
+    for (const m of line.matchAll(/<@!?(\d{5,25})>/g)) {
+      const found = await dashUser(guild.id, m[1]).catch(() => null);
+      if (found?.user) users.set(m[1], found.user);
+      if (found?.member) members.set(m[1], found.member);
+    }
+    const fakeReply = async (payload) => {
+      const text = payloadToText(payload);
+      if (text) outputs.push(text);
+      return {
+        id: `dashboard-${Date.now()}`,
+        edit: async (p) => { outputs.push(payloadToText(p)); },
+        react: async () => {},
+        delete: async () => {}
+      };
+    };
+    const msg = {
+      id: `dashboard-${Date.now()}`,
+      content: line,
+      author: {
+        id: String(config.ownerId),
+        username: ownerProfile?.username ?? 'owner', bot: false
+      },
+      member: member ?? {
+        displayName: ownerProfile?.username ?? 'owner',
+        voice: { channel: null },
+        permissions: { has: () => true }
+      },
+      guild, guildId: guild.id,
+      channel, channelId: channel.id,
+      mentions: { users, members, channels: new Collection() },
+      attachments: new Collection(),
+      reply: fakeReply,
+      react: async (emoji) => { reactions.push(String(emoji)); },
+      delete: async () => {}
+    };
+    let stillRunning = false;
+    const run = route(msg).catch((e) => {
+      outputs.push(`error: ${redactTokens(e.message)}`);
+    });
+    await Promise.race([
+      run,
+      dashSleep(20_000).then(() => { stillRunning = true; })
+    ]);
+    const output = outputs.filter(Boolean).join('\n')
+      || (reactions.length ? reactions.join(' ') : '')
+      || (stillRunning
+        ? `started in #${channel.name} — watch it there`
+        : `done in #${channel.name}`);
+    return {
+      ok: true,
+      data: {
+        command: redactCommand(line),
+        output: redactCommand(output).slice(0, 8000),
+        server: guild.name, channel: channel.name, stillRunning
+      }
+    };
+  } catch (e) {
+    return dashFail(redactTokens(e.message).slice(0, 300));
+  }
+}
+
 const dashboardActions = {
   // Full !quiet (minus VC-pack sessions, which live in commands.js;
   // text packs/games/convos/sessions all stop here). Off =
@@ -884,27 +1233,30 @@ const dashboardActions = {
     return { ok: true, data: { bot: rec.label } };
   },
   // Token is never echoed back or logged, including in errors.
-  addBot: async ({ label = null, token } = {}) => {
-    const raw = String(token ?? '').trim();
-    if (!raw) return dashFail('token is empty');
-    if (live.size >= config.maxBots
-      || store.all().length >= config.maxBots) {
-      return dashFail(`bot cap reached (${config.maxBots})`);
+  addBot: dashAddBot,
+  tokenBulk: async ({ tokens } = {}) => {
+    const raw = String(tokens ?? '').split(/[\s,|]+/)
+      .map((t) => t.trim()).filter(Boolean);
+    if (!raw.length) return dashFail('no tokens given');
+    const ok = [], bad = [];
+    for (const token of raw.slice(0, config.maxBots)) {
+      const r = await dashAddBot({ token });
+      if (r.ok) ok.push(`${r.data.bot.label} → ${r.data.bot.username}`);
+      else bad.push(r.error);
+      await dashSleep(1200);
     }
-    let rec;
-    try {
-      rec = store.add({ token: raw, label: label || null });
-      const client = await spawn(rec);
-      return {
-        ok: true,
-        data: { bot: { id: rec.id, label: rec.label, username: client.user.username } }
-      };
-    } catch (e) {
-      if (rec) { kill(rec); store.remove(rec.id); }
-      return dashFail(
-        redactTokens(e.message).split(raw).join('«token»'));
+    if (raw.length > config.maxBots) {
+      bad.push(`bulk capped at ${config.maxBots} tokens`);
     }
+    logEvent('dashboard-command', { detail: 'token bulk (redacted)' });
+    return {
+      ok: ok.length > 0,
+      ...(ok.length
+        ? { data: { output: `online: ${ok.join(', ')}${bad.length ? `\nfailed: ${bad.join(' | ')}` : ''}` } }
+        : { error: bad.join(' | ') || 'no bot came online' })
+    };
   },
+  runCommand: dashRunCommand,
   removeBot: ({ botId } = {}) => {
     const rec = store.byId(botId);
     if (!rec) return dashFail(`unknown bot ${botId}`);
@@ -1684,141 +2036,27 @@ mother.on(Events.InteractionCreate, async (i) => {
       return i.editReply(slashReply(`online: ${ok.join(', ') || 'none'}${bad.length ? `\nfailed: ${bad.join(' | ')}` : ''}`));
     }
 
-    if (sub === 'list') {
-      const rows = store.all().map((b) => `${b.label} — ${live.has(b.id) ? 'online' : 'offline'}${b.limited && live.has(b.id) ? ' (limited: no Message Content)' : b.membersLimited && live.has(b.id) ? ' (no GuildMembers intent)' : ''}${b.lastError ? ` — ${b.lastError}` : ''}`);
-      return i.editReply(slashReply(rows.join('\n').slice(0, 3600) || 'empty.', 'bots'));
-    }
-
-    if (sub === 'remove' || sub === 'off') {
-      const rec = store.get(i.options.getString('label'));
-      if (!rec) return i.editReply(slashReply('no such bot.'));
-      kill(rec);
-      sub === 'remove' ? store.remove(rec.id) : store.update(rec.id, { enabled: false });
-      return i.editReply(slashReply(`${rec.label} ${sub === 'remove' ? 'deleted' : 'offline'}.`));
-    }
-
-    if (sub === 'on') {
-      const rec = store.get(i.options.getString('label'));
-      if (!rec) return i.editReply(slashReply('no such bot.'));
-      store.update(rec.id, { enabled: true });
-      await spawn(rec);
-      return i.editReply(slashReply(`${rec.label} back online.`));
-    }
-
-    if (sub === 'nuke') { killAll(); return i.editReply(slashReply('all disconnected.')); }
-
-    if (sub === 'summon') {
-      const rec = store.get(i.options.getString('label'));
-      const ch = i.member?.voice?.channel;
-      if (!rec || !live.has(rec.id)) return i.editReply(slashReply('no such live bot.'));
-      if (!ch) return i.editReply(slashReply('join a voice channel first.'));
-      if (!voiceGate(state, i.guildId, ch.id)
-        && (isBlacklisted(state.guilds?.[i.guildId]?.channelAccess, ch.id)
-          || humansInVc(i.guild, ch.id) === 0)) {
-        return i.editReply(slashReply('that vc is not on the allowlist.'));
-      }
-      adoptExternalTemp({ channelId: ch.id, guildId: i.guildId });
-      const c = live.get(rec.id);
-      wakeBot(rec);
-      await join(c, ch.id, { summonedByOwner: true });
-      if (rec.listener) attachEars(c, rec, i.guildId);
-      return i.editReply(slashReply(`${rec.label} summoned.`));
-    }
-
-    if (sub === 'chat') {
-      if (!textGate(state, i.guildId, i.channelId)) {
-        return i.editReply(slashReply('this channel is not on the allowlist.'));
-      }
-      const user = i.options.getUser('user');
-      const label = i.options.getString('label');
-      const awakeIds = awakeRecords(store.all())
-        .filter((r) => live.has(r.id)).map((r) => r.id);
-      const inGuild = awakeIds.filter((id) =>
-        !i.guildId || live.get(id)?.guilds.cache.has(i.guildId));
-      const rec = label
-        ? store.get(label)
-        : store.byId(inGuild[Math.floor(Math.random() * inGuild.length)]);
-      if (!rec || !live.has(rec.id)
-        || (i.guildId && !live.get(rec.id).guilds.cache.has(i.guildId))) {
-        return i.editReply(slashReply('no bot available.'));
-      }
-      if (label) wakeBot(rec);
-      const turns = clamp(i.options.getInteger('turns') ?? 12, 1, 25);
-      startSession(i.channelId, user.id, rec.id, turns);
-      return i.editReply(slashReply(`${rec.label} is talking to ${user.username}.`));
-    }
-
-    if (sub === 'convo') {
-      if (!textGate(state, i.guildId, i.channelId)) {
-        return i.editReply(slashReply('this channel is not on the allowlist.'));
-      }
-      const awakeIds = new Set(awakeRecords(store.all()).map((r) => r.id));
-      const cast = [...live.values()]
-        .filter((c) => awakeIds.has(c.jarvis.id)
-          && (!i.guildId || c.guilds.cache.has(i.guildId)))
-        .sort(() => Math.random() - 0.5).slice(0, 2);
-      if (cast.length < 2) return i.editReply(slashReply('need two awake bots online (!wake all).'));
-      const [a, b] = cast.map((c) => store.byId(c.jarvis.id));
-      const topic = i.options.getString('topic')?.slice(0, 200) || null;
-      await i.editReply(slashReply(`starting — ${a.label} vs ${b.label}${topic ? ` on ${topic}` : ''}`));
-      await runConvo(i.channel, a, b,
-        clamp(i.options.getInteger('turns') ?? 6, 1, 20), { clients: live, topic });
-      return;
-    }
-
-    if (sub === 'react') {
-      if (!textGate(state, i.guildId, i.channelId)) {
-        return i.editReply(slashReply('this channel is not on the allowlist.'));
-      }
-      const emoji = i.options.getString('emoji').trim();
-      if (!validEmoji(emoji)) return i.editReply(slashReply('that is not a usable emoji.'));
-      if (!live.size) return i.editReply(slashReply('no bots online.'));
-      const count = clamp(i.options.getInteger('count') ?? 6, 1, Math.min(30, live.size));
-      const messageId = i.options.getString('message_id')?.trim();
-      let target = null;
-      if (messageId) {
-        if (!/^\d{5,}$/.test(messageId)) return i.editReply(slashReply('message_id must be a message ID.'));
-        target = await i.channel.messages.fetch(messageId).catch(() => null);
-        if (!target) return i.editReply(slashReply('no such message in this channel.'));
-      } else {
-        const latest = await i.channel.messages.fetch({ limit: 1 }).catch(() => null);
-        target = latest?.first() ?? null;
-        if (!target) return i.editReply(slashReply('no message here to react to yet.'));
-      }
-      const n = await reactAll(target, live, emoji, count);
-      return i.editReply(slashReply(`reacted ×${n}`));
-    }
-
-    if (sub === 'autojoin') {
-      if (!i.guildId) return i.editReply(slashReply('use this in a server.'));
-      const ch = i.options.getChannel('channel');
-      const g = guildCfg(i.guildId);
-      if (!ch) { g.autoJoin = null; saveState(); return i.editReply(slashReply('autojoin off.')); }
-      if (ch.type !== ChannelType.GuildVoice && ch.type !== ChannelType.GuildStageVoice) {
-        return i.editReply(slashReply('autojoin needs a voice channel.'));
-      }
-      if (!voiceGate(state, i.guildId, ch.id)) {
-        return i.editReply(slashReply('that vc is not on the allowlist.'));
-      }
-      const min = clamp(i.options.getInteger('min') ?? 3, 0, config.maxBots);
-      const max = clamp(i.options.getInteger('max') ?? 8, 0, config.maxBots);
-      if (min > max) return i.editReply(slashReply(`min (${min}) cannot be more than max (${max}).`));
-      g.autoJoin = { channelId: ch.id, min, max };
-      saveState();
-      return i.editReply(slashReply(`autojoin ${ch.name} ${min}–${max}.`));
-    }
-
-    if (i.options.getSubcommandGroup(false) === 'mode') {
-      const c = cfg(i.channelId);
-      if (sub === 'vibe') {
-        c.vibe = i.options.getString('level');
-        saveState(); refresh();
-        return i.editReply(slashReply(`vibe ${c.vibe} here.`));
-      }
-      applyMode(c, sub); // only the named mode; 'off' clears all
-      saveState(); refresh();
-      return i.editReply(slashReply(sub === 'off' ? 'all modes + interaction off here.' : `${sub} on.`));
-    }
+    // Everything else shares runTokenCommand with the dashboard
+    // Commands page — one implementation, two surfaces.
+    const group = i.options.getSubcommandGroup(false);
+    const r = await runTokenCommand(group === 'mode' ? 'mode' : sub, {
+      label: i.options.getString('label'),
+      voiceChannel: i.options.getChannel('channel'),
+      user: i.options.getUser('user'),
+      turns: i.options.getInteger('turns'),
+      topic: i.options.getString('topic'),
+      emoji: i.options.getString('emoji'),
+      count: i.options.getInteger('count'),
+      messageId: i.options.getString('message_id'),
+      min: i.options.getInteger('min'),
+      max: i.options.getInteger('max'),
+      mode: group === 'mode' ? sub : null,
+      level: i.options.getString('level')
+    }, {
+      guildId: i.guildId, channelId: i.channelId, channel: i.channel,
+      guild: i.guild, memberVoiceChannel: i.member?.voice?.channel ?? null
+    });
+    return i.editReply(slashReply(r.text, r.title ?? null));
   } catch (e) { return i.editReply(slashReply(`error: ${redactTokens(e.message)}`)); }
 });
 

@@ -704,7 +704,7 @@ export function createDashboardAdapter({
     const stats = statsToday();
     return {
       meta: {
-        version: process.env.npm_package_version || '3.7.9',
+        version: process.env.npm_package_version || '3.8.0',
         uptimeSec: Math.floor(process.uptime())
       },
       servers: serverList,
@@ -1054,7 +1054,7 @@ export function createDashboardAdapter({
     'addBot', 'removeBot', 'takeoverStart', 'takeoverRelease',
     'takeoverFeed', 'takeoverSend', 'takeoverTyping',
     'takeoverReact', 'takeoverDelete', 'mentionSearch', 'liveFeed',
-    'vcJoin', 'vcLeave', 'vcState', 'vcSpeak'
+    'vcJoin', 'vcLeave', 'vcState', 'vcSpeak', 'runCommand', 'tokenBulk'
   ]);
 
   function normalizeActionResult(result, action) {
