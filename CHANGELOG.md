@@ -6,6 +6,47 @@ summarized from the README release sections (the historical record);
 Nothing here claims live verification — see
 `docs/AUDIT-ENTERPRISE.md` for what is and is not verified.
 
+## 3.15.0 — server migration (invite-DM campaign, no kicks)
+
+- Wrd-equivalent invite bot ported into the army: `!migrate`
+  setinvite / setmessage (invite auto-appended) / preview /
+  dry-run / startdm / stopdm / status (progress bar + ETA) /
+  bots / log [sent|skipped|failed] / addbot / help, top-level
+  `!setinvite` `!setmessage` `!startdm` `!stopdm` `!addbot`
+  aliases, and `/migrate` slash subcommands. Army bots are the
+  workers (addbot maps to /token add + /mybot add; tokens never
+  travel in chat).
+- Campaign: members chunked across worker bots in parallel,
+  1 DM per 1.2s per bot, bots skipped, DMs-disabled = skipped
+  (not failed), AbortController stopdm, pause/resume, persisted
+  invite/message/stats/log in state.json; a restart pauses a
+  running campaign for explicit resume/stop. NO kick or ban
+  anywhere in the feature.
+- Safeguards: bot owner or verified old-guild owner only
+  (admins refused), dry-run preview by default sends nothing,
+  real startdm needs the old server name typed exactly.
+  Dashboard Migration page carries the same controls with live
+  progress, ETA and log filter. New server whitelist
+  auto-approves (recorded id / invite-code join match / manual
+  approve) and gets the setup prompt on bot join.
+
+## 3.14.0 — understanding deepening + voice signalling/speed fix
+
+- Semantic intent retrieval (TF-IDF embeddings-lite, 632 examples /
+  42 intents, held-out paraphrase top-1 86.9%), entity/relation/
+  coreference/negation/quantifier/temporal understanding, knowledge
+  base (278 entities, math word problems, logic, code concepts +
+  output prediction, language detect + translation), multi-hop
+  thread reasoning, uncertainty calibration, specific clarification,
+  instruction constraints applied to final answers (local + AI).
+  Comprehension eval 20/130 (15%) -> 130/130; see
+  docs/COMPREHENSION-EVAL.md. AI prompt carries understanding summary.
+- Voice: signalling-stuck connections destroy + fresh rejoin once,
+  permission pre-check, close-code logging. Speed bug fixed:
+  mastering resamples to 48kHz before asetrate (Piper 22050Hz was
+  playing 2.18x fast); default rate 0.92, clamp 0.7-1.25, dashboard
+  per-bot rate slider, longer pauses, duration guard.
+
 ## 3.13.0 — pristine voice quality
 
 - Quality tiers (dashboard Voice picker / `!voice quality

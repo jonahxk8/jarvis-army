@@ -18,7 +18,7 @@ const root = new URL('../', import.meta.url);
 
 test('voice stack is DAVE-capable (lib >= 0.19, node >= 22.12)', () => {
   const pkg = JSON.parse(readFileSync(new URL('package.json', root)));
-  assert.match(pkg.version, /^3\.(1[123]|[2-9]\d)\./);
+  assert.match(pkg.version, /^3\.(1[1-9]|[2-9]\d)\./);
   assert.match(pkg.dependencies['@discordjs/voice'], /0\.19/);
   assert.match(pkg.dependencies['discord.js'], /14\.29/);
   assert.match(pkg.engines.node, /22\.12/);

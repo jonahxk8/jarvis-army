@@ -1,6 +1,6 @@
 # jarvis-army
 
-**v3.13.0** — one "mother" Discord bot that commands a pool of other
+**v3.15.0** — one "mother" Discord bot that commands a pool of other
 bots: the army. Every army bot runs the JARVIS persona
 (`persona/jarvis.md`) — normal group-chat voice, not a butler — with
 its own label, voice pitch, and a real personality (one of 12
@@ -29,6 +29,36 @@ Voice rule, hard: dry, short, lowercase-ish, a little mean, funny
 because understated and specific. No brand-account energy, no
 motivational poster lines, no forced meme-speak, no emoji spam.
 `test/corny.test.js` audits every line bank against that rule.
+
+## What's new in v3.15.0 — server migration (invite-DM campaign)
+
+- **Move a server without kicking anyone:** `!migrate setinvite
+  <invite>`, `!migrate setmessage <msg>` (invite auto-appended;
+  `{invite}` `{server}` `{user}` placeholders), `!migrate
+  preview` / `dry-run` (sends nothing), then `!migrate startdm
+  --confirm "<exact old server name>"` DMs every human the new
+  invite. Wrd-style verbs also work top-level (`!setinvite`,
+  `!setmessage`, `!startdm`, `!stopdm`, `!addbot`) and as
+  `/migrate` slash subcommands.
+- **Army bots are the workers:** members are chunked across the
+  bots in the old server and DMed in parallel, 1 DM per 1.2s
+  per bot; bots are skipped and DMs-disabled counts as skipped,
+  not failed. `!migrate status` shows a progress bar + ETA,
+  `bots` lists workers, `log [sent|skipped|failed]` filters
+  outcomes, `stopdm` aborts instantly, pause/resume work, and
+  invite/message/stats/log persist across restarts (a running
+  campaign comes back paused, never auto-resumed). `addbot`
+  maps to the existing private flows: `/token add` (army) or
+  `/mybot add` (server owner's own bot) — never paste a token
+  in chat.
+- **Safeguards:** bot owner or the verified owner of the old
+  server only (admins refused); dry-run is the default shape;
+  real sends need the server name typed exactly. The dashboard
+  **Migration** page has the same controls with live progress
+  and log filter. The new server is whitelist auto-approved
+  (invite resolution, join match, or manual approve) and gets
+  the setup prompt when the bots join. There is no kick or ban
+  anywhere in this feature.
 
 ## What's new in v3.9.0 — actual local human engine
 

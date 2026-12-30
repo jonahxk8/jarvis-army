@@ -255,5 +255,5 @@ test('dockerfile installs piper + voice model + espeak, version bumped', () => {
   assert.match(docker, /sha256sum -c/);
   assert.match(docker, /PIPER_VOICES_DIR/);
   const pkg = JSON.parse(readFileSync(new URL('package.json', root)));
-  assert.equal(pkg.version, '3.13.0');
+  assert.equal(pkg.version, '3.15.0');
 });

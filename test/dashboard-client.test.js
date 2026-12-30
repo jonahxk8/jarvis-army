@@ -101,6 +101,9 @@ test('dashboard client init: empty settings render app + takeover', async () => 
   sandbox.PAGE = 'live';
   assert.doesNotThrow(() => sandbox.render(),
     'live chat renders with no live data');
+  sandbox.PAGE = 'migration';
+  assert.doesNotThrow(() => sandbox.render(),
+    'migration renders with no campaign data');
   sandbox.PAGE = 'commands';
   assert.doesNotThrow(() => sandbox.render(),
     'commands renders with embedded catalog');

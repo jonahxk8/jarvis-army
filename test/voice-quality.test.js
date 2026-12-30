@@ -91,5 +91,5 @@ test('wiring: dashboard picker, command, docker high model, version', () => {
   assert.match(read('Dockerfile'), /en_US-libritts-high\.onnx/);
   assert.match(read('Dockerfile'),
     /9127a559e11603f10b366d1a20ac7426826081dbc521de4c2420c57728d73f0f/);
-  assert.equal(JSON.parse(read('package.json')).version, '3.13.0');
+  assert.equal(JSON.parse(read('package.json')).version, '3.15.0');
 });
