@@ -6,6 +6,15 @@ summarized from the README release sections (the historical record);
 Nothing here claims live verification — see
 `docs/AUDIT-ENTERPRISE.md` for what is and is not verified.
 
+## 3.9.0 — local human dialogue engine + J2C lobby wait
+
+- Discourse + planner/composer local engine primary; legacy
+  template engine fallback only. Silence contract for ambient,
+  clean factual answers, ack closure, template families banned,
+  cross-bot anti-repeat, human-eval harness (414 sims).
+- External J2C lobby: bots wait (bounded 5min), follow Bleed
+  move to temp, stay; regression test included.
+
 ## 3.8.1 — dashboard Commands UI redo (buttons, no typing)
 
 - Commands page: category tabs + command card grid

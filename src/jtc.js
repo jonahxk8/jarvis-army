@@ -57,6 +57,138 @@ export function looksLikeExternalTemp({ name = null, createdTimestamp = null,
     && now - createdTimestamp < 15 * 60_000
     && name && /['’]s\b/.test(String(name)));
 }
+// --- External J2C lobbies (Bleed voicemaster "join to create") ---
+//
+// The lobby is the opposite of a temp: it is SUPPOSED to sit
+// empty of humans. A human (or bot) landing in it is moved by
+// the external system into a fresh temp seconds later, so a bot
+// in a lobby with no human yet is mid-move, not abandoned.
+// Empty/allowlist sweeps must wait out the move instead of
+// bouncing the bot in the same minute it joined (cash/zo in the
+// Bleed lobby, gone before Bleed moved them). The wait is
+// bounded: if the external system never moves the bot (Bleed
+// ignores bots in some configs), normal empty rules resume
+// after it and the bot leaves instead of camping forever.
+export const JTC_LOBBY_WAIT_MS = 5 * 60_000;
+
+// Lobbies WE did not designate, seen by name or by a bot landing
+// in one. Keyed by channelId like externalTemps; adoptedAt is
+// the fallback wait clock for a slot with no tracked joinedAt.
+// channelId -> {channelId, guildId, name, adoptedAt, lastSeenAt}
+export const externalLobbies = new Map();
+
+export function adoptExternalLobby({ channelId, guildId, name = null,
+  now = Date.now() } = {}) {
+  if (!channelId || !guildId) return null;
+  const existing = externalLobbies.get(channelId);
+  if (existing) {
+    existing.lastSeenAt = now;
+    if (name) existing.name = name;
+    return existing;
+  }
+  const entry = {
+    channelId, guildId, name, adoptedAt: now, lastSeenAt: now
+  };
+  externalLobbies.set(channelId, entry);
+  return entry;
+}
+
+// Name heuristic for another system's J2C lobby. Decorations
+// (➕, ・, 【】, emoji) are stripped before matching so
+// "➕ Join to Create" and "join-to-create" both hit. A bare
+// "lobby" counts: a false positive only buys the bounded wait
+// above, never a permanent stay.
+export function looksLikeJtcLobby({ name = null } = {}) {
+  if (!name) return false;
+  const clean = String(name).toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+  if (!clean) return false;
+  return /\b(join to create|join 2 create|join for create|j2c|jtc|voicemaster)\b/.test(clean)
+    || /\b(join|create) (a )?(vc|voice|channel|room|temp)\b/.test(clean)
+    || /\b(temp|voice|vc) (create|creator|lobby)\b/.test(clean)
+    || /\bcreate\b.*\b(join|vc|voice|channel|room)\b/.test(clean)
+    || clean === 'lobby' || /\blobby\b/.test(clean);
+}
+
+// Is this slot still inside its lobby wait? The clock is the
+// bot's arrival in THIS channel (joinedAt, restarted on every
+// move); lobbyAdoptedAt is only a fallback when joinedAt is
+// unknown, so the wait stays bounded either way. A known lobby
+// with no clock at all waits — tracking stamps joinedAt on the
+// stay, and the next sweep re-evaluates against it.
+export function lobbyWaitState({
+  isLobby = false, joinedAt = null, lobbyAdoptedAt = null,
+  now = Date.now(), waitMs = JTC_LOBBY_WAIT_MS
+} = {}) {
+  if (!isLobby) return { isLobby: false, waiting: false, waitUntil: null };
+  const since = joinedAt ?? lobbyAdoptedAt ?? null;
+  if (since === null) {
+    return { isLobby: true, waiting: true, waitUntil: now + waitMs };
+  }
+  const waitUntil = since + waitMs;
+  return { isLobby: true, waiting: now < waitUntil, waitUntil };
+}
+
+// Pure per-slot sweep decision (autopilot vc-social tick calls
+// this for every bot x guild slot). Blacklist / unapproved
+// server evict instantly, lobby or not. A mere allowlist miss
+// never evicts with a human present (adopt the external temp),
+// inside join grace, in an adopted temp, or inside the lobby
+// wait. Empty-channel leave needs emptyLeaveMs of continuous
+// emptiness AND the lobby wait over: the empty clock may run
+// during the wait (so a stranded bot leaves on the normal
+// empty schedule, not wait+empty stacked), but the leave
+// itself is suppressed until the wait ends.
+// -> {action:'stay'|'leave', reason, emptySince} where
+// emptySince is the caller's next timer value (null = cleared).
+export function vcSweepDecision({
+  approved = true, blacklisted = false, allowed = true,
+  humans = 0, adopted = false, isLobby = false, isAutoJoin = false,
+  joinedAt = null, lobbyAdoptedAt = null, emptySince = null,
+  now = Date.now(), graceMs = 2 * 60_000,
+  lobbyWaitMs = JTC_LOBBY_WAIT_MS, emptyLeaveMs = 10 * 60_000
+} = {}) {
+  if (!approved) {
+    return { action: 'leave', reason: 'unapproved-server', emptySince: null };
+  }
+  if (blacklisted) {
+    return { action: 'leave', reason: 'blacklisted', emptySince: null };
+  }
+  const lobby = lobbyWaitState({
+    isLobby, joinedAt, lobbyAdoptedAt, now, waitMs: lobbyWaitMs
+  });
+  const inGrace = joinedAt !== null && now - joinedAt < graceMs;
+  if (!allowed && humans === 0 && !adopted && !inGrace
+    && !lobby.waiting) {
+    return { action: 'leave', reason: 'channel-not-allowed', emptySince: null };
+  }
+  if (humans > 0 || isAutoJoin) {
+    return {
+      action: 'stay',
+      reason: humans > 0
+        ? (allowed ? 'human-present' : 'external-temp-adopted')
+        : 'autojoin-home',
+      emptySince: null
+    };
+  }
+  // Empty from here. Grace (non-lobby) does not start the clock.
+  if (inGrace && !lobby.isLobby) {
+    return { action: 'stay', reason: 'join-grace', emptySince: null };
+  }
+  const since = emptySince ?? now;
+  if (lobby.waiting) {
+    return { action: 'stay', reason: 'j2c-lobby-wait', emptySince: since };
+  }
+  if (now - since > emptyLeaveMs) {
+    return { action: 'leave', reason: 'empty-vc', emptySince: null };
+  }
+  return {
+    action: 'stay',
+    reason: lobby.isLobby ? 'j2c-lobby-wait-over' : 'empty-wait',
+    emptySince: since
+  };
+}
+
 export const JTC_DEFAULT_MIN = 3;
 export const JTC_DEFAULT_MAX = 5;
 

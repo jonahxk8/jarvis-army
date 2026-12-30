@@ -21,10 +21,13 @@ import { store } from './store.js';
 import { attachEars, live } from './army.js';
 import {
   currentVoiceChannel, hasVoiceConnection, inVoiceGrace, join,
-  leave, speak, voiceProfileForBot, voiceSlotsOf
+  leave, speak, voiceJoinedAt, voiceProfileForBot, voiceSlotsOf
 } from './voice.js';
-import { adoptExternalTemp, externalTemps, jtcTemps, normalizeJtc }
-  from './jtc.js';
+import {
+  adoptExternalLobby, adoptExternalTemp, externalLobbies,
+  externalTemps, jtcTemps, lobbyWaitState, looksLikeJtcLobby,
+  normalizeJtc, vcSweepDecision
+} from './jtc.js';
 import { isBlacklisted } from './channels.js';
 import {
   contextStore, greetingRecentlyAnswered, humanActive, isBusy,
@@ -357,6 +360,40 @@ const humansIn = (channel) => {
 const voiceBlacklisted = (guildId, channelId) => isBlacklisted(
   state.guilds?.[guildId]?.channelAccess, channelId);
 
+// External J2C lobby (Bleed "join to create") detection for a
+// live channel: registered lobby, lobby-like name, or our own
+// configured JTC lobby. Seeing one registers it so the move
+// handler and later sweeps agree it is a lobby even if the
+// channel is renamed mid-wait.
+function lobbyInfoFor(guildId, channel, now = Date.now()) {
+  if (!guildId || !channel?.id) return { isLobby: false, adoptedAt: null };
+  const ownLobbyId = normalizeJtc(guildCfg(guildId).jtc)?.channelId;
+  const isLobby = externalLobbies.has(channel.id)
+    || channel.id === ownLobbyId
+    || looksLikeJtcLobby({ name: channel.name });
+  if (!isLobby) return { isLobby: false, adoptedAt: null };
+  const entry = adoptExternalLobby({
+    channelId: channel.id, guildId, name: channel.name ?? null, now
+  });
+  return { isLobby: true, adoptedAt: entry?.adoptedAt ?? null };
+}
+
+// Is this bot still waiting out an external system's move from
+// a J2C lobby to its temp? While true, no empty/allowlist/
+// excess/social-move rule in this file may bounce it out —
+// only blacklist/unapproved (checked by callers first) or an
+// explicit leave ends the wait early.
+function inLobbyWait(client, guildId, channel, now = Date.now()) {
+  const info = lobbyInfoFor(guildId, channel, now);
+  if (!info.isLobby) return false;
+  return lobbyWaitState({
+    isLobby: true,
+    joinedAt: voiceJoinedAt(client, guildId),
+    lobbyAdoptedAt: info.adoptedAt,
+    now
+  }).waiting;
+}
+
 // Signals for one guild, approximated from what the runtime can see:
 // contextStore (distinct human speakers / human messages), voice
 // channel membership, onboarding joinedAt + member cache joins.
@@ -491,6 +528,8 @@ async function tick() {
       if (hard || (humansIn(ch).length === 0)) {
         for (const { client } of here) {
           if (!hard && inVoiceGrace(client, Date.now(), g.guildId)) continue;
+          // J2C lobby: empty is normal, Bleed move still pending.
+          if (!hard && inLobbyWait(client, g.guildId, ch)) continue;
           leave(client, hard ? 'blacklisted' : 'channel-not-allowed',
             g.guildId);
         }
@@ -526,9 +565,11 @@ async function tick() {
         await sleep(1100);
       }
     } else if (here.length > max) {
-      // Never excess-evict a bot inside its join grace.
+      // Never excess-evict a bot inside its join grace or its
+      // J2C lobby wait (the external move has not landed yet).
       const excess = [...here]
-        .filter(({ client }) => !inVoiceGrace(client, Date.now(), g.guildId))
+        .filter(({ client }) => !inVoiceGrace(client, Date.now(), g.guildId)
+          && !inLobbyWait(client, g.guildId, ch))
         .sort(() => Math.random() - 0.5)
         .slice(0, here.length - max);
       for (const { client } of excess) {
@@ -676,11 +717,15 @@ async function groupAutomationTick() {
         for (const entry of castOrder) {
           if (currentVoiceChannel(entry.client, channel.guildId)
             !== channel.id) continue;
-          // Grace + human-present protection, scoped to this guild.
+          // Grace + human-present + J2C lobby-wait protection,
+          // scoped to this guild. An empty lobby is mid-move,
+          // not a dead group VC.
           if (humans > 0 && !voiceBlacklisted(channel.guildId, channel.id)) {
             continue;
           }
           if (inVoiceGrace(entry.client, Date.now(), channel.guildId)
+            && !voiceBlacklisted(channel.guildId, channel.id)) continue;
+          if (inLobbyWait(entry.client, channel.guildId, channel)
             && !voiceBlacklisted(channel.guildId, channel.id)) continue;
           leave(entry.client,
             humans === 0 ? 'group-vc-empty' : 'channel-not-allowed',
@@ -1381,54 +1426,64 @@ async function vcSocialTick() {
   // inside join grace — that is someone else's J2C temp (Bleed
   // voicemaster), adopted instead. Our JTC temps inherit lobby
   // allowance; external temps are never cleaned up by us.
+  // An external J2C LOBBY ("join to create") is empty of humans
+  // by design while Bleed moves joiners to a temp: bots there
+  // wait out JTC_LOBBY_WAIT_MS with no empty/allowlist eviction
+  // (vcSweepDecision in jtc.js owns the rules; this loop only
+  // supplies live state and applies the verdict).
   for (const entry of allEntries) {
     for (const slot of voiceSlotsOf(entry.client)) {
       const channelId = slot.channelId;
       const guildId = slot.guildId;
       if (!channelId || !guildId) continue;
       const guild = mother.guilds.cache.get(guildId);
-      const channel = guild?.channels.cache.get(channelId);
+      if (!guild) continue; // no cache, no eviction on a guess
+      const channel = guild.channels.cache.get(channelId);
       const key = `${entry.id}:${guildId}:${channelId}`;
       const tempLobbyId = jtcTemps.has(channelId)
         ? normalizeJtc(guildCfg(guildId).jtc)?.channelId : null;
       const allowedHere = voiceGate(state, guildId, channelId)
         || (tempLobbyId && voiceGate(state, guildId, tempLobbyId));
-      const humans = channel ? humansIn(channel).length : 0;
-      if (guild && !allowedHere) {
+      if (!channel) {
+        // Channel gone from cache: hard gates still evict, the
+        // empty/allowlist rules need a live channel to judge.
         if (!guildApproved(state, guildId)) {
           leave(entry.client, 'unapproved-server', guildId);
           emptyVcSince.delete(key);
-          continue;
-        }
-        if (voiceBlacklisted(guildId, channelId)) {
+        } else if (voiceBlacklisted(guildId, channelId)) {
           leave(entry.client, 'blacklisted', guildId);
           emptyVcSince.delete(key);
-          continue;
         }
-        if (humans > 0) {
-          adoptExternalTemp({ channelId, guildId });
-        } else if (!externalTemps.has(channelId)
-          && !inVoiceGrace(entry.client, now, guildId)) {
-          leave(entry.client, 'channel-not-allowed', guildId);
-          emptyVcSince.delete(key);
-          continue;
-        }
+        continue;
       }
-      if (!channel) continue;
-      const isAutoJoin = guildCfg(guildId).autoJoin?.channelId === channelId;
-      if (humans === 0 && !isAutoJoin
-        && !inVoiceGrace(entry.client, now, guildId)) {
-        const since = emptyVcSince.get(key) ?? now;
-        emptyVcSince.set(key, since);
-        if (now - since > 10 * 60_000) {
-          leave(entry.client, 'empty-vc', guildId);
-          emptyVcSince.delete(key);
-          if (externalTemps.has(channelId)) {
-            externalTemps.delete(channelId);
-          }
-        }
-      } else {
+      const humans = humansIn(channel).length;
+      const lobby = lobbyInfoFor(guildId, channel, now);
+      const decision = vcSweepDecision({
+        approved: guildApproved(state, guildId),
+        blacklisted: voiceBlacklisted(guildId, channelId),
+        allowed: Boolean(allowedHere),
+        humans,
+        adopted: externalTemps.has(channelId),
+        isLobby: lobby.isLobby,
+        isAutoJoin: guildCfg(guildId).autoJoin?.channelId === channelId,
+        joinedAt: slot.joinedAt,
+        lobbyAdoptedAt: lobby.adoptedAt,
+        emptySince: emptyVcSince.get(key) ?? null,
+        now
+      });
+      if (humans > 0 && !allowedHere && !lobby.isLobby
+        && decision.action === 'stay') {
+        adoptExternalTemp({ channelId, guildId });
+      }
+      if (decision.emptySince === null) emptyVcSince.delete(key);
+      else emptyVcSince.set(key, decision.emptySince);
+      if (decision.action === 'leave') {
+        leave(entry.client, decision.reason, guildId);
         emptyVcSince.delete(key);
+        if (decision.reason === 'empty-vc'
+          && externalTemps.has(channelId)) {
+          externalTemps.delete(channelId);
+        }
       }
     }
   }
@@ -1517,6 +1572,9 @@ async function vcSocialTick() {
       }
       if (inVoiceGrace(e.client, now, guild.id)) return false;
       const from = guild.channels.cache.get(hereChannel);
+      // Never drift out of a J2C lobby mid-wait: the external
+      // move to a temp is still coming.
+      if (from && inLobbyWait(e.client, guild.id, from, now)) return false;
       return from && humansIn(from).length <= 1
         && hereChannel !== liveVc.ch.id;
     });

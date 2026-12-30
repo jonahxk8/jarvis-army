@@ -602,7 +602,7 @@ const TOPIC_CORES = [
   'i used to like {topic}', '{topic} is not for me',
   'ok but {topic} tho', '{topic} is better than u think',
   'u lost me at {topic}', '{topic} is a no from me',
-  'honestly {topic} is whatever', '{topic} fans scare me',
+  'honestly {topic} has its moments', '{topic} fans scare me',
   'i have never cared about {topic}', '{topic} is good sometimes',
   'that {topic} take is wrong', '{topic}?? ok explain',
   'nah i get the {topic} thing', '{topic} is washed',
@@ -854,7 +854,7 @@ const STOPWORDS = new Set(('the a an and or but if then so to of in on at for wi
   + 'thing things stuff someone somebody anyone anybody everyone everybody nobody '
   + 'one two first second next last other another same own more most much many '
   + 'hbu wbu wyd hru omw brb gtg idk idc tbh imo bc cuz smth ikr ofc btw wym '
-  + 'ong icl deadass lowkey highkey aight aye hmm huh eh oh well right listen look '
+  + 'ong icl deadass lowkey highkey aight aye hmm huh eh oh well right listen look explain setup perfect tho though meters cooked quiet gone '
   + 'wait hold anyways anyway rate find get give send bring fetch dont doesnt didnt isnt arent wasnt werent havent hasnt wont wouldnt couldnt shouldnt aint even actually literally said says saying mean means meant fw').split(' '));
 
 // Words that can never be (or start) a topic on their own.

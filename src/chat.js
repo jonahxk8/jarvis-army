@@ -1,5 +1,6 @@
 import { banterAllowed, cfg, flushState, guildCfg, saveState, state } from './state.js';
 import { banterExchange, extractTopic, voiceFor } from './lines.js';
+import { analyzeDiscourse } from './discourse.js';
 import {
   adaptiveCooldownMs, backoffScale, channelVibe, contentKind,
   createBudget, createContextStore, createThreadTracker,
@@ -3591,6 +3592,13 @@ async function maybeChimeIn(client, rec, msg, replyText) {
   // after a greeting was answered.
   if (isLightTouchText(msg.content) || isLightTouchText(replyText)
     || greetingRecentlyAnswered(msg.channelId)) return;
+  // Never chime on a factual Q&A or an ack closure — that was the
+  // "eh, meters, boy" pile-on. Silence is the human move.
+  try {
+    const d = analyzeDiscourse(msg.content, { directed: false });
+    if (['question-factual', 'ack', 'greeting', 'farewell', 'thanks']
+      .includes(d.speechAct)) return;
+  } catch { /* gate never breaks chat */ }
   const c = cfg(msg.channelId, msg.guildId);
   if (c.interact === false || !gateAllows(msg.guildId, msg.channelId)) return;
   const now = Date.now();
@@ -3754,8 +3762,10 @@ export async function line(client, rec, msg, text,
       role: plan?.entryStyle ?? null,
       debate: plan?.debate ?? null,
       stance: plan?.debate?.stance ?? null,
-      directed: true, reasoning
+      directed: isDM || !['ambient', 'chain'].includes(plan?.reason ?? kind),
+      reasoning
     }));
+    if (meta?.silence || !thought) return null;
     // Anti-echo quality gate: regenerate once, else clarify/silence.
     try {
       const gate = qualityGate(thought, {
@@ -3778,7 +3788,7 @@ export async function line(client, rec, msg, text,
             speaker: plan?.speakerName ?? msg.author.username,
             text, state: isDM ? null : state,
             guildId: msg.guildId ?? null, channelId: msg.channelId,
-            userId: msg.author.id, directed: true, reasoning,
+            userId: msg.author.id, directed: isDM || !['ambient', 'chain'].includes(plan?.reason ?? kind), reasoning,
             recentLines: recentForReasoning, topic,
             personality: profile, mood, vibe: plan?.vibe ?? 'normal'
           });
@@ -3796,6 +3806,8 @@ export async function line(client, rec, msg, text,
     } catch { /* gate never breaks chat */ }
     }
     let reply = thought;
+    const cleanAnswer = Boolean(meta?.cleanAnswer
+      || meta?.aiKind === 'factual' || meta?.category === 'factQuestion');
     const support = ['venting', 'sad', 'serious'].includes(sentiment.mood);
     const lightTouch = !support && (plan?.lightTouch
       ?? isLightTouchText(text, plan?.botNames ?? []));
@@ -3807,9 +3819,9 @@ export async function line(client, rec, msg, text,
       // Returning-regular absence line or an old lore/channel
       // callback, sparingly, as its own first message — never on a
       // short reply, never past the total-length cap (helper).
-      if (!isDM && !support && plan?.absenceLine && Math.random() < 0.7) {
+      if (!cleanAnswer && !isDM && !support && plan?.absenceLine && Math.random() < 0.7) {
         reply = prependCallbackLine(plan.absenceLine, reply);
-      } else if (!isDM && !support && Math.random() < 0.06) {
+      } else if (!cleanAnswer && !isDM && !support && Math.random() < 0.06) {
         const callback = loreCallbackLine(state, {
           channelId: msg.channelId, guildId: msg.guildId,
           userId: msg.author.id
@@ -3818,11 +3830,12 @@ export async function line(client, rec, msg, text,
             { guildId: msg.guildId }) : null);
         if (callback) reply = prependCallbackLine(callback, reply);
       }
-      if (!isDM && !support) reply = shortenForBattery(reply, fx);
+      if (!cleanAnswer && !isDM && !support) reply = shortenForBattery(reply, fx);
     }
     // Normalize the internal delimiter so delivery plans cannot
     // drop segments past their part cap; extras merge to spaces.
-    reply = splitSendParts(reply, realism ? 3 : 2).join(' ||| ');
+    reply = cleanAnswer ? splitSendParts(reply, 1).join(' ')
+      : splitSendParts(reply, realism ? 3 : 2).join(' ||| ');
 
     // Realism delivery: typing splits/delays by personality + mood
     // speed + chat speed; react-then-reply; rare typo+correction

@@ -89,9 +89,10 @@ import {
 import { normalizeWelcomeConfig, parseWelcomeArgs } from './welcome.js';
 import { parseRepeatArgs, resolveRepeatMode } from './repeat.js';
 import {
-  adoptExternalTemp, externalTemps, jtcDecision, jtcTemps,
-  looksLikeExternalTemp, normalizeJtc, parseJtcArgs, selectGroup,
-  staggerDelays, tempChannelName
+  adoptExternalLobby, adoptExternalTemp, externalLobbies,
+  externalTemps, jtcDecision, jtcTemps, lobbyWaitState,
+  looksLikeExternalTemp, looksLikeJtcLobby, normalizeJtc,
+  parseJtcArgs, selectGroup, staggerDelays, tempChannelName
 } from './jtc.js';
 import {
   allowChannel, blacklistChannel, channelAccessConflicts,
@@ -1580,6 +1581,24 @@ const voiceBlacklistedHere = (guildId, channelId) => Boolean(guildId
   && channelId
   && isBlacklisted(state.guilds?.[guildId]?.channelAccess, channelId));
 
+// External J2C lobby (Bleed "join to create") or our own JTC
+// lobby? Registered lobby, lobby-like channel name, or the
+// configured lobby id. Seeing one registers it (adoptedAt is
+// the fallback wait clock) so every sweep/move agrees.
+function lobbyInfoHere(guild, guildId, channelId) {
+  if (!guildId || !channelId) return { isLobby: false, adoptedAt: null };
+  const channel = guild?.channels?.cache?.get(channelId) ?? null;
+  const ownLobbyId = normalizeJtc(guildCfg(guildId).jtc)?.channelId;
+  const isLobby = externalLobbies.has(channelId)
+    || channelId === ownLobbyId
+    || looksLikeJtcLobby({ name: channel?.name });
+  if (!isLobby) return { isLobby: false, adoptedAt: null };
+  const entry = adoptExternalLobby({
+    channelId, guildId, name: channel?.name ?? null
+  });
+  return { isLobby: true, adoptedAt: entry?.adoptedAt ?? null };
+}
+
 // May a bot JOIN/stay in this VC? Allowlisted, our JTC temp, or
 // someone else's temp (Bleed voicemaster) with a human present —
 // external temps are never on the allowlist, and refusing /
@@ -1623,8 +1642,10 @@ const blockedVoice = (channelId, group = null) =>
 
 // Bots sitting in a now-disallowed VC leave — per guild slot.
 // Blacklisted/unapproved evicts instantly; a mere allowlist miss
-// (external Bleed temp) never evicts while a human is present or
-// inside the join grace. Our JTC temps inherit the lobby.
+// (external Bleed temp) never evicts while a human is present,
+// inside the join grace, or inside a J2C lobby wait (empty of
+// humans by design, external move to a temp still pending).
+// Our JTC temps inherit the lobby.
 export function enforceVoiceAllowlist(guildId = null) {
   let left = 0;
   for (const rec of store.all()) {
@@ -1642,11 +1663,16 @@ export function enforceVoiceAllowlist(guildId = null) {
         leave(client, 'blacklisted', gid); left++; continue;
       }
       const guild = client.guilds?.cache?.get(gid) ?? null;
+      const lobby = lobbyInfoHere(guild, gid, channelId);
       if (humansInChannel(guild, channelId).length > 0) {
-        adoptExternalTemp({ channelId, guildId: gid });
+        if (!lobby.isLobby) adoptExternalTemp({ channelId, guildId: gid });
         continue;
       }
       if (inVoiceGrace(client, Date.now(), gid)) continue;
+      if (lobbyWaitState({
+        isLobby: lobby.isLobby, joinedAt: slot.joinedAt,
+        lobbyAdoptedAt: lobby.adoptedAt
+      }).waiting) continue;
       leave(client, 'channel-not-allowed', gid);
       left++;
     }
@@ -4335,23 +4361,54 @@ function handleBotVoiceMove(oldS, newS) {
   if (!hasVoiceConnection(client, guild.id)) return null;
   const humans = newS.channelId
     ? humansInChannel(guild, newS.channelId).length : 0;
+  const approved = guildApproved(state, guild.id);
+  const blacklisted = voiceBlacklistedHere(guild.id, newS.channelId);
+  // External J2C: register the lobby/temp BEFORE the decision so
+  // the verdict sees it. A lobby is empty of humans by design
+  // (Bleed moves joiners to a temp); a move OUT of a lobby is
+  // that delivery landing. Neither may read as "empty
+  // disallowed channel, leave" — that bounced cash/zo out of
+  // the Bleed lobby in the same minute they joined it.
+  const destLobby = lobbyInfoHere(guild, guild.id, newS.channelId);
+  const fromLobby = oldS.channelId && oldS.channelId !== newS.channelId
+    ? lobbyInfoHere(guild, guild.id, oldS.channelId).isLobby : false;
+  const destChannel = newS.channelId
+    ? guild.channels.cache.get(newS.channelId) : null;
+  if (approved && !blacklisted && newS.channelId
+    && !destLobby.isLobby && !jtcTemps.has(newS.channelId)
+    && looksLikeExternalTemp({
+      name: destChannel?.name,
+      createdTimestamp: destChannel?.createdTimestamp
+    })) {
+    adoptExternalTemp({ channelId: newS.channelId, guildId: guild.id });
+  }
   const decision = noteExternalVoiceMove(client, {
     guildId: guild.id,
     oldChannelId: oldS.channelId ?? null,
     newChannelId: newS.channelId ?? null,
-    approved: guildApproved(state, guild.id),
+    approved,
     allowed: !newS.channelId
       || voiceAllowedHere(guild.id, newS.channelId),
-    blacklisted: voiceBlacklistedHere(guild.id, newS.channelId),
+    blacklisted,
     humans,
-    adopted: Boolean(newS.channelId && externalTemps.has(newS.channelId))
+    adopted: Boolean(newS.channelId && externalTemps.has(newS.channelId)),
+    isLobby: destLobby.isLobby,
+    fromLobby,
+    lobbyAdoptedAt: destLobby.adoptedAt
   });
   if (decision.action === 'stay') {
-    // Someone else's temp (Bleed voicemaster): adopt it so empty /
-    // allowlist rules never evict from it while a human is there.
-    // Our own temps are already registered; never double-register.
-    if (newS.channelId && !jtcTemps.has(newS.channelId)
+    if (destLobby.isLobby) {
+      log.info('voice',
+        `${store.byId(recId)?.label ?? recId} waiting in J2C lobby `
+        + `<#${newS.channelId}> for the external move to a temp `
+        + `(${decision.reason})`);
+    } else if (newS.channelId && !jtcTemps.has(newS.channelId)
       && !voiceAllowedHere(guild.id, newS.channelId)) {
+      // Someone else's temp (Bleed voicemaster): adopt it so empty /
+      // allowlist rules never evict from it while a human is there.
+      // Our own temps are already registered; never double-register.
+      // A lobby is never adopted as a temp: its wait is bounded,
+      // a temp adoption would strand bots there past it.
       const ch = guild.channels.cache.get(newS.channelId);
       adoptExternalTemp({
         channelId: newS.channelId, guildId: guild.id

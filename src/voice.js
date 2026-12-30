@@ -6,6 +6,7 @@ import { truncate } from './util.js';
 import { parseNameCalls } from './interact.js';
 import { resolveAiConfig } from './freestack.js';
 import { logEvent } from './logging.js';
+import { JTC_LOBBY_WAIT_MS, lobbyWaitState } from './jtc.js';
 
 // Heavy voice deps load defensively: the pure ears logic below
 // (routing, echo/VAD guards, rate limits) must stay importable in
@@ -632,12 +633,27 @@ export const currentVoiceGuild = (client, guildId = null) => {
 // human is in the channel, inside the join grace, or in an
 // adopted external temp. Allowlist-miss eviction only applies to
 // an empty channel past grace.
+//
+// External J2C lobby (Bleed "join to create"): the lobby is
+// empty of humans BY DESIGN — the external system moves joiners
+// into a temp seconds later. Landing in a lobby therefore
+// starts a bounded wait (JTC_LOBBY_WAIT_MS) instead of an
+// empty/allowlist eviction, and being moved OUT of a lobby is
+// that system delivering the bot to its temp: follow the move
+// and stay, even if the temp is not allowlisted, no human has
+// landed in it yet (cache lag), and the join grace from the
+// lobby arrival already expired. Arrival is judged on the move
+// itself, never on joinedAt — that timestamp belongs to the
+// PREVIOUS channel, and using it here is what bounced bots out
+// of the lobby in the same minute they joined it.
 export function voiceMoveDecision({
   trackedGuildId = null, trackedChannelId = null,
   guildId = null, oldChannelId = null, newChannelId = null,
   approved = true, allowed = true, blacklisted = false,
   humans = 0, joinedAt = null, now = Date.now(),
-  graceMs = VC_JOIN_GRACE_MS, adopted = false
+  graceMs = VC_JOIN_GRACE_MS, adopted = false,
+  isLobby = false, fromLobby = false, lobbyAdoptedAt = null,
+  lobbyWaitMs = JTC_LOBBY_WAIT_MS
 } = {}) {
   if (!newChannelId) {
     return trackedChannelId || oldChannelId
@@ -646,9 +662,19 @@ export function voiceMoveDecision({
   }
   if (!approved) return { action: 'leave', reason: 'unapproved-server' };
   if (blacklisted) return { action: 'leave', reason: 'blacklisted' };
+  const arrived = oldChannelId !== newChannelId
+    || (trackedChannelId !== null && trackedChannelId !== newChannelId);
+  if (fromLobby && arrived) {
+    return { action: 'stay', reason: 'j2c-lobby-move' };
+  }
   if (!allowed) {
     if (adopted) return { action: 'stay', reason: 'external-temp-adopted' };
     if (humans > 0) return { action: 'stay', reason: 'human-present' };
+    if (isLobby && (arrived || lobbyWaitState({
+      isLobby, joinedAt, lobbyAdoptedAt, now, waitMs: lobbyWaitMs
+    }).waiting)) {
+      return { action: 'stay', reason: 'j2c-lobby-wait' };
+    }
     if (joinedAt !== null && now - joinedAt < graceMs) {
       return { action: 'stay', reason: 'join-grace' };
     }
@@ -674,7 +700,8 @@ export function voiceMoveDecision({
 export function noteExternalVoiceMove(client, {
   guildId = null, oldChannelId = null, newChannelId = null,
   approved = true, allowed = true, blacklisted = false,
-  humans = 0, adopted = false, now = Date.now()
+  humans = 0, adopted = false, now = Date.now(),
+  isLobby = false, fromLobby = false, lobbyAdoptedAt = null
 } = {}) {
   const id = client?.user?.id;
   if (!id) return { action: 'none', reason: 'no-client' };
@@ -685,7 +712,8 @@ export function noteExternalVoiceMove(client, {
     trackedGuildId: guildId,
     trackedChannelId: currentVoiceChannel(client, guildId),
     guildId, oldChannelId, newChannelId, approved, allowed,
-    blacklisted, humans, adopted, now,
+    blacklisted, humans, adopted, now, isLobby, fromLobby,
+    lobbyAdoptedAt,
     joinedAt: voiceJoinedAt(client, guildId)
   });
   if (!conn) return { ...decision, action: 'none', reason: 'no-connection' };

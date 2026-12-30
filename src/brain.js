@@ -33,10 +33,11 @@ import {
 } from './context-package.js';
 import { maybeSlangInsert } from './advanced.js';
 import {
-  ensureEngineState, forgetEngineUser, generateReply,
+  ensureEngineState, forgetEngineUser, generateReply, updateDialogueState,
   perceiveMessage, resolveReferences, splitDelimiterParts,
   stripDelimiter, tidyShortReply
 } from './engine.js';
+import { humanReply } from './human-engine.js';
 
 // Resolve persona/ relative to the repo, not the process cwd, so the
 // bot starts the same from any working directory.
@@ -654,7 +655,11 @@ function styledParts(picked, rich) {
     ? picked.parts.flatMap((part) => splitDelimiterParts(part))
     : splitDelimiterParts(picked.text);
   const parts = rawParts.map((part) => {
-    if (rich.full) return stripDelimiter(part);
+    // Human-engine lines are already voiced; restyling adds the
+    // random tails ("..., anyway") that made replies sound fake.
+    if (rich.full || picked.source === 'human-engine') {
+      return stripDelimiter(part);
+    }
     return tidyShortReply(styleLine(part, rich.profile, {
       category: picked.category ?? 'statement',
       catchphrase: false, emoji: false
@@ -1379,16 +1384,39 @@ export function localThinkWithMeta(rec, opts = {}) {
   }
   rich.updateDialogue = !opts.dialogueUpdated;
 
-  const generated = normalizeEngineReply(
+  // Human engine primary (v3.9): discourse + planner/composer.
+  // Legacy template engine is fallback only for declined shapes.
+  let human = null;
+  try { human = humanReply(rec, rich, opts); } catch { human = null; }
+  if (human?.silence) {
+    return {
+      text: '',
+      meta: {
+        source: 'human-engine', category: 'statement', style: 'silence',
+        parts: [], archetype: rich.profile?.archetype ?? null,
+        confidence: human.confidence, dialogue, perception,
+        memoryCallback: null, silence: true, cleanAnswer: false,
+        discourse: human.discourse?.speechAct ?? null
+      }
+    };
+  }
+  const generated = human ?? normalizeEngineReply(
     callEngine(generateReply, { state, rec, text: rich.text, opts: rich }));
+  if (human && rich.updateDialogue) {
+    try {
+      callEngine(updateDialogueState,
+        { state, rec, text: rich.text, opts: { ...rich, perception } });
+    } catch { /* dialogue never breaks replies */ }
+  }
   const picked = generated ?? slangFloor(rec, opts, rich);
+  const cleanAnswer = Boolean(picked.cleanAnswer);
 
   // Approved server slang, sparse: only in a real exchange, never
   // on support/social lines, never stacked.
   const inputWords = String(rich.text ?? '').split(/\s+/)
     .filter(Boolean).length;
   let pickedOut = picked;
-  if (!rich.supportOnly && rich.approvedSlang.length
+  if (!cleanAnswer && picked.style !== 'ack' && !rich.supportOnly && rich.approvedSlang.length
     && inputWords >= 5
     && !['greeting', 'thanksReply', 'signoff', 'smalltalk', 'howAreYou']
       .includes(picked.category)) {
@@ -1402,7 +1430,7 @@ export function localThinkWithMeta(rec, opts = {}) {
   }
   // Favorite control: insults from a favorite get a warm
   // deflection, never a roast back, and never feed the meter.
-  if (rich.userControls?.favorite && !rich.supportOnly
+  if (!cleanAnswer && rich.userControls?.favorite && !rich.supportOnly
     && ['insultReply', 'accusationReply'].includes(picked.category)) {
     const who = rich.speakerName && rich.speakerName !== 'someone'
       ? rich.speakerName : null;
@@ -1417,7 +1445,7 @@ export function localThinkWithMeta(rec, opts = {}) {
   }
   // Unified-intelligence generation overrides (v3.5): personality
   // stance and emotional read shape WHAT is said, not just style.
-  if (rich.turn && !rich.supportOnly) {
+  if (!cleanAnswer && picked.style !== 'ack' && picked.style !== 'support' && rich.turn && !rich.supportOnly) {
     const rng2 = typeof opts.rng === 'function' ? opts.rng : Math.random;
     const intentName = rich.turn.intent?.intent;
     if (['venting', 'distress'].includes(intentName)) {
@@ -1491,7 +1519,7 @@ export function localThinkWithMeta(rec, opts = {}) {
         bumpUserStat(opts.state,
           opts.userId ?? opts.authorId, 'glazing');
       }
-      if (!rich.userControls?.favorite
+      if (!cleanAnswer && !rich.userControls?.favorite
         && ['disagree', 'insultReply', 'accusationReply']
           .includes(picked.category)) {
         const receipt = receiptCallback(opts.state, {
@@ -1516,12 +1544,15 @@ export function localThinkWithMeta(rec, opts = {}) {
   // Engine already prepended the callback when it generated; only
   // the slang-floor fallback needs it added here.
   const engineCallback = picked.raw?.memoryCallback ?? null;
-  const parts = !generated && memoryLine
+  const parts = memoryLine && !cleanAnswer && picked.style !== 'ack'
+    && (human || !generated)
     ? [memoryLine, ...styled] : styled;
   return {
     text: parts.join(' '),
     meta: {
-      source: generated ? 'engine' : 'slang-floor',
+      source: human ? 'human-engine' : generated ? 'engine' : 'slang-floor',
+      cleanAnswer, silence: false,
+      discourse: human?.discourse?.speechAct ?? null,
       category: picked.category ?? null,
       style: picked.style ?? null, parts,
       archetype: picked.archetype ?? rich.profile?.archetype ?? null,
@@ -1746,6 +1777,11 @@ export async function thinkWithMeta(rec, opts = {}) {
       cleaned = null;
     }
   }
+  if (cleaned && kind === 'factual') {
+    // Clean answer only: first part, no tail sentence/question.
+    cleaned = splitDelimiterParts(cleaned)[0] ?? cleaned;
+    cleaned = cleaned.replace(/\s+(but|also|anyway|btw)\b[^.!?]*[.!?]?$/i, '').trim();
+  }
   if (cleaned) {
     // Directed chat: AI is primary — a cleaned, validated reply is
     // sent as-is; local only covers no-key/budget/429/rejection.
@@ -1764,7 +1800,7 @@ export async function thinkWithMeta(rec, opts = {}) {
         return finish(parts.join(' '), {
           source: 'free-ai', category: null, style: null, parts,
           archetype: rich.profile?.archetype ?? null,
-          aiKind: kind, aiRoute: route.reason, directed: route.directed,
+          aiKind: kind, cleanAnswer: kind === 'factual', aiRoute: route.reason, directed: route.directed,
           aiSource: resolved.source,
           aiProvider: hit.provider ?? null, aiModel: hit.model ?? null,
           memoryCallback: memoryLine

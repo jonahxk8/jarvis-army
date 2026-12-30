@@ -236,7 +236,10 @@ const FORBIDDEN_PATTERNS = [
   /\b(side )?quest(s|ing)?\b/i,
   /\bduel(s|ing)?\b/i,
   /\b(place|placing|make|making) (a )?bet\b|\bbet on\b|\bwager\b|\bprediction bet\b/i,
-  /\b(dm me|check your dms|slide into (my|your) dms|message me privately)\b/i
+  /\b(dm me|check your dms|slide into (my|your) dms|message me privately)\b/i,
+  // v3.9 template-dialog families (screenshot loops)
+  /\bmixed on \w/i, /\bis whatever\b/i, /\? explain\b/i,
+  /^eh,? \w+,? boy\b/i, /^yeah,? cooked\b/i, /\bgone quiet\?/i
 ];
 // Current sparse slang only; dead slang is gated above. One per
 // message at most — two already reads as trying hard.
@@ -1370,7 +1373,7 @@ const TAKES_AGAINST = [
   'nah {topic} fell off'
 ];
 const TAKES_NEUTRAL = [
-  '{topic} is whatever', 'mixed on {topic}', '{topic} depends',
+  '{topic} has its moments', 'depends on the day with {topic}', '{topic} is fine sometimes',
   'i dont know, {topic} is fine'
 ];
 const SUPPORT_LINES = [
@@ -1384,7 +1387,7 @@ const ARCHETYPE_TAKES = {
   'mean-girl': ['{topic}? be serious', 'thats embarrassing', 'oh. ok'],
   instigator: ['say it again', 'you sure about that', '{topic}? really'],
   hyper: ['wait {topic}?', 'nah thats crazy', '{topic}??'],
-  chill: ['{topic} is whatever', 'we good', 'eh, {topic}'],
+  chill: ['we good', 'im not mad at it', 'its alright'],
   'wholesome-real': ['you good tho', 'ok but how are you',
     '{topic} aside, you eaten'],
   'gym-bro': ['light work', 'protein first', 'we move'],
@@ -1725,7 +1728,7 @@ export function generateCandidates(ctx = {}) {
         `nah ${topic} fell off, it used to hit different`,
         `${topic} is not it, too much effort for nothing`],
       neutral: [`${topic} is fine, depends who u ask`,
-        `mixed on ${topic}, good days and bad days`]
+        `${topic} has good days and bad days`]
     };
     add({
       text: pick(rng, REASONS[stance] ?? REASONS.neutral),
@@ -1736,7 +1739,7 @@ export function generateCandidates(ctx = {}) {
       && ['opinion', 'question', 'statement'].includes(perception.category)) {
       add({
         text: pick(rng, [`whats the deal with ${topic}`,
-          `put me on ${topic}`, `${topic}? explain`,
+          `wait whats ${topic} about`,
           `wait whats ${topic} about`]),
         style: 'question', category: 'questionBack', source: 'curious'
       });
@@ -2314,7 +2317,7 @@ export function generateReply(ctx = {}) {
   const slangPhrase = r.approvedSlang
     .filter((p) => p.split(/\s+/).length <= 4 && isCleanLine(p))[0];
   if (slangPhrase && !r.support && !r.topicLocked && r.topic
-    && r.inputWords >= 5 && slangCount(text) === 0
+    && r.inputWords >= 5 && slangCount(text.replace(/^bro,?\s+/i, '')) === 0
     && winner.source !== 'approved-slang'
     && !text.toLowerCase().includes(slangPhrase)
     && r.rng() < 0.08 + r.profile.slang * 0.12) {

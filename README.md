@@ -1,6 +1,6 @@
 # jarvis-army
 
-**v3.8.1** — one "mother" Discord bot that commands a pool of other
+**v3.9.0** — one "mother" Discord bot that commands a pool of other
 bots: the army. Every army bot runs the JARVIS persona
 (`persona/jarvis.md`) — normal group-chat voice, not a butler — with
 its own label, voice pitch, and a real personality (one of 12
@@ -29,6 +29,25 @@ Voice rule, hard: dry, short, lowercase-ish, a little mean, funny
 because understated and specific. No brand-account energy, no
 motivational poster lines, no forced meme-speak, no emoji spam.
 `test/corny.test.js` audits every line bank against that rule.
+
+## What's new in v3.9.0 — actual local human engine
+
+- **New local brain:** discourse understanding (speech acts,
+  entities, stance, emotion, thread/stale-topic expiry) feeding a
+  response planner (answer/ack/react/ask/disagree/support/silence)
+  and compositional generation from 1,100+ human-written fragments
+  (`src/discourse.js`, `src/composer.js`, `src/human-engine.js`).
+  Template dialog ("mixed on X", "X is whatever", "X? explain")
+  is banned at generation and in the legacy banks.
+- Factual answers ship clean and single-part (curated facts +
+  arithmetic locally; AI factual replies collapsed, no tails).
+  Acks close threads short. Ambient bots stay silent on factual
+  Q&A/acks instead of chiming in. Cross-bot anti-repeat via
+  shared recent-line fingerprints.
+- Eval harness: 414 multi-turn sims scored relevance/humanness/
+  repetition (`test/human-eval.test.js`).
+- VC: bots wait in external join-to-create lobbies (Bleed) and
+  follow the move to the temp channel instead of leaving.
 
 ## What's new in v3.8.1 — Commands page, no typing
 
