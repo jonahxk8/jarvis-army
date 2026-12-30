@@ -8,8 +8,13 @@
 //   **Discord Account**
 //   @username — [Add Friend](https://discord.com/users/<ownerId>)
 //   **Discord Server**
-//   [discord.gg/uhh](https://discord.gg/uhh)
+//   https://discord.gg/uhh
 //   [Join Discord] [Discord Acc] [Add the bot]
+//
+// The server invite is a plain URL, never a masked link:
+// Discord refuses to render masked links whose label looks like
+// a URL (anti-phishing), so [discord.gg/uhh](...) showed up
+// literally in the container. Plain URLs auto-link.
 //
 // Owner username/avatar are fetched at runtime via config.ownerId
 // (default Jiah, 763299524789141525 — see core.js). The big image
@@ -73,10 +78,6 @@ const resolveServerInvite = (v) =>
 const resolveImage = (v) =>
   cleanHttpsUrl(v) ?? runtime.imageUrl
   ?? cleanHttpsUrl(process.env.ACCESS_EMBED_IMAGE);
-// discord.gg/uhh display text from the invite URL.
-const inviteLabel = (url) => String(url)
-  .replace(/^https?:\/\//, '').replace(/\/$/, '');
-
 // Owner profile (username + avatar) from any live client, cached
 // for an hour so access asks never hammer the API. Failures
 // degrade to username null — the links still work by id.
@@ -123,7 +124,8 @@ const cleanUsername = (v) => (typeof v === 'string' && v.trim()
 
 // Embed content, vanitys style: bold-label fields, markdown
 // links. Bleed rules hold — no color/author/footer/timestamp.
-// status: this guild's whitelist status when known.
+// status: accepted for caller compatibility; the fuller embed
+// carries no separate Status field (description + Access say it).
 export function accessEmbedData({
   ownerId = null, ownerUsername = null, status = null,
   guildName = null, serverInviteUrl = null
@@ -141,25 +143,20 @@ export function accessEmbedData({
   }
   fields.push({
     name: 'Discord Server',
-    value: `[${inviteLabel(serverInvite)}](${serverInvite})`
+    // Plain URL: masked links with URL-looking labels render
+    // literally in Discord (see header note).
+    value: serverInvite
   });
   fields.push({
     name: 'Access',
-    value: 'add the owner, ask for access'
+    value: 'add the owner and ask for access'
       + `${guildName ? ` for **${guildName}**` : ''}`
-      + ', then re-add the bot once approved.'
+      + ' — once approved, add the bot below and the rest of '
+      + 'the army follows.'
   });
-  if (status === 'pending' || status === 'denied') {
-    fields.push({
-      name: 'Status',
-      value: status === 'pending'
-        ? 'not approved yet — the bots leave until the owner says yes.'
-        : 'not approved. talk to the owner if that should change.'
-    });
-  }
   return {
-    title: 'get the jarvis army',
-    description: 'approved servers only.',
+    title: 'get the army',
+    description: 'the army only moves into approved servers.',
     fields
   };
 }
@@ -320,10 +317,10 @@ export function accessText({
   const id = isClientId(ownerId) ? String(ownerId) : runtime.ownerId;
   const serverInvite = resolveServerInvite(serverInviteUrl);
   const lines = [
-    'get the jarvis army — servers need approval first.',
+    'get the army — the army only moves into approved servers.',
     `Discord Account: ${username ? `@${username} — ` : ''}`
       + `[Add Friend](${userProfileUrl(id)})`,
-    `Discord Server: [${inviteLabel(serverInvite)}](${serverInvite})`
+    `Discord Server: ${serverInvite}`
   ];
   const motherId = isClientId(motherClientId)
     ? String(motherClientId) : runtime.motherClientId;

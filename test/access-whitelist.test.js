@@ -106,9 +106,21 @@ test('access embed: vanitys fields, links, button order', () => {
   const account = data.fields.find((f) => f.name === 'Discord Account');
   assert.equal(account.value,
     `@jiah — [Add Friend](https://discord.com/users/${OWNER})`);
+  assert.equal(data.title, 'get the army');
+  assert.equal(data.description,
+    'the army only moves into approved servers.');
   const server = data.fields.find((f) => f.name === 'Discord Server');
-  assert.equal(server.value, '[discord.gg/uhh](https://discord.gg/uhh)');
-  assert.ok(data.fields.some((f) => f.name === 'Status'));
+  // Plain URL: masked links with URL-looking labels render
+  // literally in Discord (the screenshot bug).
+  assert.equal(server.value, 'https://discord.gg/uhh');
+  const access = data.fields.find((f) => f.name === 'Access');
+  assert.equal(access.value,
+    'add the owner and ask for access for **cool server**'
+    + ' — once approved, add the bot below and the rest of'
+    + ' the army follows.');
+  assert.deepEqual(data.fields.map((f) => f.name),
+    ['Discord Account', 'Discord Server', 'Access']);
+  assert.doesNotMatch(JSON.stringify(data), /\[discord\.gg/);
   assert.doesNotMatch(JSON.stringify(data), /dashboard/i);
 
   const payload = accessPayload({

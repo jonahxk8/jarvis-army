@@ -6,6 +6,17 @@ summarized from the README release sections (the historical record);
 Nothing here claims live verification — see
 `docs/AUDIT-ENTERPRISE.md` for what is and is not verified.
 
+## 3.7.3 — fuller access embed restored
+
+- Access embed back to the fuller version: title "get the army",
+  "the army only moves into approved servers.", owner avatar
+  thumbnail, Discord Account / Discord Server / Access fields,
+  Join Discord / Discord Acc / Add the bot buttons. Setup DM
+  stays sleek (separate).
+- Fixed literal markdown: the server invite is now a plain
+  https://discord.gg/uhh URL — Discord does not render masked
+  links whose label looks like a URL.
+
 ## 3.7.2 — sleek setup DM + instant leave
 
 - Server-owner setup DM is now one small bleed embed (setup/help,
