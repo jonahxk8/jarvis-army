@@ -7,7 +7,8 @@ import {
   hasVoiceConnection, inVoiceGrace, join, leave,
   noteExternalVoiceMove, rejoinDecision, summonedIntent,
   listenerCount, parseListenArg, setListenerState, setVoiceState,
-  speak, speakTracked, voiceProfileForBot, voiceSlotsOf,
+  describeSpeakEngine, setSpeakEngineMode, speak, speakTracked,
+  speakEngineMode, voiceProfileForBot, voiceSlotsOf,
   voiceStackSummary
 } from './voice.js';
 import {
@@ -202,7 +203,7 @@ export function helpText() {
     `**free apis** (anyone, no keys) — ${p}weather <place> · ${p}joke · ${p}trivia · ${p}define <word> · ${p}translate <phrase> to <lang> · ${p}price btc · ${p}convert 100 usd to eur · ${p}wiki <topic> · ${p}fact · ${p}meme · ${p}apis (full list) — or just ask: "weather in berlin", "btc price"`,
     '**anyone** — say `jarvis would you rather` / `debate <topic>` / `roast battle` / `story` / `rate <thing>` / `poll <a> or <b>` · `jarvis forget me` wipes what the army remembers about you',
     `**pack** — ${p}pack @user [rounds] [vc] (vc = roast aloud in target's vc; anyone can say \`jarvis pack me\`, target can say stop anytime)`,
-    `**voice profiles** — ${p}voice list · ${p}voice <bot> [pitch|rate|lang|variant|energy|pause <value>|preset <name>|test [words]] · ${p}speak on|off (read replies aloud here) · ${p}pitch <bot> <0.7-1.4>`,
+    `**voice profiles** — ${p}voice engine [own|google|auto] · ${p}voice list · ${p}voice <bot> [pitch|rate|lang|variant|energy|pause <value>|preset <name>|test [words]] · ${p}speak on|off (read replies aloud here) · ${p}pitch <bot> <0.7-1.4>`,
     `**people** — ${p}profile [@user] · ${p}leaderboard [xp|clout|streak] · ${p}checkin`,
     `**bots** — ${p}personality [list|<bot> [<archetype>|set <trait> <value>|reroll]] · ${p}relationships [bot] · ${p}slang [list|approve <phrase>|reject <phrase>|add <phrase>]`,
     `**server** — ${p}activity [on|off|status] · ${p}events [list|on|off|start <type>|end] · ${p}systems [list|<key> on|off] · ${p}engine [status]`,
@@ -3825,6 +3826,20 @@ export async function route(msg) {
       const p = config.prefix;
       const usage = `usage: ${p}personality list · ${p}personality <bot> · ${p}personality <bot> <archetype> · ${p}personality <bot> set <trait> <value> · ${p}personality <bot> reroll\narchetypes: ${ARCHETYPE_IDS.join(', ')}`;
       const sub = (rest[0] || 'list').toLowerCase();
+      if (sub === 'engine') {
+        const wanted = (rest[1] || '').toLowerCase();
+        if (!wanted || wanted === 'show' || wanted === 'status') {
+          return msg.reply(describeSpeakEngine()
+            + `\n${p}voice engine own|google|auto — own = local Piper voices only, auto = local first with google fallback`);
+        }
+        const applied = setSpeakEngineMode(wanted);
+        if (!applied) {
+          return msg.reply(`unknown engine. ${p}voice engine own|google|auto`);
+        }
+        state.voiceEngine = applied;
+        saveState();
+        return msg.reply(`speaking engine ${applied} — ${describeSpeakEngine()}`);
+      }
       if (!rest.length || sub === 'list') {
         const lines = store.all().map((rec) => {
           const profile = effectivePersonality(state, rec);
@@ -3885,6 +3900,20 @@ export async function route(msg) {
       const p = config.prefix;
       const usage = `usage: ${p}slang list · approve <phrase> · reject <phrase> · add <phrase> (owner add approves directly). slang is never auto-adopted.`;
       const sub = (rest[0] || 'list').toLowerCase();
+      if (sub === 'engine') {
+        const wanted = (rest[1] || '').toLowerCase();
+        if (!wanted || wanted === 'show' || wanted === 'status') {
+          return msg.reply(describeSpeakEngine()
+            + `\n${p}voice engine own|google|auto — own = local Piper voices only, auto = local first with google fallback`);
+        }
+        const applied = setSpeakEngineMode(wanted);
+        if (!applied) {
+          return msg.reply(`unknown engine. ${p}voice engine own|google|auto`);
+        }
+        state.voiceEngine = applied;
+        saveState();
+        return msg.reply(`speaking engine ${applied} — ${describeSpeakEngine()}`);
+      }
       if (!rest.length || sub === 'list') {
         const reviewable = slangCandidates(state,
           { limit: 15, guildId: msg.guildId });
@@ -3981,6 +4010,20 @@ export async function route(msg) {
         return EVENT_TYPES[key] ? key : aliases[key] ?? null;
       };
       const sub = (rest[0] || 'list').toLowerCase();
+      if (sub === 'engine') {
+        const wanted = (rest[1] || '').toLowerCase();
+        if (!wanted || wanted === 'show' || wanted === 'status') {
+          return msg.reply(describeSpeakEngine()
+            + `\n${p}voice engine own|google|auto — own = local Piper voices only, auto = local first with google fallback`);
+        }
+        const applied = setSpeakEngineMode(wanted);
+        if (!applied) {
+          return msg.reply(`unknown engine. ${p}voice engine own|google|auto`);
+        }
+        state.voiceEngine = applied;
+        saveState();
+        return msg.reply(`speaking engine ${applied} — ${describeSpeakEngine()}`);
+      }
       if (!rest.length || sub === 'list') {
         const active = activity.events.active;
         return msg.reply([
@@ -4059,6 +4102,20 @@ export async function route(msg) {
     case 'systems': {
       const p = config.prefix;
       const sub = (rest[0] || 'list').toLowerCase();
+      if (sub === 'engine') {
+        const wanted = (rest[1] || '').toLowerCase();
+        if (!wanted || wanted === 'show' || wanted === 'status') {
+          return msg.reply(describeSpeakEngine()
+            + `\n${p}voice engine own|google|auto — own = local Piper voices only, auto = local first with google fallback`);
+        }
+        const applied = setSpeakEngineMode(wanted);
+        if (!applied) {
+          return msg.reply(`unknown engine. ${p}voice engine own|google|auto`);
+        }
+        state.voiceEngine = applied;
+        saveState();
+        return msg.reply(`speaking engine ${applied} — ${describeSpeakEngine()}`);
+      }
       if (!rest.length || sub === 'list') {
         return msg.reply(
           `systems — ${SYSTEM_KEYS.map((k) => `${k} ${systemEnabled(state, k) ? 'on' : 'off'}`).join(' · ')}\n`
@@ -4102,9 +4159,23 @@ export async function route(msg) {
     case 'voice': {
       const p = config.prefix;
       const presets = 'deep|normal|high|robot-ish|chill|hyper|dry|warm';
-      const usage = `usage: ${p}voice list · ${p}voice <bot> · ${p}voice <bot> pitch|rate|lang|variant|energy|pause <value> · ${p}voice <bot> preset <${presets}> · ${p}voice <bot> test [words]`;
+      const usage = `usage: ${p}voice engine [own|google|auto] · ${p}voice list · ${p}voice <bot> · ${p}voice <bot> pitch|rate|lang|variant|energy|pause <value> · ${p}voice <bot> preset <${presets}> · ${p}voice <bot> test [words]`;
       await loadVoiceProfile();
       const sub = (rest[0] || 'list').toLowerCase();
+      if (sub === 'engine') {
+        const wanted = (rest[1] || '').toLowerCase();
+        if (!wanted || wanted === 'show' || wanted === 'status') {
+          return msg.reply(describeSpeakEngine()
+            + `\n${p}voice engine own|google|auto — own = local Piper voices only, auto = local first with google fallback`);
+        }
+        const applied = setSpeakEngineMode(wanted);
+        if (!applied) {
+          return msg.reply(`unknown engine. ${p}voice engine own|google|auto`);
+        }
+        state.voiceEngine = applied;
+        saveState();
+        return msg.reply(`speaking engine ${applied} — ${describeSpeakEngine()}`);
+      }
       if (!rest.length || sub === 'list') {
         const lines = store.all().map((rec) =>
           `${botName(rec)} — ${describeVoice(rec)}${live.has(rec.id) ? '' : ' · offline'}`);

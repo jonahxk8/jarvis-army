@@ -235,7 +235,7 @@ export const COMMAND_CATALOG = Object.freeze([
     usage: '!mock [words]', template: '!mock {words}',
     args: [A('words', 'Words (blank = last said)', 'text')] },
   { id: 'voice', name: '!voice', group: 'Voice', desc: 'Per-bot voice profile',
-    usage: '!voice list · <bot> [pitch|rate|lang|variant|energy|pause <v>|preset <name>|test [words]]',
+    usage: '!voice engine [own|google|auto] · list · <bot> [pitch|rate|lang|variant|energy|pause <v>|preset <name>|test [words]]',
     template: '!voice {bot} {setting} {value}',
     args: [A('bot', 'Bot (blank = list)', 'bot'),
       A('setting', 'Setting', 'select', { options: ['', 'pitch', 'rate',

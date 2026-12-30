@@ -1,6 +1,6 @@
 # jarvis-army
 
-**v3.11.0** — one "mother" Discord bot that commands a pool of other
+**v3.12.0** — one "mother" Discord bot that commands a pool of other
 bots: the army. Every army bot runs the JARVIS persona
 (`persona/jarvis.md`) — normal group-chat voice, not a butler — with
 its own label, voice pitch, and a real personality (one of 12
@@ -948,7 +948,9 @@ npm start
 | `GROQ_MODELS` / `GEMINI_MODELS` / `OPENROUTER_MODELS`, `*_DAILY_BUDGET` | no | Override free model lists / per-model daily budgets |
 | `TOKENS_KEY` | strongly recommended | Encrypts stored bot tokens at rest; any long random string |
 | `STT_BASE_URL` / `STT_API_KEY` / `STT_MODEL` | no | Speech-to-text; runs when free AI is on (auto or `AI_MODE=free`). Otherwise ears off, chat/TTS unaffected |
-| `ELEVENLABS_API_KEY` | no | Use ElevenLabs TTS instead of free Google TTS |
+| `TTS_ENGINE` | no | Speaking engine: `auto` (local Piper first, Google fallback, default), `own` (local only), `google` |
+| `PIPER_BIN` / `PIPER_VOICES_DIR` | no | Local Piper binary / voice models dir (Docker defaults `/opt/piper/...`) |
+| `ELEVENLABS_API_KEY` | no | Use ElevenLabs TTS instead of the local speaking engine |
 | `OPENAI_API_KEY` | no | Use OpenAI TTS (if no ElevenLabs key) |
 | `BOOTSTRAP_TOKENS` | no | Seed the pool on boot: `label:token,label2:token2` |
 | `PREFIX` | no | Prefix-command prefix, default `!` (multi-char works) |
@@ -1398,3 +1400,35 @@ send or receive audible audio. v3.11.0 moves to
   dashboard mute/deafen cleared for speak test and ears.
 - Boot logs the voice stack + dependency report; `!doctor`
   includes it. Ears undeafen on attach.
+
+
+## v3.12.0 — own speaking engine + call-AI voice behaviors
+
+Bots no longer depend on Google to talk. The Docker image bakes
+in **Piper** (local neural TTS, pinned MIT binary) plus the
+`en_US-libritts_r-medium` voice model — one 75MB file holding
+**904 distinct speakers**, so every bot gets its own real voice
+seeded from its id (stable across renames), shaped by its
+pitch/rate/energy profile. Synthesis is local CPU (~0.35s for a
+2s line measured, cached after first use), no network, no quota.
+Image cost ~110MB; build still succeeds if the download fails.
+
+- Modes: dashboard Voice page picker or `!voice engine
+  own|google|auto` (persisted; `TTS_ENGINE` env seeds it).
+  `auto` (default) = local first, Google only if local fails;
+  `own` = local only, never phones Google; `google` = old path.
+  eSpeak NG is the tiny robotic fallback between Piper and
+  Google. Paid ElevenLabs/OpenAI keys still win if set.
+- Text normalization for speech: slang expanded (ngl -> not
+  gonna lie), links/mentions/emoji handled, caps/repeated
+  letters tamed, punctuation kept for prosody.
+- **Sentence-by-sentence streaming**: first chunk plays while
+  later chunks synthesize — first words in ~1s, not after the
+  whole line renders.
+- **Barge-in**: talk over a bot and it stops mid-sentence and
+  listens (sustained voiced speech cuts it off; mic bleed
+  doesn't). Queued lines for the channel drop.
+- **Backchannels**: mid-story, a listening bot drops a sparing
+  "mm"/"yeah" (pre-synthesized, cooldown, never over a bot).
+  **Fillers**: a short "hmm" covers long think time.
+- `!doctor` / `!voice engine` show engine + voices + speakers.

@@ -73,7 +73,7 @@ test('D4: fetchTts respects a caller signal and bad timeout values', async () =>
 
 test('D4: synth() routes every provider fetch through fetchTts', () => {
   const src = readFileSync(new URL('../src/voice.js', import.meta.url), 'utf8');
-  const synth = src.split('async function synth')[1].split('export function speak')[0];
+  const synth = src.split('async function synthGoogle')[1].split('export function speak')[0];
   assert.doesNotMatch(synth, /(?<!fetchTts|fetchImpl)await fetch\(/);
   assert.match(synth, /fetchTts\('https:\/\/api\.elevenlabs\.io/);
   assert.match(synth, /fetchTts\('https:\/\/api\.openai\.com/);

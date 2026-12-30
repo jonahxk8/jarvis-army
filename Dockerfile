@@ -1,7 +1,49 @@
 FROM node:22-bookworm-slim
 
+# espeak-ng: tiny robotic TTS fallback for the own speaking
+# engine. curl: build-time Piper/voice download only.
 RUN apt-get update && apt-get install -y --no-install-recommends \
-      python3 make g++ ca-certificates && rm -rf /var/lib/apt/lists/*
+      python3 make g++ ca-certificates curl espeak-ng \
+      && rm -rf /var/lib/apt/lists/*
+
+# --- Own speaking engine: Piper local neural TTS (v3.12.0) ---
+# Pinned rhasspy/piper binary (MIT) + en_US-libritts_r-medium
+# voice model (75MB, 904 speakers — every bot gets its own
+# voice from one file). Downloaded at BUILD time so boot never
+# depends on GitHub/HuggingFace being up. Image cost ~110MB
+# (binary+libs ~35MB after pruning, model 75MB). If the
+# download fails the build still succeeds and bots fall back
+# to eSpeak/Google at runtime. SKIP_PIPER=1 skips entirely.
+ARG SKIP_PIPER=
+ARG TARGETARCH
+RUN if [ -z "$SKIP_PIPER" ]; then \
+      mkdir -p /opt/piper/voices; \
+      case "$TARGETARCH" in \
+        arm64) PIPER_ARCH=aarch64 ;; \
+        *) PIPER_ARCH=x86_64 ;; \
+      esac; \
+      curl -fsSL -o /tmp/piper.tar.gz \
+        "https://github.com/rhasspy/piper/releases/download/2023.11.14-2/piper_linux_${PIPER_ARCH}.tar.gz" \
+      && if [ "$PIPER_ARCH" = "x86_64" ]; then \
+           echo "a50cb45f355b7af1f6d758c1b360717877ba0a398cc8cbe6d2a7a3a26e225992  /tmp/piper.tar.gz" | sha256sum -c -; \
+         fi \
+      && tar -xzf /tmp/piper.tar.gz -C /opt/piper --strip-components=1 \
+      && rm -f /tmp/piper.tar.gz /opt/piper/libtashkeel_model.ort \
+      && curl -fsSL -o /opt/piper/voices/en_US-libritts_r-medium.onnx \
+        "https://huggingface.co/rhasspy/piper-voices/resolve/v1.0.0/en/en_US/libritts_r/medium/en_US-libritts_r-medium.onnx" \
+      && echo "10bb85e071d616fcf4071f369f1799d0491492ab3c5d552ec19fb548fac13195  /opt/piper/voices/en_US-libritts_r-medium.onnx" | sha256sum -c - \
+      && curl -fsSL -o /opt/piper/voices/en_US-libritts_r-medium.onnx.json \
+        "https://huggingface.co/rhasspy/piper-voices/resolve/v1.0.0/en/en_US/libritts_r/medium/en_US-libritts_r-medium.onnx.json" \
+      && echo "b471dc60d2d8335e819c393d196d6fbf792817f40051257b269878505bc9afb3  /opt/piper/voices/en_US-libritts_r-medium.onnx.json" | sha256sum -c - \
+      && chmod +x /opt/piper/piper \
+      && echo "yo, own speaking engine ready" | /opt/piper/piper \
+           --model /opt/piper/voices/en_US-libritts_r-medium.onnx \
+           --speaker 42 --output_file /tmp/piper-smoke.wav --quiet \
+      && test -s /tmp/piper-smoke.wav && rm -f /tmp/piper-smoke.wav \
+      && echo "piper speaking engine installed" \
+      || echo "WARNING: piper install failed - eSpeak/Google fallback at runtime"; \
+    fi
+ENV PIPER_BIN=/opt/piper/piper PIPER_VOICES_DIR=/opt/piper/voices
 
 WORKDIR /app
 COPY package.json package-lock.json* ./

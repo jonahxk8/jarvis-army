@@ -254,6 +254,8 @@ const vPersonalityPatch = (v) => {
   return Object.keys(out).length ? { ok: true, value: out } : { ok: false };
 };
 
+const vText = (max) => (v) => (typeof v === 'string'
+  ? { ok: true, value: v.slice(0, max) } : { ok: false });
 const vNickname = (v) => {
   if (v === null) return { ok: true, value: null };
   if (typeof v !== 'string') return { ok: false };
@@ -275,7 +277,9 @@ export const SETTINGS_SCHEMA = Object.freeze({
     interactDefault: vBool, scheduleForceOff: vBool,
     chatSpeed: vSpeed(false),
     repeatMode: vEnum(['off', 'twist', 'exact', 'random']),
-    repeatRate: vNum(0, 1)
+    repeatRate: vNum(0, 1),
+    voiceEngine: vEnum(['auto', 'own', 'google']),
+    voiceEngineStatus: vText(300)
   }),
   automation: Object.freeze({
     autoMode: vBool, revival: vBool,
@@ -5438,6 +5442,26 @@ function voiceControlCard(srv) {
   return box;
 }
 function pageVoice(main) {
+  var engineCard = card('voice-engine');
+  engineCard.appendChild(cardHead('Speaking engine',
+    'Own = local Piper neural voices on this server (904 speakers, '
+    + 'no Google). Auto = local first, Google only if local fails.'));
+  var engineRow = el('div', 'select-row');
+  var engineGrow = el('div', 'grow');
+  engineGrow.style.flex = '1';
+  engineGrow.appendChild(el('div', 'row-label', 'Engine'));
+  engineGrow.appendChild(el('div', 'row-desc',
+    (S.global && S.global.voiceEngineStatus) || 'Local speaking engine'));
+  engineRow.appendChild(engineGrow);
+  engineRow.appendChild(segmented([
+    { value: 'own', label: 'Own' },
+    { value: 'auto', label: 'Auto' },
+    { value: 'google', label: 'Google' }
+  ], (S.global && S.global.voiceEngine) || 'auto', function (v) {
+    save({ global: { voiceEngine: v } });
+  }));
+  engineCard.appendChild(engineRow);
+  main.appendChild(engineCard);
   var servers = serversList().filter(function (srv) {
     return SERVER === 'all' || srv.id === SERVER;
   });

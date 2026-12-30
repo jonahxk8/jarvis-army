@@ -59,6 +59,10 @@ import {
 } from './personality.js';
 import { normalizeJtc } from './jtc.js';
 import {
+  describeSpeakEngine, normalizeSpeakEngineMode, setSpeakEngineMode,
+  speakEngineMode, speakEngineStatus
+} from './speak-engine.js';
+import {
   approveSlang, familiarityLevel, rejectSlang, slangCandidates
 } from './advanced.js';
 import { setAlertsEnabled } from './alerts.js';
@@ -704,7 +708,7 @@ export function createDashboardAdapter({
     const stats = statsToday();
     return {
       meta: {
-        version: process.env.npm_package_version || '3.11.0',
+        version: process.env.npm_package_version || '3.12.0',
         uptimeSec: Math.floor(process.uptime())
       },
       servers: serverList,
@@ -724,7 +728,10 @@ export function createDashboardAdapter({
         chatSpeed: state.chatSpeed ?? 1,
         scheduleForceOff: state.scheduleForceOff === true,
         repeatMode: state.repeatGlobal?.mode ?? 'twist',
-        repeatRate: state.repeatGlobal?.rate ?? 0.08
+        repeatRate: state.repeatGlobal?.rate ?? 0.08,
+        voiceEngine: state.voiceEngine ?? speakEngineMode(),
+        voiceEngineStatus: describeSpeakEngine(),
+        voiceEngineVoices: speakEngineStatus().piper.voices
       },
       automation: normalizeAutomation(state.automation),
       systems: {
@@ -866,6 +873,13 @@ export function createDashboardAdapter({
           mode: g.repeatMode ?? state.repeatGlobal?.mode ?? 'twist',
           rate: g.repeatRate ?? state.repeatGlobal?.rate ?? 0.08
         };
+      }
+      if (g.voiceEngine !== undefined) {
+        const mode = normalizeSpeakEngineMode(g.voiceEngine);
+        if (mode) {
+          state.voiceEngine = mode;
+          setSpeakEngineMode(mode);
+        }
       }
       if (g.scheduleForceOff !== undefined) {
         if (setScheduleForceOff) setScheduleForceOff(g.scheduleForceOff);

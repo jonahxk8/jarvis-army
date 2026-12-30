@@ -7,6 +7,14 @@ import { parseNameCalls } from './interact.js';
 import { resolveAiConfig } from './freestack.js';
 import { logEvent } from './logging.js';
 import { JTC_LOBBY_WAIT_MS, lobbyWaitState } from './jtc.js';
+import {
+  describeSpeakEngine, pickBackchannel, prewarmSpeech,
+  speakEngineMode, splitSentences, synthesizeLocal
+} from './speak-engine.js';
+export {
+  describeSpeakEngine, setSpeakEngineMode, speakEngineMode,
+  speakEngineStatus
+} from './speak-engine.js';
 
 // Heavy voice deps load defensively: the pure ears logic below
 // (routing, echo/VAD guards, rate limits) must stay importable in
@@ -59,7 +67,7 @@ export function voiceStackSummary() {
     + ` · opus ${opus ?? '?'} · ffmpeg ${ffmpeg ?? '?'}`
     + ` · node ${process.version}`
     + ` · tts ${config.elevenLabs ? 'elevenlabs'
-      : config.openai ? 'openai' : googleTTS ? 'google (free)' : 'MISSING'}`;
+      : config.openai ? 'openai' : describeSpeakEngine()}`;
 }
 
 // Per-bot TTS voice profiles (pure module, built alongside): loaded
@@ -445,10 +453,44 @@ function shapeAudio(buf, { pitch = 1, rate = 1, energy = null } = {}) {
   });
 }
 
-async function synth(rawText, profile) {
+// Google free TTS (fallback / google mode). Returns mp3 buffer.
+async function synthGoogle(text, profile) {
+  if (!googleTTS) throw new Error('google-tts-api not installed');
+  // lang + slow flag approximate the profile; remaining
+  // rate/pitch/energy shaping happens in ffmpeg.
+  const urls = googleTTS.getAllAudioUrls(text.slice(0, 180), {
+    lang: profile.lang, slow: profile.rate < 0.9, splitPunct: ',.'
+  });
+  const parts = [];
+  for (const u of urls) {
+    const r = await fetchTts(u.url, {
+      headers: { 'user-agent': 'Mozilla/5.0 (compatible; jarvis-army)' }
+    });
+    if (!r.ok) throw new Error(`google tts ${r.status}`);
+    const part = Buffer.from(await r.arrayBuffer());
+    // An HTML consent/block page is not audio; feeding it to the
+    // player is silent failure. MP3 frames start FF Fx or ID3.
+    const isMp3 = part.length > 100 && (part.subarray(0, 3).toString() === 'ID3'
+      || (part[0] === 0xff && (part[1] & 0xe0) === 0xe0));
+    if (!isMp3) {
+      throw new Error(`google tts returned non-audio (${part.length} bytes, `
+        + `${r.headers?.get?.('content-type') ?? 'unknown type'})`);
+    }
+    parts.push(part);
+  }
+  return Buffer.concat(parts);
+}
+
+// One chunk -> shaped audio + provenance. Paid keys (owner's
+// deliberate choice) win; otherwise the OWN local engine
+// (Piper/eSpeak, speak-engine.js) is primary in auto/own mode,
+// Google is the auto-mode fallback. Returns
+// { buf, engine, voice, speaker, cached }.
+async function synth(rawText, profile, { botId = null } = {}) {
   const text = truncate(rawText, MAX_TTS_CHARS);
   let buf;
   let rateApplied = false;
+  let meta = { engine: 'google', voice: profile.lang, speaker: null, cached: false };
   if (config.elevenLabs) {
     const r = await fetchTts('https://api.elevenlabs.io/v1/text-to-speech/onwK4e9ZLuTAKqWW03F9', {
       method: 'POST',
@@ -461,6 +503,7 @@ async function synth(rawText, profile) {
     if (!r.ok) throw new Error(`elevenlabs ${r.status}`);
     buf = Buffer.from(await r.arrayBuffer());
     rateApplied = true;
+    meta = { ...meta, engine: 'elevenlabs' };
   } else if (config.openai) {
     const r = await fetchTts('https://api.openai.com/v1/audio/speech', {
       method: 'POST',
@@ -473,40 +516,34 @@ async function synth(rawText, profile) {
     if (!r.ok) throw new Error(`openai tts ${r.status}`);
     buf = Buffer.from(await r.arrayBuffer());
     rateApplied = true;
+    meta = { ...meta, engine: 'openai' };
+  } else if (speakEngineMode() === 'google') {
+    buf = await synthGoogle(text, profile);
   } else {
-    if (!googleTTS) throw new Error('google-tts-api not installed');
-    // Free Google TTS: lang + slow flag approximate the profile;
-    // remaining rate/pitch/energy shaping happens in ffmpeg.
-    const urls = googleTTS.getAllAudioUrls(text.slice(0, 180), {
-      lang: profile.lang, slow: profile.rate < 0.9, splitPunct: ',.'
-    });
-    const parts = [];
-    for (const u of urls) {
-      const r = await fetchTts(u.url, {
-        headers: { 'user-agent': 'Mozilla/5.0 (compatible; jarvis-army)' }
-      });
-      if (!r.ok) throw new Error(`google tts ${r.status}`);
-      const part = Buffer.from(await r.arrayBuffer());
-      // An HTML consent/block page is not audio; feeding it to the
-      // player is silent failure. MP3 frames start FF Fx or ID3.
-      const isMp3 = part.length > 100 && (part.subarray(0, 3).toString() === 'ID3'
-        || (part[0] === 0xff && (part[1] & 0xe0) === 0xe0));
-      if (!isMp3) {
-        throw new Error(`google tts returned non-audio (${part.length} bytes, `
-          + `${r.headers?.get?.('content-type') ?? 'unknown type'})`);
-      }
-      parts.push(part);
+    try {
+      const local = await synthesizeLocal(text, profile, { botId });
+      buf = local.buf;
+      rateApplied = local.rateApplied;
+      meta = {
+        engine: local.engine, voice: local.voice,
+        speaker: local.speaker, cached: local.cached
+      };
+    } catch (e) {
+      if (speakEngineMode() === 'own') throw e;
+      log.warn('tts', `${e.message} — falling back to google`);
+      buf = await synthGoogle(text, profile);
+      meta = { ...meta, engine: 'google-fallback' };
     }
-    buf = Buffer.concat(parts);
   }
   if (!buf?.length || buf.length < 100) {
     throw new Error(`tts returned ${buf?.length ?? 0} bytes`);
   }
-  return shapeAudio(buf, {
+  const shaped = await shapeAudio(buf, {
     pitch: profile.pitch,
     rate: rateApplied ? 1 : profile.rate,
     energy: profile.energy
   });
+  return { buf: shaped, ...meta };
 }
 
 // speak(client, text, pitchOrProfile, {priority, channelId, guildId,
@@ -532,6 +569,12 @@ export function speak(client, text, pitchOrProfile = 1, opts = {}) {
     const spoken = spokenTextSafe(text);
     if (!q || !spoken) return false;
     if (q.items.length >= MAX_QUEUE) return false;
+    // Backchannels ("mm", "yeah") only land in a gap: never over
+    // another bot's line, never queued behind a real reply.
+    if (opts.backchannel && (q.items.length || q.running
+      || botSpeakingInChannel(opts.channelId ?? slot.channelId))) {
+      return false;
+    }
     // Legacy numeric-pitch callers (chat debate-in-VC, commands JTC
     // greeting, welcome-in-VC) still get the bot's individual voice:
     // resolve the profile from the speaking bot's record.
@@ -547,6 +590,8 @@ export function speak(client, text, pitchOrProfile = 1, opts = {}) {
       channelId: opts.channelId ?? slot.channelId,
       guildId: slot.guildId,
       at: Date.now(),
+      backchannel: Boolean(opts.backchannel),
+      interrupted: false,
       onStage: typeof opts.onStage === 'function' ? opts.onStage : null
     };
     // Leader/owner lines jump this bot's own queue too.
@@ -582,6 +627,7 @@ export function speakTracked(client, text, pitchOrProfile = 1, opts = {}) {
         stages.push({ stage, at: Date.now() - startedAt, detail });
         try { opts.onStage?.(stage, detail); } catch { /* hook */ }
         if (stage === 'finished') done(true);
+        if (stage === 'interrupted') done(false, 'interrupted by a human');
         if (stage === 'error') done(false, detail);
       }
     });
@@ -594,6 +640,57 @@ export function speakTracked(client, text, pitchOrProfile = 1, opts = {}) {
     setTimeout(() => done(false, 'timed out waiting for playback'),
       opts.timeoutMs ?? 45_000).unref?.();
   });
+}
+
+// Who is audibly speaking right now, per bot x guild slot.
+// Barge-in (a human talking over a bot) stops these players and
+// drops their queued lines — call-AI turn-taking: the human
+// always wins the floor.
+const currentSpeech = new Map(); // key -> {channelId, guildId, botId, item, startedAt}
+export const botSpeakingInChannel = (channelId) => Boolean(channelId)
+  && [...currentSpeech.values()].some((x) =>
+    String(x.channelId) === String(channelId) && !x.item.backchannel);
+export const speakingNow = () => [...currentSpeech.values()].map((x) => ({
+  botId: x.botId, channelId: x.channelId, guildId: x.guildId,
+  startedAt: x.startedAt, backchannel: Boolean(x.item.backchannel)
+}));
+
+// Stop bot speech in a channel (human barge-in). Playing lines
+// stop mid-sentence; queued lines for the channel are dropped.
+// Returns how many bots were cut off.
+export function interruptSpeech({ channelId, guildId = null } = {}) {
+  if (!channelId) return 0;
+  let stopped = 0;
+  for (const [key, cur] of currentSpeech) {
+    if (String(cur.channelId) !== String(channelId)) continue;
+    if (guildId && cur.guildId && String(cur.guildId) !== String(guildId)) continue;
+    cur.item.interrupted = true;
+    try { players.get(key)?.stop(true); } catch { /* already idle */ }
+    stopped++;
+  }
+  for (const [key, q] of queues) {
+    const kept = [];
+    for (const item of q.items) {
+      if (String(item.channelId) === String(channelId)
+        && (!guildId || !item.guildId
+          || String(item.guildId) === String(guildId))) {
+        item.interrupted = true;
+        try { item.onStage?.('interrupted', 'dropped from queue'); } catch { /* hook */ }
+      } else kept.push(item);
+    }
+    q.items = kept;
+    void key;
+  }
+  if (stopped) {
+    log.info('voice-barge-in', `human interrupted ${stopped} bot(s) in ${channelId}`);
+    try {
+      logEvent('voice-barge-in', {
+        guildId: guildId ?? undefined,
+        detail: `interrupted ${stopped} bot(s) in ${channelId}`
+      });
+    } catch { /* logging only */ }
+  }
+  return stopped;
 }
 
 async function drain(key) {
@@ -616,22 +713,51 @@ async function drain(key) {
           });
         } catch { /* logging never blocks speech */ }
       };
+      const synthChunk = async (chunk) => {
+        const result = await (voiceTestHooks.synth ?? synth)(
+          chunk, item.profile, { botId: clientId });
+        // Test hooks may return a bare buffer.
+        return Buffer.isBuffer(result)
+          ? { buf: result, engine: 'test', voice: null, speaker: null, cached: false }
+          : result;
+      };
       try {
-        const buf = await (voiceTestHooks.synth ?? synth)(item.text, item.profile);
-        stage('tts-fetched', `${buf.length} bytes`);
+        if (item.interrupted) { stage('interrupted'); continue; }
+        // Sentence-by-sentence streaming: synthesize chunk 1,
+        // start playing it, synthesize chunk 2 DURING playback.
+        // First words land in ~1s instead of after the whole
+        // line renders — the low-latency call feel.
+        const chunks = splitSentences(item.text);
+        if (!chunks.length) throw new Error('nothing speakable');
+        let nextSynth = synthChunk(chunks[0]);
+        // Avoid unhandled rejection if playback setup fails first.
+        nextSynth.catch(() => {});
+        const first = await nextSynth;
+        stage('tts-fetched',
+          `${first.buf.length} bytes via ${first.engine}`
+          + `${first.voice ? ` ${first.voice}` : ''}`
+          + `${first.speaker != null ? ` speaker ${first.speaker}` : ''}`
+          + `${first.cached ? ' (cached)' : ''}`
+          + `${chunks.length > 1 ? ` · ${chunks.length} chunks` : ''}`);
         // One voice at a time per VC: synth first (parallel-safe),
         // then hold the channel lock only for playback + pause.
-        if (item.channelId) {
+        // Backchannels skip the lock — they fill a human's pause.
+        if (item.channelId && !item.backchannel) {
           release = await acquireSpeech({
             guildId: item.guildId, channelId: item.channelId,
             botId: clientId, priority: item.priority
           });
         }
+        if (item.interrupted) { stage('interrupted'); continue; }
         // Echo guard: stamp the speaking interval so ears never
         // transcribe this bot (or any army bot) talking.
+        // Backchannel intervals are exempt in echoDecision — a
+        // human mid-story must not be dropped for our "mm".
         finishSpeaking = markBotSpeaking({
-          botId: clientId, channelId: item.channelId
+          botId: clientId, channelId: item.channelId,
+          kind: item.backchannel ? 'backchannel' : 'speech'
         });
+        noteBotSpoke(item.channelId);
         // Never play into a dead/unready connection: with
         // NoSubscriberBehavior.Play the player happily "plays"
         // to nobody and goes idle — the silent speak test.
@@ -647,42 +773,73 @@ async function drain(key) {
         }
         stage('connection-ready', conn.state?.status ?? 'ready');
         conn.subscribe(q.player);
-        await new Promise((res, rej) => {
-          let played = false;
-          const cleanup = () => {
-            q.player.off('idle', onIdle);
-            q.player.off('error', onError);
-            q.player.off('stateChange', onState);
-          };
-          const onIdle = () => {
-            cleanup();
-            if (played) res();
-            else rej(new Error('player went idle without playing (no subscriber / undecodable audio)'));
-          };
-          const onError = (e) => { cleanup(); rej(e); };
-          const onState = (oldState, newState) => {
-            if (newState.status === (AudioPlayerStatus?.Playing ?? 'playing')) {
-              played = true;
-              stage('playing');
-            }
-          };
-          q.player.once('idle', onIdle);
-          q.player.once('error', onError);
-          q.player.on('stateChange', onState);
-          const resource = voiceTestHooks.createResource
-            ? voiceTestHooks.createResource(buf)
-            : createAudioResource(Readable.from(buf),
-              { inputType: StreamType.Arbitrary });
-          resource.playStream?.once?.('error', onError);
-          q.player.play(resource);
+        currentSpeech.set(key, {
+          channelId: item.channelId, guildId: item.guildId,
+          botId: clientId, item, startedAt: Date.now()
         });
+        let current = first;
+        for (let i = 0; i < chunks.length; i++) {
+          if (item.interrupted) break;
+          // Prefetch the next chunk while this one plays.
+          nextSynth = i + 1 < chunks.length
+            ? synthChunk(chunks[i + 1]) : null;
+          nextSynth?.catch(() => {});
+          const buf = current.buf;
+          await new Promise((res, rej) => {
+            let played = false;
+            const cleanup = () => {
+              q.player.off('idle', onIdle);
+              q.player.off('error', onError);
+              q.player.off('stateChange', onState);
+            };
+            const onIdle = () => {
+              cleanup();
+              if (played || item.interrupted) res();
+              else rej(new Error('player went idle without playing (no subscriber / undecodable audio)'));
+            };
+            const onError = (e) => { cleanup(); rej(e); };
+            const onState = (oldState, newState) => {
+              if (newState.status === (AudioPlayerStatus?.Playing ?? 'playing')) {
+                played = true;
+                if (i === 0) stage('playing');
+              }
+            };
+            q.player.once('idle', onIdle);
+            q.player.once('error', onError);
+            q.player.on('stateChange', onState);
+            const resource = voiceTestHooks.createResource
+              ? voiceTestHooks.createResource(buf)
+              : createAudioResource(Readable.from(buf),
+                { inputType: StreamType.Arbitrary });
+            resource.playStream?.once?.('error', onError);
+            q.player.play(resource);
+          });
+          if (item.interrupted) break;
+          if (nextSynth) {
+            current = await nextSynth;
+            // Natural breath between sentences, scaled by the
+            // bot's pause profile but never a dead gap.
+            const gap = Math.min(220,
+              Math.max(40, (item.profile.pauseMs ?? 120) / 3));
+            await new Promise((r) => setTimeout(r, gap));
+          }
+        }
+        currentSpeech.delete(key);
+        if (item.interrupted) {
+          stage('interrupted', 'human took the floor');
+          continue;
+        }
         stage('finished');
-        if (item.profile.pauseMs > 0) {
+        if (item.profile.pauseMs > 0 && !item.backchannel) {
           await new Promise((r) => setTimeout(r, item.profile.pauseMs));
         }
       } catch (e) {
-        stage('error', e.message);
-        log.warn('tts', e.message); // skip speech, never crash
+        currentSpeech.delete(key);
+        if (item.interrupted) stage('interrupted', 'human took the floor');
+        else {
+          stage('error', e.message);
+          log.warn('tts', e.message); // skip speech, never crash
+        }
       } finally {
         try { finishSpeaking?.(); } catch { /* best-effort */ }
         try { release?.(); } catch { /* lock release is best-effort */ }
@@ -786,6 +943,13 @@ export async function join(client, channelId, { summonedByOwner = false } = {}) 
   try {
     await entersState(conn, VoiceConnectionStatus.Ready, 20_000);
     log.info('voice', `${client.user.id} ready in ${channelId} (DAVE ${daveCapable() ? 'on' : 'MISSING'})`);
+    // Warm backchannel/filler synthesis for this bot's voice so
+    // "mm"/"yeah" land instantly mid-conversation. Local engine
+    // only; fire-and-forget, never blocks the join.
+    if (speakEngineMode() !== 'google' && !config.elevenLabs && !config.openai) {
+      prewarmSpeech(voiceProfileForBot(client.jarvis),
+        { botId: client.user.id }).catch(() => {});
+    }
   } catch {
     log.warn('voice', `${client.user.id} join to ${channelId} not ready `
       + `after 20s (state ${conn.state?.status ?? 'unknown'}) — `
@@ -1062,7 +1226,7 @@ export const EARS_DEFAULTS = Object.freeze({
   minUtteranceMs: 350,
   maxUtteranceMs: 30_000,
   minVoicedMs: 200,
-  silenceMs: 700, // opus receiver end-after-silence
+  silenceMs: 600, // opus receiver end-after-silence (turn-taking: snappier endpoint)
   echoLeadMs: 300,
   echoTailMs: 1_000,
   replyMaxChars: 180,
@@ -1240,7 +1404,8 @@ export function analyzePcm(pcm, {
 // an army speaking interval in the same channel is treated as
 // echo (mic bleed of the TTS) and dropped.
 
-const speakingIntervals = []; // { botId, channelId, startedAt, endedAt }
+const speakingIntervals = []; // { botId, channelId, startedAt, endedAt, kind }
+const backchannelAt = new Map(); // channelId -> last backchannel at
 const armyBotIds = new Set(); // extra ids (mother, offline bots)
 
 export function registerArmyBotIds(ids = []) {
@@ -1255,11 +1420,18 @@ export const isArmyBotId = (userId) => Boolean(userId) && (
 
 // Stamp a speaking interval; returns finish() to close it. Called
 // by drain() around actual TTS playback.
-export function markBotSpeaking({ botId, channelId, at = Date.now() } = {}) {
+const channelLastBotSpeech = new Map(); // channelId -> at
+export function noteBotSpoke(channelId, at = Date.now()) {
+  if (channelId) channelLastBotSpeech.set(String(channelId), at);
+}
+export const lastBotSpeechAt = (channelId) =>
+  channelLastBotSpeech.get(String(channelId)) ?? null;
+
+export function markBotSpeaking({ botId, channelId, at = Date.now(), kind = 'speech' } = {}) {
   const interval = {
     botId: botId ? String(botId) : null,
     channelId: channelId ? String(channelId) : null,
-    startedAt: at, endedAt: null
+    startedAt: at, endedAt: null, kind
   };
   speakingIntervals.push(interval);
   if (speakingIntervals.length > 100) {
@@ -1278,6 +1450,9 @@ export function echoDecision({
   const duration = Math.max(1, (endedAt ?? startedAt) - startedAt);
   let overlapMs = 0;
   for (const interval of intervals ?? []) {
+    // Our own backchannel ("mm") during a human's story is not
+    // echo — never drop the human for it.
+    if (interval.kind === 'backchannel') continue;
     if (channelId && interval.channelId
       && String(interval.channelId) !== String(channelId)) continue;
     const from = interval.startedAt - leadMs;
@@ -1630,7 +1805,7 @@ export function listen(client, onUtterance, opts = {}) {
   if (existing) unlisten(client, slot.guildId);
 
   const entry = {
-    conn, onUtterance, opts,
+    conn, client, onUtterance, opts,
     channelId: conn.joinConfig.channelId,
     guildId: conn.joinConfig.guildId,
     bot: opts.bot ?? client.jarvis ?? null,
@@ -1659,11 +1834,12 @@ export function listen(client, onUtterance, opts = {}) {
     const begin = () => {
       if (entry.active.has(userId)) return;
       const startedAt = (opts.now ?? Date.now)();
-      // Echo: a human "starting" while an army bot is speaking in
-      // this channel is almost always TTS mic bleed.
-      if (echoDecision({
-        channelId: entry.channelId, startedAt, endedAt: startedAt
-      }).echo) return drop('echo', userId);
+      // Barge-in candidate: a human starting while a bot speaks
+      // is either mic bleed or a real interruption. Don't drop
+      // it — decode, and if it's sustained voiced speech, cut
+      // the bot off and take the utterance (human wins floor).
+      const bargeCandidate = botSpeakingInChannel(entry.channelId);
+      let bargedIn = false;
       // One transcriber per utterance across all listening bots.
       const claimKey = `${entry.channelId}:${userId}`;
       if (!utteranceClaim.claim(claimKey, entry.clientId, startedAt)) {
@@ -1684,15 +1860,51 @@ export function listen(client, onUtterance, opts = {}) {
       let bytes = 0;
       const maxBytes = (EARS_DEFAULTS.maxUtteranceMs / 1000) * 48000 * 4;
       let settled = false;
+      const clearTimers = () => clearTimeout(backchannelTimerRef.timer);
+      const backchannelTimerRef = { timer: null };
       const cleanup = () => {
+        clearTimers();
         entry.active.delete(userId);
         utteranceClaim.release(claimKey, entry.clientId);
         stream.destroy?.();
         decoder.destroy?.();
       };
+      let lastBargeCheck = 0;
       decoder.on('data', (c) => {
         if (bytes < maxBytes) { chunks.push(c); bytes += c.length; }
+        if (bargeCandidate && !bargedIn
+          && bytes - lastBargeCheck > 48000) { // ~250ms of audio
+          lastBargeCheck = bytes;
+          const vad = analyzePcm(Buffer.concat(chunks), {
+            minMs: 250, minVoicedMs: 220
+          });
+          if (vad.ok && vad.voicedMs >= 220) {
+            bargedIn = true;
+            interruptSpeech({
+              channelId: entry.channelId, guildId: entry.guildId
+            });
+          }
+        }
       });
+      // Backchannel: human still talking after ~2.8s in an
+      // active bot conversation -> a short "mm"/"yeah" from the
+      // listening bot. Sparing: cooldown per channel, coin flip,
+      // never while a bot holds the floor.
+      backchannelTimerRef.timer = setTimeout(() => {
+        if (settled || bargedIn || bargeCandidate) return;
+        if (!entry.active.has(userId)) return;
+        if (botSpeakingInChannel(entry.channelId)) return;
+        const lastBot = lastBotSpeechAt(entry.channelId);
+        if (!lastBot || Date.now() - lastBot > 90_000) return;
+        if (Date.now() - (backchannelAt.get(entry.channelId) ?? 0) < 18_000) return;
+        if (Math.random() > 0.55) return;
+        backchannelAt.set(entry.channelId, Date.now());
+        speak(client, pickBackchannel(),
+          voiceProfileForBot(client.jarvis ?? entry.bot),
+          { channelId: entry.channelId, guildId: entry.guildId,
+            backchannel: true, priority: -10 });
+      }, 2800);
+      backchannelTimerRef.timer.unref?.();
       const fail = (where) => (e) => {
         if (settled) return;
         settled = true;
@@ -1711,7 +1923,7 @@ export function listen(client, onUtterance, opts = {}) {
         try {
           await processVoiceUtterance({
             entry, client, member, userId, pcm,
-            startedAt, endedAt,
+            startedAt, endedAt, bargeIn: bargedIn,
             channelId: entry.channelId, guildId: entry.guildId, drop
           });
         } catch (e) { log.error('stt', e.message); }
@@ -1742,15 +1954,17 @@ export function listen(client, onUtterance, opts = {}) {
 // VAD -> echo -> rate limit -> STT -> routing -> handler dispatch.
 export async function processVoiceUtterance({
   entry, member, userId, pcm, startedAt, endedAt,
-  channelId, guildId, drop
+  channelId, guildId, drop, bargeIn = false
 }) {
   const opts = entry.opts ?? {};
   const now = (opts.now ?? Date.now)();
   // VAD/silence gate before spending any STT quota.
   const vad = analyzePcm(pcm);
   if (!vad.ok) return drop(`vad-${vad.reason}`, userId);
-  // Echo re-check over the whole utterance interval.
-  if (echoDecision({ channelId, startedAt, endedAt }).echo) {
+  // Echo re-check over the whole utterance interval. A proven
+  // barge-in (sustained speech that cut the bot off) is exempt:
+  // overlapping bot speech is the whole point.
+  if (!bargeIn && echoDecision({ channelId, startedAt, endedAt }).echo) {
     return drop('echo', userId);
   }
   const limiter = opts.rateLimiter ?? defaultRateLimiter;
@@ -1780,7 +1994,7 @@ export async function processVoiceUtterance({
     channelId, guildId,
     listenerBotId: entry.bot?.id ?? null,
     transcriberBotId: entry.bot?.id ?? entry.clientId,
-    startedAt, endedAt, durationMs: vad.durationMs
+    startedAt, endedAt, durationMs: vad.durationMs, bargeIn
   };
   // Named target with its own ears in this channel answers itself,
   // in its own TTS voice. Otherwise the transcriber's handler runs

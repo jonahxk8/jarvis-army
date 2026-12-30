@@ -6,6 +6,7 @@ import {
   hasVoiceConnection, join, leave, listen, registerArmyBotIds,
   speak, unlisten, voiceProfileForBot, voiceSlotsOf
 } from './voice.js';
+import { pickFiller } from './speak-engine.js';
 import { isBlacklisted } from './channels.js';
 import { adoptExternalTemp, externalTemps } from './jtc.js';
 import { guildApproved } from './whitelist.js';
@@ -671,7 +672,18 @@ function attachEarsInGuild(client, rec, guildId, channelId) {
       const mood = systemEnabled(state, 'advanced')
         ? moodFor(state, speakRec.id).mood : null;
       const vibe = state.channels?.[heardIn]?.vibe ?? 'normal';
-      let reply = await think(speakRec, {
+      // Call-AI filler: if thinking takes noticeably long, a
+      // short "hmm" covers the gap instead of dead air. Sparing
+      // (coin flip), cached synthesis, never over another bot.
+      const fillerTimer = setTimeout(() => {
+        if (Math.random() > 0.5) return;
+        speak(speakClient, pickFiller(), voiceProfileForBot(speakRec),
+          { channelId: heardIn, guildId: gid, backchannel: true, priority: -10 });
+      }, 1800);
+      fillerTimer.unref?.();
+      let reply;
+      try {
+        reply = await think(speakRec, {
         speaker,
         text: heard,
         others: store.all()
@@ -681,8 +693,9 @@ function attachEarsInGuild(client, rec, guildId, channelId) {
         vibe,
         ownerTrends: state.trends ?? [], state,
         guildId: gid, channelId: heardIn,
-        contextSummary: contextStore.summary(contextId, 8)
-      });
+          contextSummary: contextStore.summary(contextId, 8)
+        });
+      } finally { clearTimeout(fillerTimer); }
       if (systemEnabled(state, 'slangLearning')) {
         reply = maybeSlangInsert(reply, state, Math.random, 0.06, gid);
       }

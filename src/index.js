@@ -16,7 +16,8 @@ import {
 import {
   connections, currentVoiceChannel, hasVoiceConnection, join, leave,
   registerArmyBotIds, setVoiceState, speak, speakTracked,
-  voiceDependencyReport, voiceProfileForBot, voiceStackSummary,
+  setSpeakEngineMode, voiceDependencyReport, voiceProfileForBot,
+  voiceStackSummary,
   voiceSlotsOf, voiceStateOf
 } from './voice.js';
 import { adoptExternalTemp, externalTemps } from './jtc.js';
@@ -1820,6 +1821,9 @@ const validEmoji = (emoji) =>
   || (emoji.length <= 16 && /\p{Extended_Pictographic}/u.test(emoji));
 
 mother.once(Events.ClientReady, async () => {
+  // Persisted speaking-engine choice (dashboard / !voice engine)
+  // wins over the TTS_ENGINE env seed.
+  if (state.voiceEngine) setSpeakEngineMode(state.voiceEngine);
   log.info(`mother online as ${mother.user.tag}`);
   log.info('voice-stack', voiceStackSummary());
   log.info('voice-deps', voiceDependencyReport().replace(/\n/g, ' | '));

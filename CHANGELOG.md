@@ -6,6 +6,22 @@ summarized from the README release sections (the historical record);
 Nothing here claims live verification — see
 `docs/AUDIT-ENTERPRISE.md` for what is and is not verified.
 
+## 3.12.0 — own speaking engine (Piper) + call-AI behaviors
+
+- Local neural TTS: Piper binary (pinned rhasspy/piper
+  2023.11.14-2, MIT, sha256-verified) + en_US-libritts_r-medium
+  (75MB, 904 speakers) baked into the Docker image at build;
+  per-bot seeded speaker, pitch/rate/energy shaping, LRU synth
+  cache, text normalization (slang expansion, prosody).
+  eSpeak NG fallback, Google fallback in auto mode.
+  Dashboard Voice engine picker + `!voice engine own|google|auto`
+  (persisted), `TTS_ENGINE`/`PIPER_BIN`/`PIPER_VOICES_DIR` env,
+  doctor shows engine/voices. Image +~110MB; SKIP_PIPER=1 opts out.
+- Sentence-by-sentence streaming synthesis (prefetch during
+  playback), barge-in interruption (human speech cuts bots off,
+  queued lines drop), backchannels while humans talk, thinking
+  fillers, snappier 600ms endpointing.
+
 ## 3.11.0 — voice overhaul (DAVE E2EE)
 
 - Root cause of silent VC / deaf ears: Discord made DAVE E2EE
