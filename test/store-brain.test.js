@@ -100,7 +100,7 @@ test('think posts to a clean URL with persona, trait, and a timeout signal', asy
   requests = [];
   const out = await brain.think(rec, { speaker: 'Jiah', text: 'what is the capital of france?', contextId: 'text:1' });
   // Known fact: clean local answer wins over generic AI reply.
-  assert.equal(out, 'The capital of France is Paris.');
+  assert.equal(out, 'the capital of France is Paris'); // factual, casual texture
   assert.equal(requests[0].url, 'https://llm.example.test/v1/chat/completions');
   assert.ok(requests[0].signal instanceof AbortSignal);
   const sys = requests[0].body.messages[0].content;

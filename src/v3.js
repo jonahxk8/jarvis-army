@@ -47,6 +47,9 @@ export const SYSTEM_KEYS = Object.freeze([
   'activity', 'events', 'converse', 'advanced', 'realism', 'content',
   'retention', 'voiceLife', 'slangLearning', 'progression', 'engine',
   'religionHelp', 'freeAi', 'aiChat',
+  // Free no-key public APIs (src/free-apis.js), one kill switch
+  // per group; dashboard Systems toggles render from these keys.
+  'apiWeather', 'apiFun', 'apiWords', 'apiMoney', 'apiKnowledge',
   // Share the owner's global free AI key with guilds that have no
   // key of their own. Not a kill switch: defaults OFF, only an
   // explicit true shares (brain.js resolveStackForGuild).

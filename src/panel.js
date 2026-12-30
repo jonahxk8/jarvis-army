@@ -1295,7 +1295,10 @@ const SYSTEM_LABELS = {
   retention: 'Retention', voiceLife: 'Voice life',
   slangLearning: 'Slang learning', progression: 'Progression',
   engine: 'Engine', religionHelp: 'Religion', freeAi: 'Free AI',
-  aiChat: 'AI chat', shareAiKey: 'Share AI key'
+  aiChat: 'AI chat', shareAiKey: 'Share AI key',
+  apiWeather: 'Weather APIs', apiFun: 'Fun APIs',
+  apiWords: 'Word APIs', apiMoney: 'Money APIs',
+  apiKnowledge: 'Knowledge APIs'
 };
 
 const compactStats = (obj, keys) => {
@@ -1364,17 +1367,24 @@ function systemsView(ctx) {
     title: 'Systems',
     description: 'Kill switches. Off means that system does nothing until turned back on.',
     fields: fields.slice(0, 25),
-    rows: [
-      [categorySelect('systems')],
-      killRow(SYSTEM_KEYS.slice(0, 5)),
-      killRow(SYSTEM_KEYS.slice(5, 10)),
-      killRow(SYSTEM_KEYS.slice(10)),
-      [
-        btn('cfg:systems:allOn', 'All on', 'primary', !off.length),
-        btn('cfg:page:activity', 'Activity'),
-        btn('cfg:page:main', 'Back')
-      ]
-    ]
+    // Discord caps a message at 5 rows x 5 buttons: category
+    // select + kill switches chunked by 5 (shareAiKey is not a
+    // kill switch and lives on the AI page, so it is excluded),
+    // with All on riding the last row. The category select is
+    // the way back to other pages.
+    rows: (() => {
+      const keys = SYSTEM_KEYS.filter((k) => k !== 'shareAiKey');
+      const rows = [[categorySelect('systems')]];
+      for (let i = 0; i < keys.length; i += 5) {
+        rows.push(killRow(keys.slice(i, i + 5)));
+      }
+      const last = rows[rows.length - 1];
+      if (last.length < 5) {
+        last.push(btn('cfg:systems:allOn', 'All on', 'primary',
+          !off.length));
+      }
+      return rows.slice(0, 5);
+    })()
   };
 }
 

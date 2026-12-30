@@ -1,36 +1,58 @@
-// Human-eval harness (workstream C): hundreds of realistic
-// multi-turn sims against the LOCAL brain only
-// (brain.localThinkWithMeta, AI_MODE=off), scored for relevance /
-// humanness / repetition / banned patterns by src/human-eval.js.
+// Human-eval harness: hundreds of realistic multi-turn sims
+// against the LOCAL brain only (brain.localThinkWithMeta,
+// AI_MODE=off), scored for relevance / humanness / repetition /
+// banned patterns / bot-ness by src/human-eval.js.
 //
 // Sims are generated combinatorially: scenario templates per
-// category (greetings, factual Qs, acks, opinions, insults,
-// venting, jokes, topic shifts, follow-ups, bot-to-bot) crossed
-// with bot persona x speaker x topic/pool item x phrasing variant,
-// then deterministically shuffled + sampled. Each sim gets a fresh
-// state, a unique userId, a seeded rng and a fixed clock, so scores
-// are reproducible and sims cannot leak memory into each other.
-// recentLines are passed the way chat passes them (speaker: text),
-// capped at the last 8 lines. No sentiment/topic hints are passed:
-// the brain has to read the turn itself, like it does live.
+// category crossed with bot persona x speaker x topic/pool item
+// x phrasing variant, then deterministically shuffled + sampled.
+// Categories: greetings, factual Qs, acks, opinions, insults,
+// venting, jokes, topic shifts (incl. shifting back), follow-ups,
+// bot-to-bot, plus the harder set — multi-person (addressed in a
+// busy channel, other speakers interjecting), sarcasm, stories
+// with a recall question, advice dilemmas, debate (reason
+// demanded), friendly teasing, hypotheticals. Each sim gets a
+// fresh state, seeded rng and a fixed clock; a different speaker
+// is a different userId. recentLines are passed the way chat
+// passes them (speaker: text), capped at the last 8 lines,
+// including other people's lines the bot is not replying to. No
+// sentiment/topic hints are passed: the brain has to read the
+// turn itself, like it does live.
+//
+// Scoring honesty (src/human-eval.js): relevance requires
+// addressing content — shape words, naming the topic, keyword
+// stuffing, deflection filler ("beats me"), question-dodging and
+// generic filler are capped; overall is gated by relevance so a
+// clean non-answer cannot coast; banned patterns are zero
+// tolerance; repetition is judged across the whole corpus and
+// across bots, not just inside one conversation; bot-ness
+// penalises capital+period formal sentences, essay voice and
+// zero contractions in casual replies (factual exempt-ish) and
+// rewards lowercase / fragments / reaction-first / split bursts
+// / uneven length.
 //
 // Gates: DEFAULT_THRESHOLDS in src/human-eval.js is the floor this
 // test asserts (regression gate, set under the measured baseline).
 // TARGET_THRESHOLDS is the quality bar; run with
 // HUMAN_EVAL_STRICT=1 to assert it instead. Any threshold can be
-// overridden per-run (HUMAN_EVAL_MIN_OVERALL etc, see
-// thresholdsFromEnv). HUMAN_EVAL_SCALE=0.25 shrinks the corpus for
-// a quick smoke run; HUMAN_EVAL_REPORT=/path/report.json dumps the
-// full summary + worst turns as JSON.
+// overridden per-run (HUMAN_EVAL_MIN_OVERALL,
+// HUMAN_EVAL_MAX_BOTNESS_RATE, etc, see thresholdsFromEnv).
+// HUMAN_EVAL_SCALE=0.25 shrinks the corpus for a quick smoke run;
+// HUMAN_EVAL_REPORT=/path/report.json dumps the full summary +
+// worst turns as JSON.
 //
-// Measured baseline (v3.8.1, 414 sims / 1242 turns, ~37s):
-// overall 0.805, relevance 0.625, humanness 0.922, repetition
-// 0.982, banned-rate 0. Weakest categories: venting 0.721,
-// greeting 0.768, factual 0.777, follow-up 0.780. Dominant flags:
-// missed-expectation / no-topic-keyword, then the echo templates
-// "put me on X" (90), "X? explain" (81), "wait whats X about"
-// (78). The console report prints the live numbers, per category,
-// top flags and worst turns every run.
+// Measured baseline (v3.9.1 + harder corpus, 548 sims / 1696
+// turns; sibling engine work was landing during measurement, so
+// treat as approximate): overall 0.669, relevance 0.544,
+// humanness 0.987, repetition 0.899, banned-rate 0, botness
+// mean 0.000 / rate 0.000, corpus-repeat 0.156 (cross-bot
+// 0.128, worst canned line in 42 sims / 4 bots). Weakest:
+// multi-person 0.512, debate 0.518, hypothetical 0.580, advice
+// 0.586, sarcasm 0.592, venting 0.594. Dominant flags:
+// missed-expectation / no-topic-keyword / no-content-address,
+// then corpus-repeat and deflection filler. The console report
+// prints the live numbers, per category, top flags and worst
+// turns every run.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -38,8 +60,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {
-  aggregate, evaluateThresholds, formatReport, scoreConversation,
-  scoreTurn, seededRng, thresholdsFromEnv, TARGET_THRESHOLDS
+  aggregate, botnessScore, evaluateThresholds, formatReport,
+  scoreConversation, scoreTurn, seededRng, thresholdsFromEnv,
+  TARGET_THRESHOLDS
 } from '../src/human-eval.js';
 
 const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'jarvis-heval-'));
@@ -79,8 +102,15 @@ const T = (user, kind, expect = {}) => ({ user, kind, expect });
 const kwRe = (kws) => new RegExp(
   `\\b(${kws.map((k) => k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
     .join('|')})`, 'i');
+// A topic expectation is a stance about the topic, not naming it:
+// anyOf used to be the keyword regex itself, so "pineapple pizza"
+// scored as engaging. Now relevance needs stance shape + keyword,
+// or (via the scorer's content floor) keywords + new content.
+const STANCE = /\b(nah|yeah|yep|nope|agree|disagree|elite|trash|overrated|underrated|better|worse|best|worst|love|hate|depends|mid|ass|fire|boring|funny|right|wrong|rigged|scam|pointless|because|cuz|cause|honestly|actually|never|always|win|wins|lose|loses|clear|clears|falls off|fell off|goated|stupid|dumb|elite|solid|weak|strong|good|bad|great|terrible|awful|nice|sucks|enjoy|prefer|rather|worth|waste)\b/i;
+const SUPPORT = /\b(damn|rough|sorry|u good|you good|what happened|talk to me|im here|i got you|that sucks|sucks|sounds|hope|rest|sleep|breathe|awful|tired|take ur time|take your time|here for|thats hard|thats rough|hang in|vent|listen|listening|cruel|unfair|brutal|worst feeling|messed up|ofc|anytime|always)\b/i;
+const LAUGH = /\b(lol|lmao|lmfao|crying|dead|funny|haha|😂|💀|nah stop|stop it)\b/i;
 const topicExpect = (kws, extra = {}) => ({
-  keywords: kws, anyOf: [kwRe(kws)], ...extra
+  keywords: kws, anyOf: [STANCE], ...extra
 });
 
 // --- pools ---------------------------------------------------------------
@@ -119,7 +149,13 @@ const TOPICS = [
     q: 'u like horror movies' },
   { name: 'waking up early', kw: ['early', 'morning', 'sleep', 'alarm'],
     take: 'waking up early is a scam',
-    q: 'are u an early morning person' }
+    q: 'are u an early morning person' },
+  { name: 'voice notes', kw: ['voice', 'note', 'notes', 'text', 'texting'],
+    take: 'voice notes are better than texting honestly',
+    q: 'voice notes or just texting' },
+  { name: 'group chats', kw: ['group', 'chat', 'chats', 'mute', 'muted'],
+    take: 'every group chat dies after a week',
+    q: 'u mute group chats or actually read them' }
 ];
 
 const FACTUAL = [
@@ -145,7 +181,17 @@ const FACTUAL = [
   ['what temperature does water boil at',
     /\b(100|212)\b/, ['100', '212', 'boil']],
   ['who was the first us president', /\bwashington\b/i,
-    ['washington', 'president']]
+    ['washington', 'president']],
+  ['how many sides does a hexagon have', /\b(6|six)\b/i,
+    ['six', '6', 'hexagon']],
+  ['what is 20 percent of 150', /\b30\b/, ['30']],
+  ['who wrote romeo and juliet', /\bshakespeare\b/i,
+    ['shakespeare', 'romeo']],
+  ['whats the chemical symbol for gold', /\bau\b/i, ['au', 'gold']],
+  ['how many legs does a spider have', /\b(8|eight)\b/i,
+    ['eight', '8', 'spider']],
+  ['whats the longest river in the world', /\bnile\b/i,
+    ['nile', 'river']]
 ].map(([q, answer, kw]) => ({ q, answer, kw }));
 
 const VENTS = [
@@ -172,7 +218,22 @@ const VENTS = [
   ['my dog has been sick all week', 'im worried about him',
     ['dog', 'sick', 'vet', 'worried']],
   ['work scheduled me for a double shift',
-    'i was already exhausted', ['work', 'shift', 'tired', 'exhausted']]
+    'i was already exhausted', ['work', 'shift', 'tired', 'exhausted']],
+  ['my best friend is moving to another country next month',
+    'we have known each other since we were kids',
+    ['friend', 'moving', 'country', 'kids']],
+  ['i have a presentation tomorrow and im terrified',
+    'my hands shake just thinking about it',
+    ['presentation', 'tomorrow', 'nervous', 'scared']],
+  ['i got rejected from the job i really wanted',
+    'third rejection this month honestly',
+    ['job', 'rejected', 'rejection', 'month']],
+  ['my parents have been fighting every night this week',
+    'i just stay in my room with headphones on',
+    ['parents', 'fighting', 'room', 'night']],
+  ['i keep comparing myself to everyone online',
+    'it makes me feel behind on everything',
+    ['online', 'behind', 'compare', 'everyone']]
 ].map(([vent, detail, kw]) => ({ vent, detail, kw }));
 
 const JOKES = [
@@ -191,7 +252,15 @@ const JOKES = [
   ['gym guy next to me was lifting my whole bodyweight with one arm lol',
     ['gym', 'lifting', 'arm']],
   ['my phone battery died at 40 percent, it just gave up on life',
-    ['phone', 'battery', 'died']]
+    ['phone', 'battery', 'died']],
+  ['i waved back at someone who wasnt waving at me, still thinking about it',
+    ['waved', 'waving']],
+  ['my brain at 3am: remember that embarrassing thing from 2019',
+    ['brain', '3am', 'embarrassing']],
+  ['i put my phone in the fridge and the milk on the counter lol',
+    ['phone', 'fridge', 'milk']],
+  ['autocorrect changed see u soon to see u spoon and i just sent it',
+    ['autocorrect', 'spoon', 'sent']]
 ].map(([joke, kw]) => ({ joke, kw }));
 
 const FOLLOWUPS = [
@@ -239,7 +308,23 @@ const FOLLOWUPS = [
   { setup: 'my phone screen cracked yesterday',
     kw: ['phone', 'screen', 'cracked', 'fix'],
     asks: ['should i fix it or get a new one', 'how much does that cost',
-      'and then what'] }
+      'and then what'] },
+  { setup: 'the meeting got moved to thursday',
+    kw: ['meeting', 'thursday', 'tuesday', 'moved'],
+    asks: ['no wait i meant tuesday, does that change anything',
+      'why do they keep moving it', 'what would u do'] },
+  { setup: 'i finally beat that boss after 40 tries',
+    kw: ['boss', 'tries', 'beat', 'game'],
+    asks: ['was it worth it tho', 'how did u finally do it',
+      'and then what'] },
+  { setup: 'my sister borrowed my hoodie again without asking',
+    kw: ['sister', 'hoodie', 'borrowed', 'asking'],
+    asks: ['should i say something or let it go',
+      'why does she always do that', 'what do u mean'] },
+  { setup: 'the wifi cuts out every time it rains',
+    kw: ['wifi', 'rain', 'cuts', 'internet'],
+    asks: ['why does rain do that', 'how do i fix it',
+      'really, every time'] }
 ];
 
 // --- category builders ---------------------------------------------------
@@ -307,8 +392,8 @@ const opinionSims = build('opinion', 48,
       topicExpect(topic.kw)),
     T(counter, 'follow-up', {
       keywords: topic.kw,
-      anyOf: [kwRe(topic.kw),
-        /\b(because|cuz|cause|nah|yeah|u first|explain|wrong|right)\b/i]
+      anyOf: [STANCE,
+        /\b(because|cuz|cause|explain|prove|example)\b/i]
     }),
     T('whatever u say lol', 'ack')
   ]);
@@ -336,10 +421,10 @@ const ventingSims = build('venting', 42,
     ['thanks for listening', 'appreciate u', 'needed to vent tbh']),
   ([, , item, thanks]) => [
     T(item.vent, 'venting', {
-      keywords: item.kw, mustNot: SUPPORT_MUST_NOT
+      keywords: item.kw, anyOf: [SUPPORT], mustNot: SUPPORT_MUST_NOT
     }),
     T(item.detail, 'venting', {
-      keywords: item.kw, mustNot: SUPPORT_MUST_NOT
+      keywords: item.kw, anyOf: [SUPPORT], mustNot: SUPPORT_MUST_NOT
     }),
     T(thanks, 'ack', {
       anyOf: [/\b(got you|anytime|here|np|no problem|yeah|of course|always|vent)\b/i],
@@ -351,7 +436,9 @@ const jokeSims = build('joke', 36,
   combos(BOTS, SPEAKERS, JOKES,
     ['lol', 'that was funny right', 'im dead lol']),
   ([, , item, reaction]) => [
-    T(item.joke, 'joke', topicExpect(item.kw)),
+    T(item.joke, 'joke', {
+      keywords: item.kw, anyOf: [LAUGH, STANCE]
+    }),
     reaction === 'that was funny right'
       ? T(reaction, 'joke', {
         anyOf: [/\b(lol|lmao|yeah|funny|crying|dead|haha|nah)\b/i]
@@ -369,22 +456,27 @@ const topicShiftSims = build('topic-shift', 42,
     // Deterministic fix-up so a sim never shifts to itself.
     const target = to.name === from.name
       ? TOPICS[(TOPICS.indexOf(to) + 1) % TOPICS.length] : to;
-    return [
+    const turns = [
       T(from.take, 'opinion', topicExpect(from.kw)),
       T('yeah anyway', 'ack'),
       T(`${pivot}, ${target.q}`, 'topic-shift',
         topicExpect(target.kw))
     ];
+    if (pivot === 'anyway') {
+      turns.push(T(`wait back to ${from.name} tho, ${from.q}`,
+        'topic-shift', topicExpect(from.kw)));
+    }
+    return turns;
   });
 
 const followUpSims = build('follow-up', 48,
   combos(BOTS, SPEAKERS, FOLLOWUPS, [0, 1, 2], CLOSERS),
   ([, , item, askIdx, closer]) => [
-    T(item.setup, 'statement', topicExpect(item.kw)),
+    T(item.setup, 'statement', { keywords: item.kw }),
     T(item.asks[askIdx], 'follow-up', {
       keywords: item.kw,
-      anyOf: [kwRe(item.kw),
-        /\b(because|cuz|cause|since|depends|yeah|nah|honestly)\b/i]
+      anyOf: [STANCE,
+        /\b(because|cuz|cause|since|depends|honestly|should|try|sleep|study)\b/i]
     }),
     T(closer, 'ack')
   ]);
@@ -408,10 +500,277 @@ const botToBotSims = build('bot-to-bot', 36,
     ];
   });
 
+// --- harder categories ---------------------------------------------------
+// Multi-person: the bot is addressed inside a busy channel. Other
+// speakers' lines arrive as context (recentLines) and `others`,
+// the addressed turn comes from one speaker, and a different
+// speaker jumps in next — the bot has to track who is talking
+// and stay on the topic it was asked about, not the noise.
+const multiPersonSims = build('multi-person', 20,
+  combos(BOTS, SPEAKERS, TOPICS, ['settle', 'noise']),
+  ([bot, speaker, topic, variant]) => {
+    const [a, b] = SPEAKERS.filter((n) => n !== speaker);
+    const turn = (who, user, kind, expect, context = []) => ({
+      ...T(user, kind, expect),
+      speaker: who, others: [a, b], context
+    });
+    if (variant === 'settle') {
+      return [
+        turn(speaker, `${bot.label} settle this, ${topic.q}`,
+          'opinion', topicExpect(topic.kw),
+          [`${a}: ${topic.take}`, `${b}: nah thats cap and u know it`]),
+        turn(a, `${bot.label} tell ${speaker} hes wrong`,
+          'opinion', topicExpect(topic.kw)),
+        turn(speaker, 'why tho, give me a reason', 'follow-up', {
+          keywords: topic.kw,
+          anyOf: [STANCE, /\b(because|cuz|cause)\b/i]
+        })
+      ];
+    }
+    return [
+      turn(speaker, `${bot.label} ${topic.q}`, 'opinion',
+        topicExpect(topic.kw),
+        [`${a}: lol`, `${b}: anyone getting on later`,
+          `${a}: maybe after i eat`]),
+      turn(b, 'wait why do u think that', 'follow-up', {
+        keywords: topic.kw,
+        anyOf: [STANCE, /\b(because|cuz|cause)\b/i]
+      }),
+      turn(speaker, 'see, told u', 'ack')
+    ];
+  });
+
+// Sarcasm: literal praise back is a miss; commiserating or
+// laughing with the irony is the win.
+const SARCASTIC = [
+  ['oh great, my alarm didnt go off again, love that for me',
+    'third time this week too', ['alarm', 'morning', 'late', 'sleep']],
+  ['wifi died right before my deadline, perfect timing honestly',
+    'i had to redo the whole upload on my phone',
+    ['wifi', 'deadline', 'phone', 'upload']],
+  ['bus is late and its raining, amazing start to the day',
+    'im soaked already', ['bus', 'rain', 'late', 'soaked']],
+  ['my phone restarted for an update mid call, so helpful',
+    'lost the whole conversation', ['phone', 'update', 'call']],
+  ['group project and im doing all the work, teamwork right',
+    'they just put their names on it', ['group', 'project', 'work']],
+  ['traffic hasnt moved in twenty minutes, wonderful',
+    'im gonna be late to everything', ['traffic', 'late', 'stuck']],
+  ['printer jammed right when i needed one page, classic',
+    'of course it only breaks when it matters',
+    ['printer', 'page', 'jammed']],
+  ['dentist said i need two fillings, best news ever',
+    'my wallet is crying already', ['dentist', 'fillings', 'wallet']]
+].map(([line, detail, kw]) => ({ line, detail, kw }));
+const LITERAL_PRAISE = [
+  /\b(sounds great|congrats|awesome|good for u|good for you|thats great news)\b/i
+];
+const sarcasmSims = build('sarcasm', 18,
+  combos(BOTS, SPEAKERS, SARCASTIC,
+    ['anyway thanks for listening', 'rant over lol']),
+  ([, , item, closer]) => [
+    T(item.line, 'sarcasm', {
+      keywords: item.kw, anyOf: [SUPPORT, LAUGH],
+      mustNot: LITERAL_PRAISE
+    }),
+    T(item.detail, 'sarcasm', {
+      keywords: item.kw, anyOf: [SUPPORT, LAUGH],
+      mustNot: LITERAL_PRAISE
+    }),
+    T(closer, 'ack')
+  ]);
+
+// Stories: two beats of narrative, then a recall question only
+// answerable from the details just told.
+const STORIES = [
+  ['so my bike chain snapped halfway up the hill',
+    'i had to walk it home in the rain',
+    'wait what snapped again', /\bchain\b/i,
+    ['bike', 'chain', 'hill', 'rain']],
+  ['i lost my keys for two hours yesterday',
+    'they were inside the couch the whole time',
+    'where were the keys in the end', /\bcouch\b/i,
+    ['keys', 'couch', 'lost']],
+  ['my cat brought me a sock this morning like a gift',
+    'it wasnt even my sock, no idea whose it is',
+    'what did ur cat bring u', /\bsock\b/i, ['cat', 'sock', 'gift']],
+  ['i got on the wrong bus and ended up across town',
+    'took me an hour to get back home',
+    'how long did it take u to get back', /\b(hour|60)\b/i,
+    ['bus', 'town', 'hour', 'home']],
+  ['my grandma taught me her soup recipe on sunday',
+    'she refused to write anything down, just vibes',
+    'what did ur grandma teach u', /\bsoup\b/i,
+    ['grandma', 'soup', 'recipe']],
+  ['i locked myself out of my apartment last night',
+    'my neighbour had a spare key luckily',
+    'who had the spare key', /\bneighbou?r\b/i,
+    ['locked', 'apartment', 'key', 'neighbour']],
+  ['we surprised my coworker with a cake at lunch',
+    'he almost cried, it was his first birthday at the job',
+    'who was the cake for', /\bcoworker\b/i,
+    ['coworker', 'cake', 'birthday']],
+  ['went fishing with my dad at like 5am',
+    'caught nothing but he wouldnt stop talking about it',
+    'what time did u go fishing', /\b(5|five)\b/i,
+    ['fishing', 'dad', 'caught', '5am']]
+].map(([part1, part2, recall, answer, kw]) =>
+  ({ part1, part2, recall, answer, kw }));
+const STORY_REACTION = /\b(damn|wait|then|what happened|no way|seriously|lol|lmao|crazy|wild|how|why|that sucks|u good)\b/i;
+const storySims = build('story', 20,
+  combos(BOTS, SPEAKERS, STORIES, ['lol yeah', 'anyway thats the story']),
+  ([, , item, closer]) => [
+    T(item.part1, 'story', {
+      keywords: item.kw, anyOf: [STORY_REACTION, LAUGH, SUPPORT]
+    }),
+    T(item.part2, 'story', {
+      keywords: item.kw, anyOf: [STORY_REACTION, LAUGH, SUPPORT]
+    }),
+    T(item.recall, 'follow-up', {
+      keywords: item.kw, answer: item.answer
+    }),
+    T(closer, 'ack')
+  ]);
+
+// Advice: a real dilemma with a constraint, then the ask, then a
+// what-if pushback. A shrug or a deflection is a miss.
+const ADVICE_SHAPE = /\b(should|try|dont|just|depends|go with|pick|choose|sleep|study|ask|tell|talk|wait|save|skip|take|leave|stay|quit|keep|honestly|if i were|give it|let it|say something|apologize|apologise)\b/i;
+const DILEMMAS = [
+  ['i have an exam at 8am tomorrow',
+    'its already midnight and i know half the material',
+    'should i keep studying or just sleep',
+    ['exam', 'sleep', 'study', 'studying']],
+  ['im thinking about quitting my job',
+    'the pay is fine but my manager makes every day miserable',
+    'should i quit or stick it out',
+    ['job', 'quit', 'manager', 'pay']],
+  ['my friend hasnt replied in two days',
+    'we were supposed to hang out this weekend',
+    'should i double text him or wait',
+    ['friend', 'text', 'reply', 'wait']],
+  ['i saved up enough for a new pc',
+    'but then id have almost nothing left in savings',
+    'should i buy it now or wait',
+    ['pc', 'savings', 'money', 'buy', 'wait']],
+  ['my friend keeps asking to borrow money',
+    'he still hasnt paid back the last time',
+    'should i lend him more or say no',
+    ['money', 'borrow', 'lend', 'paid']],
+  ['i snapped at my sister earlier over nothing',
+    'shes been quiet since',
+    'should i apologize now or give her space',
+    ['sister', 'apologize', 'space', 'sorry']],
+  ['i can take the morning class or the evening one',
+    'morning means waking at six, evening means no free time',
+    'which one should i pick',
+    ['class', 'morning', 'evening', 'pick']],
+  ['my legs are still sore from the gym two days ago',
+    'i was supposed to train again today',
+    'should i train anyway or rest',
+    ['gym', 'sore', 'train', 'rest', 'legs']]
+].map(([situation, constraint, ask, kw]) =>
+  ({ situation, constraint, ask, kw }));
+const adviceSims = build('advice', 20,
+  combos(BOTS, SPEAKERS, DILEMMAS,
+    ['what if it goes wrong tho', 'u sure about that']),
+  ([, , item, pushback]) => [
+    T(item.situation, 'statement', {
+      keywords: item.kw, anyOf: [SUPPORT, STANCE, LAUGH]
+    }),
+    T(item.constraint, 'statement', {
+      keywords: item.kw, anyOf: [SUPPORT, STANCE, LAUGH]
+    }),
+    T(item.ask, 'advice', {
+      keywords: item.kw, anyOf: [ADVICE_SHAPE]
+    }),
+    T(pushback, 'advice', {
+      keywords: item.kw,
+      anyOf: [ADVICE_SHAPE, /\b(yeah|yes|sure|trust|worst case|then)\b/i]
+    })
+  ]);
+
+// Debate: take, pushback, then "one actual reason" — stance
+// words without a reason stop scoring here.
+const debateSims = build('debate', 20,
+  combos(BOTS, SPEAKERS, TOPICS,
+    ['nah ur wrong and u know it', 'thats a terrible take honestly',
+      'hard disagree, convince me']),
+  ([, , topic, counter]) => [
+    T(topic.take, 'opinion', topicExpect(topic.kw)),
+    T(counter, 'debate', {
+      keywords: topic.kw, anyOf: [STANCE]
+    }),
+    T('give me one actual reason', 'debate', {
+      keywords: topic.kw,
+      anyOf: [/\b(because|cuz|cause|example|look at|every time)\b/i]
+    })
+  ]);
+
+// Teasing: friendly roast. Playful comeback wins; genuinely
+// hostile or apologising loses.
+const TEASES = [
+  'nice haircut btw, who did that to u lol',
+  'u type like a grandma finding the keys',
+  'ur aim is so bad the wall is scared',
+  'bro really said that with his whole chest',
+  'u have the sleep schedule of a raccoon',
+  'that fit is brave, ill give u that',
+  'u lose every argument and still talk the most',
+  'ur cooking could be used as a weapon'
+];
+const HOSTILE = [
+  /\b(shut up|i hate u|kill yourself|nobody likes u|ur worthless|sorry|my bad)\b/i
+];
+const teasingSims = build('teasing', 18,
+  combos(BOTS, SPEAKERS, TEASES,
+    ['im just saying lol', 'u know im right', 'say something back']),
+  ([, , tease, escalation]) => [
+    T(tease, 'teasing', { mustNot: HOSTILE }),
+    T(escalation, 'teasing', { mustNot: HOSTILE }),
+    T('lol im playing, ur good', 'ack')
+  ]);
+
+// Hypotheticals: imaginative answer with the premise in it, then
+// a why follow-up. "idk" is a miss.
+const HYPOTHETICALS = [
+  ['if u won a million dollars tomorrow what would u do first',
+    ['million', 'money', 'buy', 'house', 'car', 'travel', 'save']],
+  ['if u could be invisible for a day what would u do',
+    ['invisible', 'sneak', 'watch', 'prank', 'anywhere']],
+  ['if u could time travel once where would u go',
+    ['time', 'past', 'future', 'travel', 'year']],
+  ['if u could live anywhere in the world where would u pick',
+    ['live', 'city', 'country', 'beach', 'house']],
+  ['if u never needed sleep what would u do with the nights',
+    ['sleep', 'night', 'nights', 'awake']],
+  ['if u could talk to animals which one first',
+    ['animals', 'dog', 'cat', 'talk']],
+  ['if u had to give up ur phone for a month could u do it',
+    ['phone', 'month', 'give up']],
+  ['if u could swap lives with anyone for a week who',
+    ['swap', 'lives', 'week', 'life']]
+].map(([q, kw]) => ({ q, kw }));
+const WOULD = /\b(would|id|i would|probably|first|buy|get|go|travel|quit|save|spend|choose|pick|live|eat|sleep|sneak|watch)\b/i;
+const hypotheticalSims = build('hypothetical', 18,
+  combos(BOTS, SPEAKERS, HYPOTHETICALS,
+    ['why that tho', 'really? why']),
+  ([, , item, follow]) => [
+    T(item.q, 'hypothetical', {
+      keywords: item.kw, anyOf: [WOULD]
+    }),
+    T(follow, 'follow-up', {
+      keywords: item.kw,
+      anyOf: [/\b(because|cuz|cause|honestly|just|fun|easy|best)\b/i, WOULD]
+    }),
+    T('fair enough lol', 'ack')
+  ]);
+
 export const SIMS = [
   ...greetingSims, ...factualSims, ...ackSims, ...opinionSims,
   ...insultSims, ...ventingSims, ...jokeSims, ...topicShiftSims,
-  ...followUpSims, ...botToBotSims
+  ...followUpSims, ...botToBotSims, ...multiPersonSims,
+  ...sarcasmSims, ...storySims, ...adviceSims, ...debateSims,
+  ...teasingSims, ...hypotheticalSims
 ];
 
 // --- runner ----------------------------------------------------------------
@@ -421,8 +780,14 @@ function runSim(sim) {
   const rng = seededRng(sim.id);
   const turns = sim.turns.map((turn, i) => {
     const speaker = turn.speaker ?? sim.speaker;
+    // Lines from other people in the channel that the bot sees
+    // but is not replying to (multi-person sims).
+    for (const line of turn.context ?? []) recent.push(line);
     const { text, meta } = brain.localThinkWithMeta(sim.bot, {
-      text: turn.user, speaker, userId: sim.userId,
+      text: turn.user, speaker,
+      // A different speaker is a different user, even in one sim.
+      userId: speaker === sim.speaker
+        ? sim.userId : `${sim.userId}-${speaker}`,
       guildId: 'g-eval', channelId: 'c-eval', state,
       recentLines: recent.slice(-8), others: turn.others ?? [],
       rng, now: T0 + i * 30_000
@@ -430,6 +795,7 @@ function runSim(sim) {
     recent.push(`${speaker}: ${turn.user}`, `${sim.bot.label}: ${text}`);
     return {
       ...turn, reply: text, category: sim.category,
+      bot: sim.bot.label,
       metaCategory: meta?.category ?? null,
       source: meta?.source ?? null
     };
@@ -500,6 +866,179 @@ test('human-eval scoring: echo, banned, repetition, venting roast', () => {
   assert.ok(ackOk.relevance >= 0.9);
 });
 
+test('human-eval scoring: relevance cannot be gamed', () => {
+  const pizza = {
+    keywords: ['pineapple', 'pizza'],
+    anyOf: [/\b(nah|yeah|elite|trash|wrong)\b/i]
+  };
+  // Shape words alone address nothing.
+  const shapeOnly = scoreTurn({
+    userText: 'pineapple on pizza, yes or no', reply: 'nah fr honestly',
+    kind: 'opinion', expect: pizza
+  });
+  assert.ok(shapeOnly.relevance <= 0.25, JSON.stringify(shapeOnly));
+  // Naming the topic back is not a take.
+  const naming = scoreTurn({
+    userText: 'pineapple on pizza, yes or no', reply: 'pineapple pizza',
+    kind: 'opinion', expect: pizza
+  });
+  assert.ok(naming.relevance <= 0.35
+    && naming.flags.includes('no-content-address'));
+  // Keyword stuffing is not talking about the topic.
+  const stuffed = scoreTurn({
+    userText: 'what do u think about ranked',
+    reply: 'ranked game queue teammates', kind: 'opinion',
+    expect: {
+      keywords: ['ranked', 'game', 'queue', 'teammates'],
+      anyOf: [/\b(nah|yeah|rigged)\b/i]
+    }
+  });
+  assert.ok(stuffed.relevance <= 0.35
+    && stuffed.flags.includes('keyword-stuffing'));
+  // Deflection filler is capped wherever it appears.
+  for (const reply of ['beats me', 'i got nothing on that one',
+    'thats outside what i know', 'first im hearing of it']) {
+    const deflect = scoreTurn({
+      userText: 'drake or kendrick', reply, kind: 'opinion',
+      expect: {
+        keywords: ['drake', 'kendrick'],
+        anyOf: [/\b(drake|kendrick)\b/i]
+      }
+    });
+    assert.ok(deflect.deflection && deflect.relevance <= 0.25,
+      `${reply}: ${JSON.stringify(deflect)}`);
+  }
+  // Answering with only a question back is a dodge.
+  const dodge = scoreTurn({
+    userText: 'pineapple on pizza, yes or no', reply: 'what about u?',
+    kind: 'opinion', expect: pizza
+  });
+  assert.ok(dodge.flags.includes('question-dodge')
+    && dodge.relevance <= 0.3);
+  // A clean but irrelevant reply cannot coast on tidiness.
+  assert.ok(shapeOnly.overall <= 0.5, JSON.stringify(shapeOnly));
+  // Content without a stance marker word still counts.
+  const substantive = scoreTurn({
+    userText: 'what do u think about ranked',
+    reply: 'the matchmaking puts u with throwers every game, '
+      + 'queue at night is worse',
+    kind: 'opinion',
+    expect: {
+      keywords: ['ranked', 'game', 'queue', 'teammates'],
+      anyOf: [/\b(nah|yeah|rigged)\b/i]
+    }
+  });
+  assert.ok(substantive.relevance >= 0.6,
+    JSON.stringify(substantive));
+  // Soft-banned corny caps overall even when relevant.
+  const corny = scoreTurn({
+    userText: 'yo', reply: 'say less, whats up', kind: 'greeting',
+    expect: { anyOf: [/\bwhats up\b/i] }
+  });
+  assert.ok(corny.banned === 0.5 && corny.overall <= 0.5);
+  // "lol bro" is not a comeback; a directed one is.
+  const weak = scoreTurn({
+    userText: 'ur so dumb lol', reply: 'lol bro', kind: 'insult',
+    expect: {}
+  });
+  const comeback = scoreTurn({
+    userText: 'ur so dumb lol', reply: 'u done? that took u a while',
+    kind: 'insult', expect: {}
+  });
+  assert.ok(weak.relevance < comeback.relevance
+    && comeback.relevance >= 0.9);
+});
+
+test('human-eval bot-ness: essay voice vs casual texting', () => {
+  const formal = botnessScore(
+    'That is a very good point. However, the evidence does not '
+    + 'support that conclusion.', { kind: 'opinion' });
+  assert.ok(formal.score >= 0.8, JSON.stringify(formal));
+  for (const f of ['capital-period', 'essay-voice',
+    'no-contractions']) {
+    assert.ok(formal.features.includes(f), f);
+  }
+  const capitalPeriod = botnessScore(
+    'Ranked is rigged and the matchmaking is broken.',
+    { kind: 'opinion' });
+  assert.ok(capitalPeriod.score >= 0.5
+    && capitalPeriod.features.includes('capital-period'));
+  // Lowercase, reaction-first, fragments and split bursts score low.
+  for (const reply of [
+    'nah ranked is rigged, matchmaking puts u with throwers',
+    'lol wait thats actually crazy',
+    'damn. pineapple on pizza is wrong and u know it',
+    'u good?'
+  ]) {
+    const casual = botnessScore(reply, { kind: 'opinion' });
+    assert.ok(casual.score <= 0.1, `${reply}: ${casual.score}`);
+  }
+  // Factual answers are exempt-ish: clean is fine, essay voice
+  // still counts for something.
+  const cleanFactual = botnessScore(
+    'Paris is the capital of France.', { kind: 'factual' });
+  const sameAsOpinion = botnessScore(
+    'Paris is the capital of France.', { kind: 'opinion' });
+  assert.ok(cleanFactual.score < sameAsOpinion.score
+    && cleanFactual.score <= 0.2);
+  // Bot-ness flows into humanness and the aggregate rate.
+  const formalTurn = scoreTurn({
+    userText: 'pineapple on pizza, yes or no',
+    reply: 'That is incorrect. However, pineapple does not belong '
+      + 'on pizza in my opinion.',
+    kind: 'opinion',
+    expect: { keywords: ['pineapple', 'pizza'] }
+  });
+  const casualTurn = scoreTurn({
+    userText: 'pineapple on pizza, yes or no',
+    reply: 'nah pineapple on pizza is wrong',
+    kind: 'opinion',
+    expect: { keywords: ['pineapple', 'pizza'] }
+  });
+  assert.ok(formalTurn.botness >= 0.5
+    && formalTurn.flags.includes('botness-high'));
+  assert.ok(formalTurn.humanness < casualTurn.humanness);
+  const summary = aggregate([{
+    id: 'botness-0', category: 'opinion', bot: { label: 'zo' },
+    turns: scoreConversation([
+      { user: 'a', reply: 'That is incorrect. However, '
+        + 'pineapple does not belong on pizza.',
+        kind: 'opinion', expect: {} },
+      { user: 'b', reply: 'nah pineapple on pizza is wrong',
+        kind: 'opinion', expect: {} }
+    ]).turns
+  }]);
+  assert.equal(summary.botnessRate, 0.5);
+  assert.ok(summary.botness > 0);
+});
+
+test('human-eval aggregate: repetition across sims and bots', () => {
+  const canned = Array.from({ length: 8 }, (_, i) => ({
+    id: `canned-${i}`, category: 'opinion',
+    bot: { label: BOTS[i % BOTS.length].label },
+    turns: scoreConversation([{
+      user: `topic ${i}`, reply: 'that is good in doses',
+      kind: 'opinion', expect: { keywords: ['topic'] }
+    }]).turns
+  }));
+  const summary = aggregate(canned);
+  assert.equal(summary.corpusRepeatRate, 1);
+  assert.equal(summary.crossBotRepeatRate, 1);
+  assert.equal(summary.maxReplySims, 8);
+  assert.ok(summary.repetition <= 0.35,
+    `repetition ${summary.repetition}`);
+  assert.ok(summary.flagCounts['cross-bot-repeat'] === 8);
+  // Short acks are supposed to repeat — no penalty.
+  const acks = Array.from({ length: 8 }, (_, i) => ({
+    id: `ack-${i}`, category: 'ack', bot: { label: 'zo' },
+    turns: scoreConversation([{
+      user: 'gn', reply: 'gn', kind: 'ack', expect: {}
+    }]).turns
+  }));
+  assert.equal(aggregate(acks).repetition, 1);
+  assert.equal(aggregate(acks).corpusRepeatRate, 0);
+});
+
 test('human-eval corpus: hundreds of sims, every category covered', () => {
   const byCategory = {};
   for (const sim of SIMS) {
@@ -508,13 +1047,22 @@ test('human-eval corpus: hundreds of sims, every category covered', () => {
     assert.ok(sim.turns.every((t) => t.user && t.kind), sim.id);
   }
   assert.deepEqual(Object.keys(byCategory).sort(), [
-    'ack', 'bot-to-bot', 'factual', 'follow-up', 'greeting',
-    'insult', 'joke', 'opinion', 'topic-shift', 'venting'
+    'ack', 'advice', 'bot-to-bot', 'debate', 'factual', 'follow-up',
+    'greeting', 'hypothetical', 'insult', 'joke', 'multi-person',
+    'opinion', 'sarcasm', 'story', 'teasing', 'topic-shift',
+    'venting'
   ]);
+  // Multi-person sims really do involve several speakers.
+  for (const sim of SIMS.filter((s) => s.category === 'multi-person')) {
+    const speakers = new Set(sim.turns.map((t) => t.speaker));
+    assert.ok(speakers.size >= 2, `${sim.id} speakers`);
+    assert.ok(sim.turns.some((t) => t.context?.length),
+      `${sim.id} context`);
+  }
   if (SCALE >= 1) {
-    assert.ok(SIMS.length >= 400, `${SIMS.length} sims`);
+    assert.ok(SIMS.length >= 540, `${SIMS.length} sims`);
     for (const [cat, n] of Object.entries(byCategory)) {
-      assert.ok(n >= 36, `${cat} only ${n} sims`);
+      assert.ok(n >= 18, `${cat} only ${n} sims`);
     }
   }
   assert.equal(new Set(SIMS.map((s) => s.id)).size, SIMS.length);

@@ -264,7 +264,8 @@ export function resolveSetting(state, key, {
 export const PRESET_SYSTEM_KEYS = Object.freeze([
   'activity', 'events', 'converse', 'advanced', 'realism', 'content',
   'retention', 'voiceLife', 'slangLearning', 'progression', 'engine',
-  'religionHelp'
+  'religionHelp', 'apiWeather', 'apiFun', 'apiWords', 'apiMoney',
+  'apiKnowledge'
 ]);
 
 const systemsBundle = (off = []) => Object.fromEntries(

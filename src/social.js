@@ -142,15 +142,27 @@ export function personSnippet(person) {
 }
 
 // A callback the bot can drop naturally, or null. Sparingly: caller
-// rolls first; this just picks the material.
-export function callbackFor(person, rng = Math.random) {
+// rolls first; this just picks the material. Pass the current
+// message's topic and only memories ABOUT that topic qualify —
+// without it this returned their strongest like/topic/joke for
+// any message at all, which is how "drake again" got prepended
+// to a homework question. Whole-word match, never substring.
+export function callbackFor(person, rng = Math.random, topic = null) {
   if (!person) return null;
   const options = [];
   if (person.topics?.[0]?.count >= 3) options.push({ kind: 'topic', value: person.topics[0].value });
   if (person.likes?.[0]) options.push({ kind: 'like', value: person.likes[0].value });
   if (person.jokes?.[0]) options.push({ kind: 'joke', value: person.jokes[0].value });
-  if (!options.length) return null;
-  return options[Math.floor(rng() * options.length) % options.length];
+  const wanted = topic
+    ? new Set(String(topic).toLowerCase().split(/[^a-z0-9']+/)
+      .filter((t) => t.length > 2))
+    : null;
+  const pool = wanted?.size
+    ? options.filter((o) => String(o.value).toLowerCase()
+      .split(/[^a-z0-9']+/).some((t) => wanted.has(t)))
+    : topic ? [] : options;
+  if (!pool.length) return null;
+  return pool[Math.floor(rng() * pool.length) % pool.length];
 }
 
 // Welcome-back / new-person greeting decision. Hard rate limit: at

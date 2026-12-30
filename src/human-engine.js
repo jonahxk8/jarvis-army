@@ -7,6 +7,7 @@
 // layer declines (identity/appearance/stance-question specials).
 import { analyzeDiscourse } from './discourse.js';
 import { composeResponse, isBannedLine } from './composer.js';
+import { textureParts } from './human-texture.js';
 
 const INTENT = {
   'question-factual': 'factual',
@@ -19,6 +20,10 @@ const INTENT = {
   statement: 'statement', greeting: 'greeting', farewell: 'farewell',
   thanks: 'thanks', apology: 'ack', insult: 'insult',
   compliment: 'statement', vent: 'vent', joke: 'funny',
+  advice: 'advice', story: 'story',
+  challenge: 'challenge', tease: 'tease',
+  hypothetical: 'hypothetical', 'follow-up': 'followup',
+  relay: 'relay',
   request: 'request', reaction: 'react', empty: 'ambient'
 };
 
@@ -65,10 +70,38 @@ export function humanReply(rec, rich, opts = {}) {
     isDM: rich.isDM,
     authorIsBot: rich.fromBot,
     recentLines: rich.recentLines ?? [],
-    topic: opts.topic ?? null,
+    // Multi-person read (child B): who else is in the room, so
+    // "maya what do you think" is not mistaken for bot address.
+    participants: rich.participants ?? rich.reasoning?.participants
+      ?? opts.participants ?? [],
+    otherNames: rich.otherNames ?? opts.otherNames ?? [],
+    speakerName: rich.speakerName ?? null,
+    topic: opts.topic ?? rich.topic ?? null,
     topicAt: opts.topicAt ?? null,
     now: rich.now ?? Date.now()
   });
+  // Addressed to another person by name, and nobody explicitly
+  // directed this bot to answer: silence, even if `directed`
+  // defaulted true upstream. An explicit directed flag (chat
+  // chose this bot) or a DM always wins.
+  const explicitDirected = opts.directed === true;
+  if (!explicitDirected && !rich.isDM
+      && discourse.directedness?.audience === 'other-person'
+      && discourse.directedness?.hints?.includes('also-addresses-other')) {
+    return {
+      text: '', parts: [], category: 'statement', style: 'silence',
+      archetype: rich.profile?.archetype ?? null, confidence: 0.9,
+      silence: true, cleanAnswer: false, discourse, plan: null
+    };
+  }
+  // Group-addressed ("chat is he serious", "everyone agree with
+  // me") with no bot named and no explicit direction: the
+  // planner's ambient join chance decides, like a person in the
+  // room choosing whether to chime in.
+  const groupAmbient = !explicitDirected && !rich.isDM
+    && discourse.directedness?.audience === 'group'
+    && !discourse.directedness?.addressedName;
+  const effectiveDirected = directed && !groupAmbient;
   // Ambient silence: not addressed, closure/factual/ack between
   // other people — a human bot says nothing.
   if (!directed && discourse.recommendation === 'stay-silent') {
@@ -79,12 +112,52 @@ export function humanReply(rec, rich, opts = {}) {
     };
   }
   const options = choiceOptions(cleanText);
+  // Last thing the human said before this turn, so a bare
+  // follow-up ("should i stop inviting him", "that was funny
+  // right") can anchor to the friend/joke it refers to instead
+  // of floating generic. Entries arrive as "name: text" strings
+  // (eval/chat) or {text, isBot} objects.
+  const recentText = (() => {
+    const lines = rich.recentLines ?? [];
+    for (let i = lines.length - 1; i >= 0; i--) {
+      const e = lines[i];
+      if (e && typeof e === 'object') {
+        if (e.isBot || e.fromBot || e.role === 'bot') continue;
+        const t = String(e.text ?? e.content ?? '').trim();
+        if (t && t.toLowerCase() !== cleanText.toLowerCase()) return t;
+      } else if (typeof e === 'string') {
+        const m = e.match(/^([^:]{1,30}):\s*(.+)$/);
+        const speaker = m?.[1]?.toLowerCase();
+        if (speaker && (rich.names ?? []).some(
+          (n) => String(n).toLowerCase() === speaker)) continue;
+        const t = (m ? m[2] : e).trim();
+        if (t && t.toLowerCase() !== cleanText.toLowerCase()) return t;
+      }
+    }
+    return '';
+  })();
   const answer = discourse.guidance?.suggestedReply
     ?? discourse.answerability?.fact ?? null;
   const stancePolarity = discourse.stance?.polarity;
   const composed = composeResponse({
     text,
-    intent: /\b(gn|goodnight|gotta go|i gotta go|bye|later)\b/i.test(cleanText) && cleanText.split(/\s+/).length<=6 ? 'farewell'
+    intent: discourse.speechAct === 'advice' ? 'advice'
+      : discourse.speechAct === 'story' ? 'story'
+      // Detail continuation of a vent/story ("thats the second
+      // time this month" after the car vent) stays in that mode
+      // instead of dropping to a random statement reaction.
+      : discourse.speechAct === 'statement' && recentText
+        && cleanText.split(/\s+/).length <= 10
+        && analyzeDiscourse(recentText, { directed: true })
+          .speechAct === 'vent' ? 'vent'
+      : discourse.speechAct === 'statement' && recentText
+        && cleanText.split(/\s+/).length <= 12
+        && analyzeDiscourse(recentText, { directed: true })
+          .speechAct === 'story' ? 'story'
+      : ['challenge', 'tease', 'hypothetical', 'follow-up', 'relay']
+          .includes(discourse.speechAct)
+        ? INTENT[discourse.speechAct]
+      : /\b(gn|goodnight|gotta go|i gotta go|bye|later)\b/i.test(cleanText) && cleanText.split(/\s+/).length<=6 ? 'farewell'
       : /\byes or no\b/i.test(cleanText) ? 'choice'
       : /^what would (u|you) do\b/i.test(cleanText) ? 'opinion-question'
       : /^(u|you) (like|love|hate|fw)\b/i.test(cleanText)
@@ -95,27 +168,47 @@ export function humanReply(rec, rich, opts = {}) {
           || /\b(clears|better|worse|overrated|underrated|best|worst|trash|elite|goated|washed|fell off)\b/i.test(text))
         ? 'opinion'
         : (INTENT[discourse.speechAct] ?? 'statement'),
-    topic: discourse.topic ?? undefined,
-    claim: discourse.speechAct === 'statement' ? cleanText : undefined,
+    // Follow-ups/challenges reference the carried topic without
+    // naming it ("why tho", "prove it", "and him?"); thread
+    // carry is stale-guarded in discourse.
+    topic: discourse.topic
+      ?? (['challenge', 'follow-up', 'hypothetical']
+          .includes(discourse.speechAct)
+        ? discourse.thread?.carryTopic ?? opts.topic
+          ?? rich.topic ?? undefined
+        : undefined),
+    claim: ['statement', 'challenge', 'follow-up']
+        .includes(discourse.speechAct) ? cleanText : undefined,
+    subtype: discourse.subtype ?? undefined,
+    audience: discourse.directedness?.audience ?? undefined,
+    speakerStance: discourse.stance?.polarity === 'positive'
+      ? discourse.stance.strength
+      : discourse.stance?.polarity === 'negative'
+        ? -discourse.stance.strength : undefined,
+    targetName: discourse.directedness?.addressedOtherName
+      ?? undefined,
     stance: undefined,
     mood: discourse.emotion?.label,
     answer: answer ?? undefined,
     options: /\byes or no\b/i.test(cleanText) ? ['yes', 'no'] : options,
-    directed,
-    ambient: !directed,
+    directed: effectiveDirected,
+    ambient: !effectiveDirected,
+    recentText,
     isQuestion: discourse.isQuestion,
     speaker: rich.speakerName
   }, {
     personality: rich.profile,
     botId: rec?.id ?? rec?.label,
-    recentLines: rich.recentLines ?? [],
-    directed,
-    ambient: !directed,
+    recentLines: (rich.recentLines ?? []).map((e) =>
+      typeof e === 'string'
+        ? e.replace(/^[^:]{1,30}:\s*/, '') : e),
+    directed: effectiveDirected,
+    ambient: !effectiveDirected,
     rng: typeof opts.rng === 'function' ? opts.rng : Math.random,
     now: rich.now ?? Date.now()
   });
   if (!composed || composed.act === 'silence' || !composed.text) {
-    if (!directed) {
+    if (!effectiveDirected) {
       return {
         text: '', parts: [], category: 'statement', style: 'silence',
         archetype: rich.profile?.archetype ?? null, confidence: 0.8,
@@ -149,7 +242,16 @@ export function humanReply(rec, rich, opts = {}) {
     composed.parts = [composed.text];
   }
   // Opinion/react replies anchor to the topic, not a bare pronoun.
-  if (discourse.topic && ['react', 'disagree', 'ask', 'joke'].includes(composed.act)
+  // Vent/joke/story/advice replies are already detail-anchored by
+  // the composer; gluing "wifi? " / "damn, the boss thing?" onto
+  // them is exactly the template tell this layer exists to kill.
+  const detailAnchored = ['vent', 'joke', 'story', 'advice',
+      'challenge', 'tease', 'hypothetical', 'follow-up', 'relay']
+    .includes(discourse.speechAct)
+    || ['funny', 'story', 'advice', 'news-bad']
+      .includes(composed.plan?.subtype);
+  if (!detailAnchored && discourse.topic
+    && ['react', 'disagree', 'ask', 'joke'].includes(composed.act)
     && !composed.text.toLowerCase().includes(discourse.topic)) {
     composed.text = composed.text.replace(/^(that|it)\b/i, discourse.topic);
     if (!composed.text.toLowerCase().includes(discourse.topic)) {
@@ -157,18 +259,28 @@ export function humanReply(rec, rich, opts = {}) {
     }
     composed.parts = [composed.text];
   }
-  // Anchor support to the actual thing they vented about.
-  if (composed.act === 'support' && discourse.topic
-    && !composed.text.toLowerCase().includes(discourse.topic)) {
-    composed.text = `damn, the ${discourse.topic} thing? ${composed.text}`;
-    composed.parts = [composed.text];
-  }
+  // Support anchoring lives in the composer (situation lines name
+  // the boss/exam/rent); no "damn, the X thing?" glue here.
   const cleanAnswer = composed.act === 'answer'
     || discourse.speechAct === 'question-factual';
   // Factual/ack: exactly one part, no split garbage.
-  const parts = (cleanAnswer || composed.act === 'ack')
+  const rawParts = (cleanAnswer || composed.act === 'ack')
     ? [composed.text.replace(/\s*\n\s*/g, ' ')]
     : (composed.parts?.length ? composed.parts : [composed.text]);
+  // Human texture delivery pass: casual lines ship lowercase /
+  // contracted / fragment-shaped with split thoughts, factual
+  // stays clean-but-casual in one part, support stays warm.
+  // Proper-ish bots keep their slightly-more-proper typing.
+  const parts = textureParts(rawParts, {
+    profile: rich.profile,
+    mode: cleanAnswer ? 'factual'
+      : composed.act === 'support' || discourse.speechAct === 'vent'
+        ? 'support' : 'casual',
+    act: composed.act,
+    rng,
+    allowSplit: !cleanAnswer && composed.act !== 'ack',
+    preserve: [rich.speakerName].filter(Boolean)
+  });
   return {
     text: parts.join(' '),
     parts,

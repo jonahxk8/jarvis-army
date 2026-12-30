@@ -1,6 +1,6 @@
 # jarvis-army
 
-**v3.9.1** — one "mother" Discord bot that commands a pool of other
+**v3.10.0** — one "mother" Discord bot that commands a pool of other
 bots: the army. Every army bot runs the JARVIS persona
 (`persona/jarvis.md`) — normal group-chat voice, not a butler — with
 its own label, voice pitch, and a real personality (one of 12

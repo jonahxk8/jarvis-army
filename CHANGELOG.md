@@ -6,6 +6,13 @@ summarized from the README release sections (the historical record);
 Nothing here claims live verification — see
 `docs/AUDIT-ENTERPRISE.md` for what is and is not verified.
 
+## 3.10.0 — human engine deepening + human texture + free APIs
+
+- Local engine: advice/story/debate/tease/hypothetical/follow-up/relay/multi-person discourse, venting/joke relevance, memory callbacks topic-gated with stance-flip lines, bot-to-bot chain caps, ambient silence in human-human convo.
+- Human texture: casual lowercase fragments/contractions/splits/reaction-first, factual clean-but-casual, religion/support respectful; bot-ness detector in eval (rate 0.000).
+- Free APIs (no key): weather, sunrise, joke, trivia, define, translate, crypto price, currency convert, wiki, facts, meme, advice, country, holidays; !apis list, dashboard Systems toggles, cached/rate-limited/timeout/fallback.
+- Eval corpus expanded 414 -> 548 sims with anti-gaming relevance; harder corpus overall 0.668 relevance 0.542 (not comparable to 3.9.0 corpus), banned 0.
+
 ## 3.9.1 — unlimited AI replies (no artificial caps)
 
 - Removed per-user (20/hr) and per-channel (60/hr) AI chat caps

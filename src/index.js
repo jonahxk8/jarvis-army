@@ -40,6 +40,7 @@ import {
 } from './state.js';
 import { aiStackStatus, forgetBrainUser, testFreeAi } from './brain.js';
 import { debateLines } from './games.js';
+import { API_COMMANDS } from './api-intents.js';
 import {
   applyNickname, planRename, summarizeNickResults
 } from './names.js';
@@ -2073,7 +2074,8 @@ mother.on(Events.MessageCreate, async (m) => {
   const isCommand = Boolean(cmdName)
     && (m.author.id === config.ownerId
       || ['help', 'setup', 'aikey', 'interact', 'channels']
-        .includes(cmdName));
+        .includes(cmdName)
+      || API_COMMANDS.includes(cmdName));
   if (isCommand) {
     await route(m).catch((e) => { log.error('cmd', e.message); m.react('⚠️').catch(() => {}); });
     return; // commands only — never chat-reply to a !command

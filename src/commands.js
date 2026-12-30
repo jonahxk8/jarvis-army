@@ -140,6 +140,10 @@ import {
 import { checkIn, leaderboard, profileCard } from './progression.js';
 import { vcGreeting } from './content.js';
 import { createPackSession } from './pack.js';
+import { API_GROUPS } from './free-apis.js';
+import {
+  API_COMMANDS, parseApiCommand, runApiIntent
+} from './api-intents.js';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 export const followers = new Set();
@@ -194,6 +198,7 @@ export function helpText() {
     `**channels** — ${p}channels [list] · allow/deny/blacklist/unblacklist <#ch...> · mode all|allowlist · clear (blacklist = bots never act there; owner commands work anywhere)`,
     `**chat** — ${p}chat [@user] [label] · ${p}endchat · ${p}convo [turns] [topic] · ${p}stopconvo · ${p}react [emoji]`,
     `**modes** (this channel) — ${p}interact [off|all on|all off] · ${p}ai [off] · ${p}reactmode [off] · ${p}autochat [on|off|auto] · ${p}vibe chill|normal|chaotic · ${p}speed slow|normal|fast|instant|<0.25-4> (here; ${p}speed global <...>, ${p}speed reset) · ${p}rate <0.02-1>`,
+    `**free apis** (anyone, no keys) — ${p}weather <place> · ${p}joke · ${p}trivia · ${p}define <word> · ${p}translate <phrase> to <lang> · ${p}price btc · ${p}convert 100 usd to eur · ${p}wiki <topic> · ${p}fact · ${p}meme · ${p}apis (full list) — or just ask: "weather in berlin", "btc price"`,
     '**anyone** — say `jarvis would you rather` / `debate <topic>` / `roast battle` / `story` / `rate <thing>` / `poll <a> or <b>` · `jarvis forget me` wipes what the army remembers about you',
     `**pack** — ${p}pack @user [rounds] [vc] (vc = roast aloud in target's vc; anyone can say \`jarvis pack me\`, target can say stop anytime)`,
     `**voice profiles** — ${p}voice list · ${p}voice <bot> [pitch|rate|lang|variant|energy|pause <value>|preset <name>|test [words]] · ${p}speak on|off (read replies aloud here) · ${p}pitch <bot> <0.7-1.4>`,
@@ -2188,7 +2193,8 @@ export async function route(msg) {
   // if route() is reached without index.js gating first.
   const isBotOwner = String(msg.author?.id) === String(config.ownerId);
   if (!isBotOwner
-    && !['help', 'setup', 'aikey', 'mybot', 'interact', 'channels'].includes(cmd)) {
+    && !['help', 'setup', 'aikey', 'mybot', 'interact', 'channels'].includes(cmd)
+    && !API_COMMANDS.includes(cmd)) {
     return undefined;
   }
   if (!isBotOwner && (cmd === 'interact' || cmd === 'channels')
@@ -2200,6 +2206,17 @@ export async function route(msg) {
   // The guild owner already got the access flow by DM on join.
   if (!isBotOwner && msg.guildId && !guildApproved(state, msg.guildId)) {
     return undefined;
+  }
+
+  // Free no-key APIs (!weather/!joke/!price/...): anyone may use
+  // them, group kill switches live in dashboard Systems.
+  if (API_COMMANDS.includes(cmd)) {
+    const text = await runApiIntent(parseApiCommand(cmd, arg), {
+      prefix: config.prefix, fromCommand: true,
+      enabled: (group) => systemEnabled(
+        state, API_GROUPS[group].systemKey)
+    });
+    return text ? msg.reply(text) : undefined;
   }
 
   switch (cmd) {

@@ -20,6 +20,15 @@ export function pacingDecision(ctx = {}) {
     };
   }
   if (!ctx.directed) {
+    if (ctx.humanAddressedOther) {
+      return { action: 'silence', delayMs: 0, split: false,
+        reasons: ['message is addressed to another human'] };
+    }
+    if (Number.isFinite(ctx.lastBotSpokeMsAgo)
+      && ctx.lastBotSpokeMsAgo < 8_000) {
+      return { action: 'silence', delayMs: 0, split: false,
+        reasons: ['a bot just spoke: no double-dip ambient'] };
+    }
     if ((ctx.humanFlowPerMin ?? 0) >= 10 && (ctx.humansTalking ?? 0) >= 3) {
       return { action: 'silence', delayMs: 0, split: false,
         reasons: ['humans flowing fast: do not interrupt'] };
@@ -30,8 +39,14 @@ export function pacingDecision(ctx = {}) {
     }
     const energy = clamp01(ctx.energy ?? 0.5);
     const battery = clamp01(ctx.battery ?? 0.7);
-    const p = 0.15 + energy * 0.45 * battery
+    let p = 0.15 + energy * 0.45 * battery
       + (ctx.questionOpen ? 0.2 : 0);
+    // Soft brakes before the hard ones: bots creeping toward a
+    // third of the room, or two humans mid-conversation, both
+    // make joining less likely rather than flipping a switch.
+    if ((ctx.botShare ?? 0) > 0.25) p *= 0.5;
+    if ((ctx.humansTalking ?? 0) >= 2
+      && (ctx.humanFlowPerMin ?? 0) >= 6) p *= 0.45;
     if (rng() > p) {
       return { action: 'silence', delayMs: 0, split: false,
         reasons: [`participation roll failed (p=${p.toFixed(2)})`] };
@@ -50,9 +65,20 @@ export function pacingDecision(ctx = {}) {
 
 // Bot-to-bot: disagreement/callback/rivalry, strict budget.
 // ctx: { affinity (-1..1), stanceA, stanceB, sharedJoke,
-//        botMessagesLast10Min, humansActive, topic }
+//        botMessagesLast10Min, humansActive, topic, chainDepth,
+//        humanSpokeMsAgo, lastKind, rng }
+// One exchange, then back to the humans: chainDepth >= 2 is
+// silence no matter how good the bit is, and the same kind twice
+// in a row (disagree -> disagree -> disagree) is a loop wearing a
+// costume. Affinity alone (no stance, no joke) is the weakest
+// reason to talk, so it rolls instead of always firing.
 export function botToBotDecision(ctx = {}) {
   const budget = ctx.budget ?? 6;
+  const rng = typeof ctx.rng === 'function' ? ctx.rng : Math.random;
+  if ((ctx.chainDepth ?? 0) >= 2) {
+    return { action: 'silence', kind: null,
+      reasons: ['exchange over: hand the floor back to humans'] };
+  }
   if ((ctx.botMessagesLast10Min ?? 0) >= budget) {
     return { action: 'silence', kind: null, reasons: ['bot-to-bot budget spent'] };
   }
@@ -60,25 +86,53 @@ export function botToBotDecision(ctx = {}) {
     return { action: 'silence', kind: null,
       reasons: ['no humans around: no fake activity'] };
   }
+  if (Number.isFinite(ctx.humanSpokeMsAgo)
+    && ctx.humanSpokeMsAgo > 10 * 60_000 && !ctx.allowIdleBanter) {
+    return { action: 'silence', kind: null,
+      reasons: ['humans went quiet: no performing for an empty room'] };
+  }
   const disagree = ctx.stanceA && ctx.stanceB && ctx.stanceA !== ctx.stanceB
     && ctx.stanceA !== 'neutral' && ctx.stanceB !== 'neutral';
-  if (disagree) {
+  const fresh = (kind) => ctx.lastKind !== kind || (ctx.chainDepth ?? 0) === 0;
+  if (disagree && fresh('disagree')) {
     return { action: 'reply', kind: 'disagree',
       reasons: ['genuine stance difference'] };
   }
-  if (ctx.sharedJoke) {
+  if (ctx.sharedJoke && fresh('callback')) {
     return { action: 'reply', kind: 'callback',
       reasons: ['running joke callback'] };
   }
-  if ((ctx.affinity ?? 0) < -0.4) {
+  if ((ctx.affinity ?? 0) < -0.4 && fresh('rivalry-jab')
+    && rng() < 0.5) {
     return { action: 'reply', kind: 'rivalry-jab',
       reasons: ['rivalry'] };
   }
-  if ((ctx.affinity ?? 0) > 0.5) {
+  if ((ctx.affinity ?? 0) > 0.5 && fresh('back-up')
+    && rng() < 0.5) {
     return { action: 'reply', kind: 'back-up', reasons: ['alliance'] };
   }
   return { action: 'silence', kind: null,
     reasons: ['nothing genuine to add'] };
+}
+
+// Live bot-chain odds for chat.js: a bot line that asks something
+// or plants a take invites one reply; a filler/ack bot line
+// ("real", "lol") invites nothing. Bot share and fast human flow
+// scale it down before the hard gates in chat.js cut it off.
+export function botChainChance({
+  text = '', botShare = 0, humanFlowRate = 0, base = 0.35
+} = {}) {
+  const body = String(text ?? '').trim();
+  if (!body) return 0;
+  const words = body.split(/\s+/).filter(Boolean);
+  let p = base;
+  if (/\?\s*$/.test(body)) p *= 1.6;                    // question invites
+  else if (/\b(clears|better|worse|overrated|underrated|best|worst|trash|elite|goated|washed|fell off|mid)\b/i
+    .test(body)) p *= 1.35;                              // take invites a side
+  else if (words.length <= 3) p *= 0.35;                 // filler/ack: let it die
+  if (botShare > 0.25) p *= 0.5;
+  if (humanFlowRate > 6) p *= 0.6;
+  return Math.min(0.65, Math.max(0, p));
 }
 
 // Text <-> voice continuity: same thread key so personality,

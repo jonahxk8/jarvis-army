@@ -681,41 +681,81 @@ export function recordMemoryLong(state, {
 const POSITIVE = new Set(['love', 'like', 'positive']);
 const NEGATIVE = new Set(['hate', 'negative']);
 
+// How long ago, in words a person would actually use. Vague
+// "last time" for a take from yesterday AND from two months ago
+// reads like a database; a rough age reads like memory.
+export function callbackAgePhrase(ageDays) {
+  const d = Number(ageDays);
+  if (!Number.isFinite(d) || d < 1) return null;
+  if (d < 2) return 'yesterday';
+  if (d < 5) return 'the other day';
+  if (d < 10) return 'last week';
+  if (d < 45) return 'weeks ago';
+  return 'a while back';
+}
+
 // Dry, short candidate lines for one item. Second person by default;
-// pass a name to talk about them instead. All templates are corny-
-// blocklist safe (asserted in test/memory-long.test.js).
-export function callbackLinesFor(item, { name = null } = {}) {
+// pass a name to talk about them instead. `flip` = they just took
+// the opposite side of the remembered take — the one moment a
+// callback is never forced, so those lines lead. `ageDays` adds a
+// timed variant. All templates are corny-blocklist safe (asserted
+// in test/memory-long.test.js).
+export function callbackLinesFor(item, { name = null, ageDays = null, flip = false } = {}) {
   if (!item?.topic) return [];
   const topic = item.topic.slice(0, 40);
   const who = name ? String(name).slice(0, 32) : 'u';
+  const ago = callbackAgePhrase(ageDays);
   let lines;
-  if (item.kind === 'take' && item.detail) {
+  if (flip && item.kind === 'take' && POSITIVE.has(item.stance)) {
+    lines = [
+      `wait, ${who} defended ${topic} last time`,
+      `${who} loved ${topic} last time, what changed`,
+      `thought ${who} fw ${topic}`
+    ];
+  } else if (flip && item.kind === 'take' && NEGATIVE.has(item.stance)) {
+    lines = [
+      `wait, ${who} hated ${topic} last time`,
+      `${who} said ${topic} was trash last time, what changed`,
+      `thought ${who} couldnt stand ${topic}`
+    ];
+  } else if (flip && item.kind === 'take' && item.detail) {
+    lines = [
+      `wait, last time ${who} said ${topic} was ${item.detail}`,
+      `${who} called ${topic} ${item.detail} last time tho`
+    ];
+  } else if (item.kind === 'take' && item.detail) {
     lines = [
       `last time ${who} said ${topic} was ${item.detail}`,
       `${topic} was ${item.detail} last time ${who} brought it up`,
-      `${who} called ${topic} ${item.detail} btw, i remember`
+      `${who} called ${topic} ${item.detail} btw`
     ];
+    if (ago) lines.push(`${ago} ${who} said ${topic} was ${item.detail}`);
   } else if (item.kind === 'take' && POSITIVE.has(item.stance)) {
     lines = [
       `last time ${who} defended ${topic}`,
       `${topic} again. ${who} loved that last time`,
-      `${who} still think ${topic} is good?`
+      name ? `${who} still thinks ${topic} is good?`
+        : `still think ${topic} is good?`
     ];
+    if (ago) lines.push(`${who} was defending ${topic} ${ago}`);
   } else if (item.kind === 'take' && NEGATIVE.has(item.stance)) {
     lines = [
       `last time ${who} said ${topic} was trash`,
-      `${who} hated ${topic} last time, changed ur mind?`,
+      name ? `${who} hated ${topic} last time, changed their mind?`
+        : `${who} hated ${topic} last time, changed ur mind?`,
       `${topic}. ${who} had thoughts last time`
     ];
+    if (ago) lines.push(`${who} was hating on ${topic} ${ago}`);
   } else if (item.kind === 'take') {
     lines = [
       `${who} had a whole ${topic} take last time`,
       `last time ${topic} came up ${who} had opinions`
     ];
+    if (ago) lines.push(`${who} had a ${topic} take ${ago}`);
   } else if (item.kind === 'bit') {
     lines = [
       `we are really doing "${topic}" again`,
-      `"${topic}" again. classic ${who}`,
+      name ? `"${topic}" again. classic ${who}` : `"${topic}" again. classic`,
       `the "${topic}" bit is back huh`
     ];
   } else if (item.kind === 'joke') {
@@ -726,15 +766,29 @@ export function callbackLinesFor(item, { name = null } = {}) {
     ];
   } else { // phrase
     lines = [
-      `${who} and ur "${topic}" thing`,
-      `"${topic}" — ${who} say that a lot`
+      name ? `${who} and their "${topic}" thing` : `${who} and ur "${topic}" thing`,
+      name ? `"${topic}" — ${who} says that a lot`
+        : `"${topic}" — ${who} say that a lot`
     ];
   }
   return lines.filter((line) => line.length <= 90);
 }
 
+const stancePolarity = (stance) => POSITIVE.has(stance) ? 1
+  : NEGATIVE.has(stance) ? -1 : 0;
+const DETAIL_POLARITY = {
+  free: -1, trash: -1, mid: -1, cooked: -1, overrated: -1,
+  washed: -1, garbage: -1, boring: -1, dead: -1,
+  goated: 1, elite: 1, fire: 1, valid: 1, underrated: 1,
+  peak: 1, tough: 1, clean: 1, good: 1, great: 1
+};
+
 const GREETING = /^(hey+|hi+|hello|yo+|sup|whats up|what's up|gm|gn|good (morning|night|evening)|morning|evening|hiya|howdy)\b([\s!.]+(whats up|what's up|sup|everyone|everybody|chat|guys|all|yall|y'all))*[\s!.]*$/i;
-const FACT_QUESTION = /^(what|who|when|where|why|how|which)\b/i;
+// Any real question gets an answer, not a callback parked in front
+// of one — factual ("what is ranked?") and directed opinion alike
+// ("u think drake fell off?").
+const FACT_QUESTION = /^(what|who|when|where|why|how|which|do u|do you|u think|you think|is|are|can|could|should|would)\b/i;
+const escapeRe = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 // Decide whether THIS message earns a callback. Returns
 // { line, kind, topic, itemId, ageDays, reason } — line null + a
@@ -768,6 +822,12 @@ export function memoryCallbackDecision(state, {
   const haystack = `${body} ${topic ?? ''}`;
   const hayTokens = new Set(contentTokens(haystack));
   const lowered = haystack.toLowerCase();
+  // What side are they taking RIGHT NOW (only counts when the
+  // stance is about a topic we remember — an unrelated take in the
+  // same message is not a flip).
+  const nowStance = detectStance(body);
+  const nowPolarity = stancePolarity(nowStance?.stance);
+  const nowTopicTokens = new Set(contentTokens(nowStance?.topic ?? ''));
   let best = null;
   for (const item of person.items) {
     if (now - item.lastAt < minAgeMs) continue;          // too fresh
@@ -778,16 +838,36 @@ export function memoryCallbackDecision(state, {
     const topicTokens = contentTokens(item.topic);
     if (!topicTokens.length) continue;
     const overlap = topicTokens.filter((t) => hayTokens.has(t)).length;
-    const match = lowered.includes(item.topic)
-      ? 1 : overlap / topicTokens.length;
+    // Word boundaries, not substrings: loving "art" is not a
+    // callback trigger when someone mentions a "party". And a
+    // multi-word topic needs its head word back — "valorant
+    // ranked" does not return because league ranked came up.
+    const exact = new RegExp(`\\b${escapeRe(item.topic)}\\b`).test(lowered);
+    const match = exact ? 1 : overlap / topicTokens.length;
     if (match < 0.5) continue;                            // topic hasn't returned
-    const score = memoryRelevance(item, now) * match;
-    if (!best || score > best.score) best = { item, score };
+    if (!exact && topicTokens.length > 1
+      && !hayTokens.has(topicTokens[0])) continue;
+    const itemPolarity = stancePolarity(item.stance)
+      || DETAIL_POLARITY[String(item.detail ?? '').toLowerCase()] || 0;
+    const stanceAboutItem = nowPolarity !== 0 && itemPolarity !== 0
+      && topicTokens.some((t) => nowTopicTokens.has(t));
+    const flip = stanceAboutItem && nowPolarity === -itemPolarity;
+    const sameSide = stanceAboutItem && nowPolarity === itemPolarity;
+    // A flip is the callback moment; repeating the same side they
+    // just stated back at them is the forced one.
+    const score = memoryRelevance(item, now) * match
+      * (flip ? 1.6 : sameSide ? 0.6 : 1);
+    if (!best || score > best.score) best = { item, score, flip, sameSide };
   }
   if (!best) return no('no-match');
-  if (rng() >= probability) return no('roll');
+  const ageDays = Math.max(1, Math.round((now - best.item.lastAt) / DAY));
+  const effectiveP = Math.min(0.85, probability
+    * (best.flip ? 2.2 : best.sameSide ? 0.45 : 1)
+    / (1 + 0.4 * (best.item.callbacks ?? 0))); // milked bits fade
+  if (rng() >= effectiveP) return no('roll');
 
-  const line = pick(rng, callbackLinesFor(best.item));
+  const line = pick(rng, callbackLinesFor(best.item,
+    { ageDays, flip: best.flip }));
   if (!line) return no('no-line');
   if (!dryRun) {
     person.lastCallbackAt = now;
@@ -799,7 +879,8 @@ export function memoryCallbackDecision(state, {
     kind: best.item.kind,
     topic: best.item.topic,
     itemId: best.item.id,
-    ageDays: Math.max(1, Math.round((now - best.item.lastAt) / DAY)),
+    ageDays,
+    flip: best.flip,
     reason: 'callback'
   };
 }

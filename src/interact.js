@@ -451,15 +451,34 @@ export function isCommandLike(content, prefix = '!') {
 }
 
 // Ambient replies need actual words: link-only, attachment-only,
-// emoji-only and "k" don't get a bot chiming in. Wake/mention/DM
-// still answer those — this only gates ambient.
+// emoji-only and "k" don't get a bot chiming in. Filler-only
+// reactions ("lol", "fr fr", "same", "real") are the room already
+// reacting — a bot adding its own "fr" on top is pile-on, not
+// conversation. Wake/mention/DM still answer those; this only
+// gates ambient. A question mark rescues it ("fr?" invites).
+const AMBIENT_FILLER = new Set(['lol', 'lmao', 'lmfao', 'rofl', 'fr',
+  'real', 'same', 'facts', 'fact', 'bet', 'ok', 'okay', 'k', 'yeah',
+  'yea', 'yes', 'nah', 'no', 'wow', 'damn', 'bruh', 'bro', 'haha',
+  'hahaha', 'hehe', 'dead', 'crying', 'true', 'valid', 'word',
+  'aight', 'ight', 'sure', 'cool', 'nice', 'gg', 'w', 'l', 'rip']);
 export function isAmbientWorthy(content) {
-  const t = String(content ?? '')
+  const raw = String(content ?? '');
+  const t = raw
     .replace(/https?:\/\/\S+/gi, ' ')
     .replace(/<@!?\d+>|<#\d+>|<@&\d+>|<a?:\w+:\d+>/g, ' ')
     .replace(/[^\p{L}\p{N}]+/gu, ' ')
     .trim();
-  return t.replace(/\s+/g, '').length >= 3;
+  const tokens = t.toLowerCase().split(/\s+/).filter(Boolean);
+  // A mention plus filler ("<@123> lol") is addressed at someone,
+  // not room noise — directed paths decide, ambient-worthy passes.
+  if (/<@!?\d+>/.test(raw) && tokens.length) return true;
+  if (t.replace(/\s+/g, '').length < 3) {
+    // "fr?" is a real (tiny) question to the room; "k" is not.
+    return raw.includes('?') && tokens.some((tok) => tok.length >= 2);
+  }
+  if (!raw.includes('?')
+    && tokens.every((tok) => AMBIENT_FILLER.has(tok))) return false;
+  return true;
 }
 
 export const ambientChance = (text) =>
@@ -674,7 +693,11 @@ export function decideInteraction(facts = {}) {
     replyToArmyBot = false, wake = null, mentioned = false,
     ambientWorthy = false, question = false, roll = 1,
     ambientReady = true, userCooldownReady = true,
-    continuity = null, continuityRoll = 1
+    continuity = null, continuityRoll = 1,
+    // Other humans actively talking to each other (not room-
+    // addressed): ambient statements stay out entirely, ambient
+    // questions need a much better roll — humans stay center.
+    humanConversation = false
   } = facts;
 
   const ignore = (reason) => ({ action: 'ignore', reason, target: null });
@@ -724,9 +747,15 @@ export function decideInteraction(facts = {}) {
     return ignore(continuity.reason ?? `continuity-${continuity.state}`);
   }
 
-  if (replyMode && ambientWorthy && ambientReady
-    && roll < (question ? AMBIENT_QUESTION_CHANCE : AMBIENT_STATEMENT_CHANCE)) {
-    return reply('ambient', 'elected');
+  if (replyMode && ambientWorthy && ambientReady) {
+    const chance = question ? AMBIENT_QUESTION_CHANCE
+      : AMBIENT_STATEMENT_CHANCE;
+    const effective = humanConversation
+      ? (question ? chance * 0.3 : 0) : chance;
+    if (roll < effective) return reply('ambient', 'elected');
+    if (humanConversation && roll < chance) {
+      return ignore('ambient-human-conversation');
+    }
   }
   return ignore(replyMode ? 'ambient-pass' : 'no-trigger');
 }

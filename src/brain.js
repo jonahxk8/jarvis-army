@@ -38,6 +38,9 @@ import {
   stripDelimiter, tidyShortReply
 } from './engine.js';
 import { humanReply } from './human-engine.js';
+import { API_GROUPS } from './free-apis.js';
+import { apiReplyForText } from './api-intents.js';
+import { textureParts } from './human-texture.js';
 
 // Resolve persona/ relative to the repo, not the process cwd, so the
 // bot starts the same from any working directory.
@@ -1040,7 +1043,7 @@ export function opponentPointOf(opts = {}) {
 const AI_REJECT = /\b(rizz|slay|bussin|sheesh|cheugy|demure|periodt|pookie|bruh|no cap|its giving|it's giving|vibe check|holds up|is solid|delve|furthermore|moreover|in conclusion|tapestry|as an ai|language model|great question)\b/i;
 const AI_LEAD_INS = /^(great question|good question|certainly|of course|sure thing|sure|absolutely|happy to help|glad you asked|here'?s the thing|well,? actually)[!.,:]?\s+/i;
 
-export function cleanAiReply(raw, { kind = 'chat', profile = null, full = false } = {}) {
+export function cleanAiReply(raw, { kind = 'chat', profile = null, full = false, rng = Math.random } = {}) {
   if (typeof raw !== 'string' || !raw.trim()) return null;
   // The ||| multi-part delimiter survives cleaning per-part.
   const rawParts = splitDelimiterParts(raw);
@@ -1091,21 +1094,26 @@ export function cleanAiReply(raw, { kind = 'chat', profile = null, full = false 
       }
     }
     if (!out) continue;
-    if (profile && kind !== 'factual' && !full) {
-      out = tidyShortReply(styleLine(out, profile, {
-        category: 'statement', catchphrase: false, emoji: false
-      }), profile, {});
-    } else if (profile && kind === 'factual') {
-      // Lowercase-ish per personality without mangling names/numbers:
-      // only the first letter, only when it isn't an acronym/name
-      // shape, and no trailing period on a short single sentence.
-      const typing = profile.typing ?? '';
-      if (/lowercase|terse/.test(typing) && /^[A-Z][a-z]/.test(out)) {
-        out = out.charAt(0).toLowerCase() + out.slice(1);
+    if (profile && !full) {
+      // Human texture over AI output: model prose ships lowercase /
+      // contracted / fragment-shaped (factual clean-but-casual,
+      // one part), proper-ish bots slightly more proper. Names,
+      // links, numbers and quotes are guarded inside the texture
+      // pass. No profile = legacy near-verbatim contract.
+      if (kind !== 'factual') {
+        out = tidyShortReply(styleLine(out, profile, {
+          category: 'statement', catchphrase: false, emoji: false
+        }), profile, {});
       }
-      if (out.split(/\s+/).length <= 8 && !/[.!?].*[.!?]/.test(out)) {
-        out = out.replace(/(?<!\.)\.$/, '');
-      }
+      const textured = textureParts([out], {
+        profile,
+        mode: kind === 'factual' ? 'factual' : 'casual',
+        act: kind === 'debate' ? 'disagree' : 'statement',
+        rng, typoChance: 0.02,
+        reaction: cleanedParts.length === 0
+      });
+      cleanedParts.push(...textured);
+      continue;
     }
     if (out) cleanedParts.push(out);
   }
@@ -1360,7 +1368,20 @@ export function localThinkWithMeta(rec, opts = {}) {
     } else if (intentName === 'argument'
       && /\bprove it\b/i.test(opts.text ?? '')) {
       const text = rich.turn.stance?.line
-        ?? 'u first, ur the one talking';
+        ?? ['u first, ur the one talking','nah u prove ur side first','burden of proof on u gang','u made the claim, u back it up','show me then, im listening'][Math.floor(rng2()*5)%5];
+      pickedOut = { ...pickedOut, text, parts: [text] };
+    }
+  }
+  // Anti-echo: never send back the exact line just received
+  // (bot-to-bot greeting loops especially).
+  {
+    const norm = (x) => String(x ?? '').toLowerCase()
+      .replace(/[^a-z0-9 ]/g, '').replace(/\s+/g, ' ').trim();
+    if (norm(pickedOut.text) && norm(pickedOut.text) === norm(opts.text)) {
+      const bank = ['yeah im up', 'whats good', 'im here', 'talk to me'];
+      const rng3 = typeof opts.rng === 'function' ? opts.rng : Math.random;
+      let text = bank[Math.floor(rng3() * bank.length) % bank.length];
+      if (norm(text) === norm(opts.text)) text = 'im here';
       pickedOut = { ...pickedOut, text, parts: [text] };
     }
   }
@@ -1589,6 +1610,25 @@ export async function thinkWithMeta(rec, opts = {}) {
       return finish(religion, {
         source: 'religion', category: 'religionHelp', style: null,
         parts: [religion], archetype: null, memoryCallback: null
+      });
+    }
+  }
+  // Free no-key APIs: explicit directed asks ("weather in
+  // berlin", "tell me a joke", "btc price", "100 usd to eur")
+  // get a real sourced answer instead of a template take.
+  // Ambient turns never trigger a fetch; a toggled-off group
+  // falls through to the normal brain.
+  if (isDirectedTurn(opts)) {
+    const apiText = await apiReplyForText(text, {
+      prefix: config.prefix,
+      enabled: (group) => opts.state?.systems?.[
+        API_GROUPS[group].systemKey] !== false
+    }).catch(() => null);
+    if (apiText) {
+      return finish(apiText, {
+        source: 'free-api', category: 'freeApi', style: null,
+        parts: [apiText], archetype: null, confidence: 1,
+        dialogue: null, perception: null, memoryCallback: null
       });
     }
   }

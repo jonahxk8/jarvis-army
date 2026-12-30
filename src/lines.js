@@ -1299,6 +1299,7 @@ export function banterExchange(bots, { turns = 4, topic = null, rng = Math.rando
   const out = [];
   let prev = null;
   let prevCategory = null;
+  let heatStreak = 0; // consecutive roast/disagree turns
 
   for (let i = 0; i < turns; i++) {
     const bot = cast[i % cast.length];
@@ -1312,7 +1313,17 @@ export function banterExchange(bots, { turns = 4, topic = null, rng = Math.rando
     const prevBase = String(prevCategory ?? '').replace(/Mean$|Brutal$/, '')
       .replace('insult', 'roast').replace('banter', 'banterReply');
     if (i === 0) pool = ['banterOpen'];
-    else if (prevBase === 'banterOpen' || prevBase === 'questionBack') {
+    else if (i === turns - 1 && turns > 2) {
+      // Land it. The last line of an exchange that opens a new
+      // question or plants a fresh take reads like a loop that
+      // got cut off; a laugh/agree/dry reply reads like people
+      // who are done and hand the room back.
+      pool = ['agree', 'reactLaugh', 'banterReply'];
+    } else if (heatStreak >= 2) {
+      // Two roasts/disagreements in a row is the bit; a third is
+      // bots beefing for nobody. De-escalate into humor.
+      pool = ['reactLaugh', 'agree', 'banterReply'];
+    } else if (prevBase === 'banterOpen' || prevBase === 'questionBack') {
       pool = ['banterReply', 'agree', 'disagree', 'takes', 'opinion'];
     } else if (prevBase === 'roast') pool = ['roast', 'banterReply', 'reactLaugh'];
     else if (prevBase === 'hype') pool = ['hype', 'agree', 'banterReply'];
@@ -1362,17 +1373,24 @@ export function banterExchange(bots, { turns = 4, topic = null, rng = Math.rando
         ? niche : `${otherLabel}, ${niche}`, profile,
         { rng, category: 'banterOpen', catchphrase: false });
     } else {
-      text = voice.line(category, { topic: subject, name, topicChance: i === 0 ? 0.35 : 0.12 });
+      // An explicit topic (the room's actual subject) anchors the
+      // exchange; a picked banter topic stays seasoning. At 0.12
+      // flat, exchanges about "ranked" never mentioned ranked.
+      const topicChance = i === 0 ? 0.35 : topic ? 0.35 : 0.12;
+      text = voice.line(category, { topic: subject, name, topicChance });
     }
     let guard = 0;
     while (used.has(text) && guard++ < 10) {
-      text = voice.line(category, { topic: subject, name, topicChance: i === 0 ? 0.35 : 0.12 });
+      const topicChance = i === 0 ? 0.35 : topic ? 0.35 : 0.12;
+      text = voice.line(category, { topic: subject, name, topicChance });
     }
     used.add(text);
     const entry = { label, text, category, topic: subject };
     out.push(entry);
     prev = entry;
     prevCategory = category;
+    heatStreak = /roast|disagree|insult/i.test(category)
+      ? heatStreak + 1 : 0;
   }
   return out;
 }

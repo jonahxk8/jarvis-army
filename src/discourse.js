@@ -36,7 +36,13 @@ export const SPEECH_ACTS = Object.freeze([
   'question-howto', 'question-identity', 'question-clarification',
   'ack', 'agreement', 'disagreement', 'statement', 'greeting',
   'farewell', 'thanks', 'apology', 'insult', 'compliment', 'vent',
-  'joke', 'request', 'reaction', 'empty'
+  'joke', 'advice', 'story', 'request', 'reaction', 'empty',
+  // Discourse-coverage acts (child B): a debate move, playful
+  // teasing/flirting, a hypothetical, a thread follow-up, and a
+  // relay-to-a-third-person. Each carries a `subtype` (see
+  // discourseMoveOf) so the planner can pick the right move
+  // instead of treating them as generic statements/questions.
+  'challenge', 'tease', 'hypothetical', 'follow-up', 'relay'
 ]);
 
 // A carried topic older than this is stale: downstream must not
@@ -388,6 +394,16 @@ NON_TOPIC.add('explain');
 NON_TOPIC.add('okay');
 NON_TOPIC.add('perfect');
 NON_TOPIC.add('meters');
+// Child B: argument/teasing/hypothetical scaffolding words make
+// garbage topics ("wrong? you got proof", "i skip debate").
+for (const w of words(`debate argument arguments wrong concede
+  proof prove proves evidence source sources earlier feelings
+  flirting flirt blushing hypothetical hypothetically imagine
+  suppose anywhere notice disappeared handsome cutie gorgeous
+  rebuttal strawman goalposts biased fanboy glazing receipts
+  counterclaim counterargument reasoning justify cuz coz bc`)) {
+  NON_TOPIC.add(w);
+}
 
 const SHORT_TOPICS = words('pc ai tv vr ar ml os ui ux');
 export function isTopicWord(word) {
@@ -602,7 +618,7 @@ export function extractTopics(text, context = {}) {
   return extractEntitiesAndTopics(text, context, null).topics;
 }
 
-function extractEntitiesAndTopics(text, context, speechAct) {
+function extractEntitiesAndTopics(text, context, speechAct, subtype = null) {
   const raw = String(text ?? '');
   const norm = normalizeDiscourseText(raw);
   const tokens = tokenize(norm);
@@ -638,10 +654,18 @@ function extractEntitiesAndTopics(text, context, speechAct) {
   // Closure / phatic acts have no topic to template on. Entities may
   // still be recorded ("thanks for the drake song") but topics stay
   // empty so no downstream template can grab them.
+  // 'joke' is NOT here: a joke with content ("my cat knocked my
+  // drink over lol") is about the cat/drink, and the reply should
+  // anchor to that detail. Bare laughter extracts no topic anyway.
   const noTopicActs = new Set(['ack', 'agreement', 'disagreement',
     'greeting', 'farewell', 'thanks', 'apology', 'reaction',
-    'empty', 'joke']);
-  if (speechAct && noTopicActs.has(speechAct)) {
+    'empty', 'tease', 'relay']);
+  // A follow-up only owns a topic when it pivots to one ("what
+  // about ranked tho"); "why tho" / "and then" reference the
+  // thread, they do not name a new topic.
+  if (speechAct && (noTopicActs.has(speechAct)
+      || (speechAct === 'follow-up'
+        && !['pivot', 'reference'].includes(subtype)))) {
     return { entities, topics: [], topic: null };
   }
 
@@ -663,7 +687,9 @@ function extractEntitiesAndTopics(text, context, speechAct) {
   // 3. Remaining content words, in order, as weak candidates. Only
   // for acts that are genuinely about something.
   const contentActs = new Set(['statement', 'vent', 'insult',
-    'compliment', 'request', 'question-factual', 'question-opinion',
+    'compliment', 'request', 'joke', 'advice', 'story',
+    'challenge', 'hypothetical', 'follow-up',
+    'question-factual', 'question-opinion',
     'question-yesno', 'question-howto', null]);
   if (!speechAct || contentActs.has(speechAct)) {
     // Adjacent unknown content words form one phrase topic
@@ -1120,6 +1146,141 @@ const SELF_HARM_RE = new RegExp(
   + 'suicidal|kill my self)\\b');
 const HOSTILE_RE = /\b(kill yourself|shut up|fuck you|fuck off|go die|nobody asked|who asked|did not ask|touch grass|ratio)\b/;
 
+// ------------------------------------------------------------------
+// Discourse moves (child B): debate/argument, teasing/flirting,
+// hypotheticals, follow-ups/references, relays to a third person.
+// Returns { speechAct, subtype, confidence } or null. `norm` is
+// contraction-expanded (u->you, ur->your, kinda->kind of,
+// dont->do not), `bare` additionally drops vocative bot names.
+// ------------------------------------------------------------------
+
+function discourseMoveOf(norm, bare, bareTokens) {
+  const move = (speechAct, subtype, confidence = 0.88) =>
+    ({ speechAct, subtype, confidence });
+  // A narrated story that merely quotes a move stays a story.
+  if (/^(so |ok so |bro |listen |wait )?(yesterday|last night|earlier today|this morning|one time|story time|long story)\b/.test(bare)) {
+    return null;
+  }
+  // Strong venting outranks play-along hypotheticals, except the
+  // attachment check ("would you notice if i disappeared"), which
+  // wants a reassuring answer either way.
+  const ventish = /\b(i hate my life|i am so (tired|sad|angry|mad|stressed|depressed|anxious|done)|i feel (sad|awful|terrible|empty|alone|lost|broken)|i failed|worst day|i give up)\b/.test(norm);
+
+  // --- relay: "tell sam to chill", "ask maya, she knows" --------
+  // The bot is the addressee but a third person is the target; the
+  // human move is a playful deflection, not doing the relaying
+  // (and never relaying an insult). "tell me about drake" is a
+  // request, not a relay: me/us/everyone/chat are not third people.
+  const relay = bare.match(
+    /^(?:go )?(tell|ask) ([a-z][a-z'-]{1,20})(?:,| to | that | if | what | why | about | i said | she | he | they |$)/);
+  if (relay && !['me', 'us', 'everyone', 'everybody', 'chat',
+    'guys', 'him', 'her', 'them', 'you'].includes(relay[2])) {
+    return move('relay', relay[1] === 'ask' ? 'ask-other' : 'tell-other', 0.9);
+  }
+
+  // --- teasing / flirting (tasteful, playful) --------------------
+  if (/\b(stop|quit|no more) flirting\b|\bhands to yourself\b|\bslow down (cowboy|lover)\b/.test(norm)) {
+    return move('tease', 'boundary', 0.92);
+  }
+  if (/\b(are you flirting|you flirting|flirting with me|too smooth|you are smooth|smooth talker)\b/.test(norm)) {
+    return move('tease', 'callout', 0.9);
+  }
+  if (/\b(you like me|you missed me|miss me|you think about me|think about me|you are blushing|your blushing|blushing|catch feelings|catching feelings|caught feelings|talk to me like this|you always talk to me|say you love me|admit you like me|you want me|down bad for me|obsessed with me|bet you (miss|like|love) me|you love me or|like me or something)\b/.test(norm)) {
+    return move('tease', 'callout', 0.9);
+  }
+  if (/^(hey |yo |hi )?(handsome|cutie|beautiful|gorgeous|pretty)$/.test(bare)
+      || /\byou (are|were) (kind of |so |really |actually )?(cute|handsome|pretty|fine|hot|adorable|beautiful|gorgeous)\b/.test(norm)
+      || /\byour (kind of |so |really )?(cute|handsome|pretty|fine|hot|adorable)\b/.test(norm)
+      || /\b(nice smile|your smile|you look (good|cute|fine|handsome) (today|right now|rn)?)\b/.test(norm)) {
+    return move('tease', 'accept', 0.9);
+  }
+
+  // --- hypotheticals ---------------------------------------------
+  if (/\bwould you rather\b/.test(norm)) {
+    return move('hypothetical', 'choice', 0.94);
+  }
+  const attachment = /\b(if i (disappeared|left|vanished|died)|would you (notice|miss me|still (talk|care|like)|care if)|notice if i|miss me if)\b/.test(norm);
+  if (attachment) return move('hypothetical', 'reassure', 0.9);
+  if (!ventish) {
+    if (/^(what if|imagine if|imagine|suppose|hypothetically|picture this|in another life|if only)\b/.test(bare)
+        || /\bwhat if\b/.test(norm)) {
+      return move('hypothetical', 'play', 0.9);
+    }
+    if (/\b(if you could|what would you do with|where would you (go|live)|who would you (pick|choose|take|be)|if you had (a million|unlimited|one wish|a superpower)|if money (was not|were not|did not matter)|superpower would you)\b/.test(norm)
+        || /^if .{3,60}\b(what would|where would|who would|would you)\b/.test(bare)) {
+      return move('hypothetical', 'self', 0.88);
+    }
+    if (/^if .{3,60}\bcould\b.{0,40}\b(what|how|where|who) would\b/.test(bare)) {
+      return move('hypothetical', 'play', 0.85);
+    }
+  }
+
+  // --- follow-ups / references ------------------------------------
+  // Short anaphoric turns that only make sense against the thread:
+  // they must continue it, not restart as factual questions
+  // ("why tho" is not an honest-unknown) or story follow-ups
+  // ("and then what" asked OF the bot is not "then what happened").
+  if (/^(why( tho| though)?|how so|since when|says who|like what|example|for example|based on what|how come)$/.test(bare)) {
+    return move('follow-up', 'why', 0.92);
+  }
+  if (/^(and then( what)?|then what|what happened (next|after that)|and after that|go on|continue|keep going|and)$/.test(bare)) {
+    return move('follow-up', 'then', 0.9);
+  }
+  if (/^(wait )?(and (him|her|them|that one|this one)|that one or this one|this one or that one|the other one|what about the other one|which one( tho| though)?)$/.test(bare)) {
+    return move('follow-up', 'reference', 0.9);
+  }
+  if (/\b(still think (so|that)|you said (that|earlier|before)|earlier you said|do you still (think|like|rate|fw)|changed your mind|you switching up|switching sides|stand by that)\b/.test(norm)) {
+    return move('follow-up', 'check', 0.88);
+  }
+  const pivot = bare.match(
+    /^(?:wait |ok but |yeah but |but )?(?:what about|how about) (.+?)(?: tho| though)?$/);
+  if (pivot && !['you', 'it', 'that', 'this', 'me', 'us']
+      .includes(pivot[1].trim())) {
+    return move('follow-up', 'pivot', 0.86);
+  }
+
+  // --- debate / argument ------------------------------------------
+  if (/\b(debate me|let us debate|lets debate|argue with me|fight me on (this|that|it)|change my mind|convince me)\b/.test(norm)) {
+    return move('challenge', 'invite', 0.92);
+  }
+  if (/^(prove it|prove that|prove me wrong|back it up|back that up)$/.test(bare)
+      || /\b(prove it|prove me wrong)\b/.test(norm)) {
+    return move('challenge', 'prove', 0.92);
+  }
+  if (/^(source|receipts|proof|evidence)$/.test(bare)
+      || /\b(name|show me|give me|list) (one|a single|a|an|any|some)\b/.test(norm)
+      || /\b(where is the proof|show your work|any proof|got proof)\b/.test(norm)) {
+    return move('challenge', 'evidence', 0.9);
+  }
+  if (/\b(admit it|admit you are wrong|admit your wrong|just admit|concede|say you are wrong|say your wrong|take the l|you lost (this|that) one|i win this one)\b/.test(norm)
+      || bare === 'concede') {
+    return move('challenge', 'concede', 0.9);
+  }
+  if (/\b(why do you think (that|so)|defend (that|your take|it)|justify (that|it)|how do you figure|make your case|state your case|your reasoning|explain why you think)\b/.test(norm)) {
+    return move('challenge', 'probe', 0.9);
+  }
+  if (/\b(you only (like|say|think|rate|fw)|you just (like|say) that|biased|fanboy|glazing|dickriding|you would say that|of course you (like|say|think))\b/.test(norm)) {
+    return move('challenge', 'motive', 0.88);
+  }
+  if (/\b(that is not an argument|not an argument|that proves nothing|proves nothing|strawman|moving the goalposts|goalposts|whataboutism|that is a reach|your take is|that take is|weak argument|bad argument)\b/.test(norm)) {
+    return move('challenge', 'rebuttal', 0.88);
+  }
+  // Counterclaim: a disagreement marker welded to a claim of their
+  // own. A bare opinion statement ("drake clears kendrick") is NOT
+  // a challenge; "nah ur wrong, kendrick clears" is.
+  if (/\b(you are wrong|your wrong|that is cap|thats cap|both of you are wrong|you two are wrong|you all are wrong|both wrong|both tripping)\b/.test(norm)
+      || (/^(nah|no|nope|cap|wrong)\b/.test(bare)
+        && bareTokens.length >= 4
+        && /\b(clears|better|worse|trash|elite|washed|goated|overrated|underrated|best|worst|fell off|not close|is not close)\b/.test(norm))) {
+    return move('challenge', 'counterclaim', 0.88);
+  }
+  if (/^(ok but|yeah but|nah but|but) .{4,}$/.test(bare)
+      && /\b(clears|better|worse|trash|elite|washed|overrated|underrated|fell off|never|always)\b/.test(norm)) {
+    return move('challenge', 'rebuttal', 0.82);
+  }
+  return null;
+}
+
 function classify(norm, tokens, raw, directedScore, botNameTokens = new Set()) {
   // Exact-pattern acts ignore a vocative bot name: "yo cash",
   // "perfect cash", "thanks cash" are greeting/ack/thanks.
@@ -1186,6 +1347,19 @@ function classify(norm, tokens, raw, directedScore, botNameTokens = new Set()) {
   if (/^l$/.test(bare) || /^big l$/.test(bare)) {
     return done('insult', 0.85);
   }
+  // Debate/tease/hypothetical/follow-up/relay moves (child B).
+  // After closures so "perfect" still closes; before compliment/
+  // insult/request/question so the move, not the surface form,
+  // drives the reply. Hostile content keeps a secondary insult.
+  const discourseMove = discourseMoveOf(norm, bare, bareTokens);
+  if (discourseMove) {
+    signals.push(`${discourseMove.speechAct}:${discourseMove.subtype}`);
+    if (HOSTILE_RE.test(norm) && discourseMove.speechAct !== 'relay') {
+      secondary.push('insult');
+    }
+    return done(discourseMove.speechAct, discourseMove.confidence,
+      { subtype: discourseMove.subtype });
+  }
 
   const secondPerson = /\b(you|your|yours|yourself)\b/.test(norm);
   const complimentRe = new RegExp(
@@ -1224,7 +1398,7 @@ function classify(norm, tokens, raw, directedScore, botNameTokens = new Set()) {
     + 'this is so (annoying|frustrating|stupid|unfair)|'
     + 'so annoying|so frustrating|i am crying|i feel (sad|awful|'
     + 'terrible|horrible|empty|alone|lost|broken)|'
-    + 'nobody (cares|likes me|loves me)|i am done with|my head is pounding|head hurts|i feel sick|i am sick|in pain|everything hurts|worst day|failed my|i failed|havent slept|have not slept|barely slept|yelled at me|huge fight|got in a fight|im broke|i am broke|stressing me out|broke down|ignored me|felt invisible|got cut from|studied all night|brain feels fried|rent took|assignments due|hasnt texted|have not texted)\\b');
+    + 'nobody (cares|likes me|loves me)|i am done with|my head is pounding|head hurts|i feel sick|i am sick|in pain|everything hurts|worst day|failed my|i failed|havent slept|have not slept|barely slept|yelled at me|huge fight|got in a fight|im broke|i am broke|stressing me out|broke down|ignored me|felt invisible|got cut from|studied all night|brain feels fried|rent took|assignments due|has not texted|have not texted|keeps cancelling|keeps canceling|keeps scheduling me|keeps throwing|keeps ignoring me|double shift|scheduled me for|already exhausted|has been sick|been sick all week|dog is sick|cat is sick|exam tomorrow|huge exam|big exam|thinking about quitting|has not replied|snapped at my|still sore|makes every day miserable)\\b');
   // "cash what do you think about drake": a leading vocative name
   // does not turn the question into a statement. But "cash is
   // trash" is an insult about the bot, not a question.
@@ -1247,7 +1421,85 @@ function classify(norm, tokens, raw, directedScore, botNameTokens = new Set()) {
     || /^(what|who|whom|whose|which|when|where|why|how|is|are|was|were|do|does|did|can|could|will|would|shall|should|have|has|had|thoughts on|your thoughts|opinion on)\b/.test(questionText)
     || choiceQuestion
     || /^(wait )?(what about|how about) \w+/.test(bare);
+  // Advice: a personal dilemma, not a product opinion. "should i
+  // buy a pc" stays question-opinion (a take was asked for);
+  // "should i text my ex back / study or sleep / tell my boss"
+  // wants a lean + a reason about THEIR situation.
+  const adviceRe = new RegExp(
+    '\\b(i need advice|need some advice|any advice|advice please|'
+    + 'what would you do|what should i do|what do i do about|'
+    + 'how do i deal with|how do i handle|how should i handle|'
+    + 'should i (text|call|tell|say|ask|apologize|confront|block|'
+    + 'unblock|invite|stop|quit|leave|stay|go back|break up|'
+    + 'study|sleep|rest|forgive|ignore|reply|respond|wait|'
+    + 'move on|give up|try again|say something|keep trying|keep|'
+    + 'double text|lend|pick|choose|train|stick|take|go|apply|'
+    + 'join|start|send|post|delete|return|accept|decline))\\b'
+    + '|\\bshould i .+ or (wait|leave|stay|sleep|rest|not)\\b'
+    + '|\\bwhich (one )?should i (pick|choose|take)\\b');
+  if (adviceRe.test(norm)) {
+    if (ventRe.test(norm)) secondary.push('vent');
+    return done('advice', 0.88);
+  }
+
   if (ventRe.test(norm) && !isQuestionForm) return done('vent', 0.88);
+
+  // Joke with content: a setup/punchline or an anecdote told for
+  // laughs. Bare laughter already returned above; insult/vent
+  // already won above, so "ur dumb lol" stays an insult and a
+  // sad story with a nervous lol stays a vent. The reply should
+  // laugh AT the detail, not emit a bare "lmao".
+  const jokeSetup = /^why did (the|a|an) \w+/.test(bare)
+    || /\b(knock knock|that was funny right|was that funny|funny right)\b/.test(norm);
+  const jokeContent = /\b(lol|lmao|lmfao|haha+)\b/.test(norm)
+    && bareTokens.length >= 5;
+  if (jokeSetup || jokeContent) {
+    return done('joke', jokeSetup ? 0.9 : 0.82);
+  }
+
+  // Story: a narrated event, told to be reacted to and followed
+  // up ("and then??"), not a claim to debate. Needs a narrative
+  // marker + enough content; a plain opinion never matches.
+  const storyRe = new RegExp(
+    '^(so |ok so |bro |listen |wait )?(yesterday|last night|'
+    + 'earlier today|this morning|one time|story time|long story|'
+    + 'guess what happened|you will not believe|'
+    + 'you wont believe|so i was|so we were|bro listen)\\b'
+    + '|\\b(guess what happened|story time|long story but|'
+    + 'you will not believe what happened|'
+    + 'you wont believe what happened)\\b');
+  if (storyRe.test(norm) && bareTokens.length >= 5) {
+    if (/\b(lol|lmao|haha+)\b/.test(norm)) secondary.push('joke');
+    return done('story', 0.85);
+  }
+  // Personal anecdote without an explicit marker ("my cat knocked
+  // my drink over and looked at me like i did it", "my wifi went
+  // down and i had to talk to my family"): a concrete past event
+  // with a specific actor/object. Vent/insult/opinion shapes were
+  // already claimed above, so this only catches narrated bits.
+  const anecdoteRe = new RegExp(
+    '^(so )?(my \\w+|i|we|went)\\b.*\\b(snapped|lost|brought|'
+    + 'taught|locked|surprised|fishing|caught|ended up|'
+    + 'walked home)\\b'
+    + '|\\bmy (cat|dog|phone|wifi|alarm|teacher|friend|cousin|'
+    + 'neighbor|neighbour|boss|car|battery|drink|chair|grandma|'
+    + 'bike|keys)\\b'
+    + '.*\\b(knocked|died|fell|went down|looked at me|woke|'
+    + 'gave up|borrowed|returned|knocked over|stopped working)\\b'
+    + '|\\b(had to talk to my family|live across the street|'
+    + 'scary stuff|like i did it|gave up on life)\\b'
+    + '|\\b(teacher|boss|coach|friend|cousin|neighbor|neighbour|'
+    + 'guy|girl) (asked|tried|knocked|fell|borrowed|said)\\b'
+    + '.*\\b(yesterday|last night|today|earlier|at \\d|presentation|'
+    + 'coupon|dent|wifi)\\b');
+  const timePastStory = bareTokens.length >= 6
+    && /\b(yesterday|last night|this morning|5am|4am|3am)\b/.test(norm)
+    && /\b(lost|locked|brought|snapped|fell|got|went|caught|taught|surprised)\b/.test(norm);
+  if ((anecdoteRe.test(norm) || timePastStory)
+    && bareTokens.length >= 6) {
+    secondary.push('joke');
+    return done('story', 0.78);
+  }
 
   // Requests: imperative or can/could/will you + action-for-speaker.
   const requestVerbs = '(help|tell|explain|send|give|show|make|do|'
@@ -1329,14 +1581,16 @@ function classifyQuestion(norm, signals, bare = norm) {
 function stanceOf(norm, speechAct, topic) {
   if (isQuestionAct(speechAct) || speechAct === 'greeting'
       || speechAct === 'farewell' || speechAct === 'apology'
-      || speechAct === 'thanks' || speechAct === 'request') {
+      || speechAct === 'thanks' || speechAct === 'request'
+      || speechAct === 'hypothetical' || speechAct === 'follow-up'
+      || speechAct === 'relay') {
     return { polarity: 'neutral', label: 'neutral',
       target: topic ?? null, strength: 0 };
   }
   let polarity = 'neutral';
   let label = 'neutral';
   let strength = 0;
-  const pos = /\b(love|like|enjoy|prefer|favorite|favourite|goated|fire|amazing|awesome|great|good|best|valid|based|underrated|clutch|beautiful|perfect|nice|cool|fun|enjoyable)\b/.test(norm)
+  const pos = /\b(love|like|enjoy|prefer|favorite|favourite|goated|clears|better|elite|fire|amazing|awesome|great|good|best|valid|based|underrated|clutch|beautiful|perfect|nice|cool|fun|enjoyable)\b/.test(norm)
     && !/\b(do not|does not|did not|never|not) (like|love|enjoy|prefer)\b/.test(norm);
   const neg = /\b(hate|dislike|trash|garbage|washed|cooked|mid|overrated|terrible|awful|horrible|worst|bad|sucks|suck|boring|cringe|corny|lame|dogshit|cheeks|annoying|stupid|dumb)\b/.test(norm)
     || /\b(do not|does not|did not|never) (like|love|enjoy|prefer)\b/.test(norm);
@@ -1344,6 +1598,12 @@ function stanceOf(norm, speechAct, topic) {
     polarity = 'positive'; label = 'agree'; strength = 0.8;
   } else if (speechAct === 'disagreement') {
     polarity = 'negative'; label = 'disagree'; strength = 0.8;
+  } else if (speechAct === 'tease') {
+    polarity = 'positive'; label = 'playful'; strength = 0.7;
+  } else if (speechAct === 'challenge' && !pos) {
+    // The speaker is pushing against the bot's position; any
+    // positive words belong to their counterclaim topic.
+    polarity = 'negative'; label = 'disagree'; strength = 0.75;
   } else if (speechAct === 'compliment') {
     polarity = 'positive'; label = 'approve'; strength = 0.85;
   } else if (speechAct === 'insult') {
@@ -1401,6 +1661,14 @@ function emotionOf(norm, raw, speechAct, signals) {
     label = 'distressed'; valence = -0.95; arousal = 0.7;
     found.push('distressed');
   }
+  if (speechAct === 'tease' && label !== 'angry') {
+    label = 'playful'; valence = 0.7; arousal = 0.55;
+    found.push('playful');
+  }
+  if (speechAct === 'challenge' && label === 'neutral') {
+    label = 'heated'; valence = -0.25; arousal = 0.7;
+    found.push('heated');
+  }
   if (speechAct === 'ack' && label === 'neutral') {
     label = 'content'; valence = 0.4; arousal = 0.25;
   }
@@ -1425,9 +1693,18 @@ function emotionOf(norm, raw, speechAct, signals) {
 function recentLineInfo(context) {
   const lines = [].concat(context.recentLines ?? context.history ?? []);
   const parsed = lines.map((l) => {
-    if (typeof l === 'string') return { text: l, isBot: false, at: null };
+    if (typeof l === 'string') {
+      // Chat passes recent lines as "speaker: text".
+      const m = l.match(/^([A-Za-z][\w-]{1,20}):\s+(.+)$/);
+      const named = m && !['update', 'note', 'ps', 'http']
+        .includes(m[1].toLowerCase());
+      return { text: named ? m[2] : l, isBot: false, at: null,
+        name: named ? m[1] : null };
+    }
     return {
       text: String(l?.text ?? l?.content ?? ''),
+      name: l?.name ?? l?.speaker ?? l?.authorName
+        ?? l?.author?.username ?? null,
       isBot: Boolean(l?.isBot ?? l?.fromBot ?? l?.author?.bot
         ?? l?.role === 'assistant' ?? l?.role === 'bot'
         ?? (context.botAuthorId && l?.authorId === context.botAuthorId)
@@ -1452,12 +1729,138 @@ function directednessOf(raw, norm, tokens, context, recent, now) {
 
   if (context.authorIsBot || context.isBotAuthor) {
     return { score: 0, directed: false, target: 'self',
-      hints: ['author-is-bot'], addressedName: null, secondPerson };
+      audience: 'self', hints: ['author-is-bot'],
+      addressedName: null, addressedOtherName: null, secondPerson };
   }
   if (context.addressedToOther || context.otherMention) {
     hints.push('addresses-other');
     return { score: 0.03, directed: false, target: 'other-person',
-      hints, addressedName: null, secondPerson };
+      audience: 'other-person', hints, addressedName: null,
+      addressedOtherName: null, secondPerson };
+  }
+  // Multi-person read: who else is in the room, and is the message
+  // vocatively addressed to them, to the whole group, or to the
+  // bot with a third person as its object (a relay)? Other names
+  // come from context.participants/otherNames/knownPeople and from
+  // named recent lines; the current speaker is never an addressee.
+  const explicitBot = Boolean(context.isDM || context.dm
+    || context.directed === true || context.mentionsBot
+    || context.mentioned || context.isReplyToBot
+    || context.replyToBot);
+  const speakerTokens = new Set(tokenize(normalizeDiscourseText(
+    context.speakerName ?? context.speaker ?? '')));
+  const otherNames = [];
+  const addOtherName = (rawName) => {
+    const name = typeof rawName === 'string' ? rawName
+      : rawName?.name ?? rawName?.label ?? rawName?.displayName;
+    if (!name) return;
+    const toks = tokenize(normalizeDiscourseText(name));
+    if (!toks.length || toks.some((t) => botNameTokens.has(t)
+        || speakerTokens.has(t))) return;
+    if (!otherNames.some((o) => o.join(' ') === toks.join(' '))) {
+      otherNames.push(toks);
+    }
+  };
+  for (const n of [].concat(context.otherNames ?? [],
+    context.participants ?? [], context.knownPeople ?? [])) {
+    addOtherName(n);
+  }
+  for (const line of recent.lines) {
+    if (!line.isBot && line.name) addOtherName(line.name);
+  }
+  const startsWithSeq = (seq, at) =>
+    seq.every((t, i) => tokens[at + i] === t);
+  let addressedOtherName = null;
+  for (const seq of otherNames) {
+    const lead = ['yo', 'hey', 'hi', 'ok', 'okay', 'wait']
+      .includes(tokens[0]) ? 1 : 0;
+    const atStart = startsWithSeq(seq, lead)
+      && tokens.length > lead + seq.length
+      // "sam is wrong" talks ABOUT sam; "sam, tell him" / "sam
+      // what do you think" talks TO sam.
+      && !['is', 'are', 'was', 'were', 'does', 'did', 'has']
+        .includes(tokens[lead + seq.length]);
+    const atEnd = tokens.length > seq.length
+      && startsWithSeq(seq, tokens.length - seq.length)
+      && /,\s*[A-Za-z][\w-]*\s*[?!.]*$/.test(String(raw).trim());
+    if (atStart || atEnd) {
+      addressedOtherName = seq.join(' ');
+      break;
+    }
+  }
+  if (!addressedOtherName) {
+    // Unknown vocative: "maya what do you think" / "sam tell him
+    // hes wrong" address a person by name even when that name is
+    // not in recent lines/participants yet. A leading topic word
+    // followed by a second-person question or a relay imperative
+    // is a vocative, not a subject ("drake is washed" has no
+    // second-person tail and stays room talk).
+    const lead = ['yo', 'hey', 'hi', 'ok', 'okay', 'wait']
+      .includes(tokens[0]) ? 1 : 0;
+    const first = tokens[lead];
+    const rest = tokens.slice(lead + 1).join(' ');
+    if (first && first.length >= 3 && isTopicWord(first)
+        && !botNameTokens.has(first) && !speakerTokens.has(first)
+        && !KNOWN_ENTITIES.has(first)
+        && !['chat', 'guys', 'everyone', 'everybody', 'someone',
+          'anyone', 'bro', 'man', 'dude'].includes(first)
+        && (/^(what do you think|what you think|tell him|tell her|tell them|you agree|you think|thoughts)\b/.test(rest)
+          || (/^[^,]{1,30},/.test(String(raw).trim())
+            && /\b(you|your)\b/.test(rest)))) {
+      addressedOtherName = first;
+    }
+  }
+  const botIdx = tokens.findIndex((t) => botNameTokens.has(t));
+  const botSubject = botIdx >= 0 && ['is', 'are', 'was', 'were',
+    'does', 'did', 'has', 'had'].includes(tokens[botIdx + 1]);
+  const botVocative = nameInText && !botSubject
+    && (botIdx <= 1 || botIdx >= tokens.length - 2);
+  const coAddressed = nameInText && tokens.some((t, i) =>
+    botNameTokens.has(t) && (tokens[i - 1] === 'and'
+      || tokens[i + 1] === 'and'));
+  // Group address means the room is being polled/talked to as a
+  // group ("chat is he serious", "everyone agree with me").
+  // "anyone wanna play valorant" is an ambient invite, not this.
+  const groupAddress = /^(chat|guys|everyone|everybody|you all)\b/.test(norm)
+    || /\b(both of you|you two|you guys|all of you|everyone agree|back me up|anyone else|anyone agree|someone back me up|who else agrees)\b/.test(norm)
+    || /\b(everyone|everybody|chat|guys|you all) (agree|think|listen|look|heard|see)\b/.test(norm);
+  const relayTarget = /^(?:go )?(?:tell|ask) ([a-z][a-z'-]{1,20})\b/.test(norm)
+    && !/^(?:go )?(?:tell|ask) (me|us|everyone|chat|guys)\b/.test(norm);
+  let audience = null;
+  if (addressedOtherName && !explicitBot && !botVocative
+      && !coAddressed) {
+    // "maya what do you think, zo is tripping right" — the bot is
+    // talked about, maya is talked to. Second-person words belong
+    // to maya; chiming in is the multi-person embarrassment.
+    hints.push('vocative-other');
+    if (nameInText) hints.push('bot-mentioned-third-person');
+    return { score: 0.05, directed: false, target: 'other-person',
+      audience: 'other-person', hints, addressedName: null,
+      addressedOtherName, secondPerson };
+  }
+  if (addressedOtherName && (botVocative || coAddressed)) {
+    audience = 'group';
+    hints.push('co-addressed');
+    score = Math.max(score, 0.85);
+  } else if (addressedOtherName) {
+    audience = 'other-person';
+    hints.push('also-addresses-other');
+  }
+  if (groupAddress) {
+    audience = audience ?? 'group';
+    hints.push('group-address');
+    if (!explicitBot && !botVocative) score = Math.max(score, 0.58);
+  }
+  if (relayTarget && !addressedOtherName) {
+    hints.push('relay-target');
+    // An imperative relay ("tell sam to chill") implies an
+    // addressee; the planner still gates ambient joining.
+    if (!explicitBot) score = Math.max(score, 0.6);
+  }
+  if (coAddressed && !audience
+      && otherNames.some((seq) => seq.every((t) => tokens.includes(t)))) {
+    audience = 'group';
+    hints.push('co-addressed');
   }
   if (context.isDM || context.dm) { score = 1; hints.push('dm'); }
   if (context.directed === true) { score = Math.max(score, 0.98); hints.push('context-directed'); }
@@ -1466,7 +1869,8 @@ function directednessOf(raw, norm, tokens, context, recent, now) {
   } else if (mentionInText && context.mentionsBot === false) {
     hints.push('mention-other');
     return { score: 0.03, directed: false, target: 'other-person',
-      hints, addressedName: null, secondPerson };
+      audience: 'other-person', hints, addressedName: null,
+      addressedOtherName, secondPerson };
   } else if (mentionInText) {
     score = Math.max(score, 0.4); hints.push('mention-unknown');
   }
@@ -1505,15 +1909,22 @@ function directednessOf(raw, norm, tokens, context, recent, now) {
     if (score < 0.5) score = Math.max(score, 0.3);
   }
   if (score < 0.35 && !hints.length) hints.push('ambient');
-  const directed = score >= 0.5;
+  let directed = score >= 0.5;
   if (directed) target = 'bot';
   else if (score >= 0.35) target = 'unknown';
+  if (audience === 'group' && !nameInText && !explicitBot) {
+    target = 'group';
+    directed = false;
+  }
   return {
     score: Math.round(score * 100) / 100,
-    directed, target, hints,
+    directed, target,
+    audience: audience ?? (target === 'bot' ? 'bot' : target),
+    hints,
     addressedName: nameInText
       ? [...botNameTokens].find((t) => tokens.includes(t)) ?? null
       : null,
+    addressedOtherName,
     secondPerson
   };
 }
@@ -1522,8 +1933,8 @@ function directednessOf(raw, norm, tokens, context, recent, now) {
 // Thread relevance, answerability, silence, guidance
 // ------------------------------------------------------------------
 
-function threadOf({ speechAct, topic, topics, norm, tokens, context,
-  recent, now, directed }) {
+function threadOf({ speechAct, subtype, topic, topics, norm, tokens,
+  context, recent, now, directed }) {
   const contextTopic = String(context.topic ?? context.currentTopic ?? '')
     .toLowerCase().trim() || null;
   const topicAt = context.topicAt ?? context.topicUpdatedAt ?? null;
@@ -1541,7 +1952,11 @@ function threadOf({ speechAct, topic, topics, norm, tokens, context,
     || contextTopicWords.some((w) => tokens.includes(w))
     || (/\b(it|that|this|them|those|these|one)\b/.test(norm)
       && tokens.length <= 10)
-    || /^(what about|how about|and|but|so|wait|yeah|yes|really|why|how come)\b/.test(norm));
+    || /^(what about|how about|and|but|so|wait|yeah|yes|really|why|how come)\b/.test(norm)
+    // "why tho" / "prove it" / "and him?" are pure references:
+    // they point at the carried topic without naming it.
+    || ((speechAct === 'follow-up' || speechAct === 'challenge')
+      && tokens.length <= 12));
   const overlapsRecent = (() => {
     const mine = new Set(tokens.filter((t) => isTopicWord(t)));
     if (!mine.size || !recent.lines.length) return 0;
@@ -1620,6 +2035,10 @@ function answerabilityOf({ speechAct, norm, topic, fact, context,
     answerable: false, kind: 'not-a-question', fact: null,
     lookupHook: null, honestUnknown: false, needsContext: false
   };
+  if (['challenge', 'tease', 'hypothetical', 'follow-up', 'relay']
+      .includes(speechAct)) {
+    return { ...base, answerable: true, kind: speechAct };
+  }
   if (!isQuestionAct(speechAct) && speechAct !== 'request') return base;
   if (fact) {
     return { ...base, answerable: true, kind: 'known-fact', fact };
@@ -1806,11 +2225,64 @@ function silenceAndGuidance({ speechAct, directedness, thread,
     reason = 'venting — acknowledge the feeling first';
     replyWorthiness = 0.85;
     forbid.push('topic-template', 'dismissal');
+  } else if (speechAct === 'advice') {
+    recommendation = 'reply'; mode = 'advise';
+    reason = 'personal dilemma — lean one way about their situation, '
+      + 'or ask the one clarifying thing that decides it';
+    replyWorthiness = 0.9;
+    forbid.push('topic-template', 'opinion-template', 'dismissal');
+  } else if (speechAct === 'story') {
+    recommendation = 'reply'; mode = 'react-to-story';
+    reason = 'narrated event — react to the specific detail and '
+      + 'follow up, do not debate it like a claim';
+    replyWorthiness = 0.85;
+    forbid.push('topic-template', 'opinion-template');
+  } else if (speechAct === 'challenge') {
+    recommendation = 'reply'; mode = 'debate';
+    reason = 'argument move — defend, counter, probe or concede '
+      + 'like a person in the debate, never ask for proof back';
+    replyWorthiness = 0.9;
+    maxWords = 22;
+    forbid.push('proof-demand-back', 'honest-unknown');
+  } else if (speechAct === 'tease') {
+    recommendation = 'reply'; mode = 'tease-back';
+    reason = 'playful teasing/flirting — light, tasteful, '
+      + 'persona-shaped deflection or return, never escalation';
+    replyWorthiness = 0.85;
+    maxWords = 14;
+    forbid.push('topic-template', 'explicit', 'romantic-escalation');
+  } else if (speechAct === 'hypothetical') {
+    recommendation = 'reply'; mode = 'play-along';
+    reason = 'hypothetical — commit to the scenario, it is not '
+      + 'a factual question and honest-unknown kills it';
+    replyWorthiness = 0.9;
+    maxWords = 22;
+    forbid.push('honest-unknown', 'topic-template');
+  } else if (speechAct === 'follow-up') {
+    recommendation = 'reply'; mode = 'continue-thread';
+    reason = 'anaphoric follow-up — continue the thread it '
+      + 'references instead of restarting or asking for proof';
+    replyWorthiness = 0.9;
+    maxWords = 20;
+    forbid.push('proof-demand-back', 'honest-unknown');
+  } else if (speechAct === 'relay') {
+    recommendation = 'reply'; mode = 'deflect-relay';
+    reason = 'asked to relay to a third person — deflect '
+      + 'playfully, never relay (least of all an insult)';
+    replyWorthiness = 0.85;
+    maxWords = 14;
+    forbid.push('relay-insult', 'topic-template');
   } else if (speechAct === 'joke' || speechAct === 'reaction') {
-    recommendation = 'optional'; mode = 'react-light';
-    reason = 'laughter/reaction needs at most a light reaction';
-    replyWorthiness = 0.3;
-    maxWords = 5;
+    // Bare laughter: light reaction only. A joke WITH content
+    // earns a real laugh at the detail, not a bare "lmao".
+    const hasContent = norm.split(' ').filter(Boolean).length >= 5;
+    recommendation = hasContent ? 'reply' : 'optional';
+    mode = 'react-light';
+    reason = hasContent
+      ? 'joke with content — laugh at the specific detail'
+      : 'laughter/reaction needs at most a light reaction';
+    replyWorthiness = hasContent ? 0.8 : 0.3;
+    maxWords = hasContent ? 14 : 5;
     forbid.push('topic-template', 'stale-topic');
   } else if (speechAct === 'apology') {
     recommendation = 'ack-only'; mode = 'ack-brief';
@@ -1854,7 +2326,8 @@ function silenceAndGuidance({ speechAct, directedness, thread,
       topicTemplateAllowed: directedness.score >= 0.7
         && Boolean(topic)
         && (speechAct === 'question-opinion'
-          || speechAct === 'statement')
+          || speechAct === 'statement'
+          || speechAct === 'challenge')
     }
   };
 }
@@ -1900,17 +2373,19 @@ export function analyzeDiscourse(text, context = {}) {
   const classified = classify(norm, tokens, raw, directedness.score,
     botNameTokens);
   const { speechAct, secondaryActs, confidence } = classified;
+  const subtype = classified.subtype ?? null;
   const signals = [...classified.signals];
 
   const { entities, topics, topic } = extractEntitiesAndTopics(
-    raw, context, speechAct);
+    raw, context, speechAct, subtype);
   const fact = isQuestionAct(speechAct) || speechAct === 'request'
     ? factAnswer(raw) : null;
   if (fact) signals.push('known-fact');
   if (threadClosureSignal(speechAct)) signals.push('closure');
 
   const thread = threadOf({
-    speechAct, topic, topics, norm, tokens, context, recent, now,
+    speechAct, subtype, topic, topics, norm, tokens, context,
+    recent, now,
     directed: directedness.directed
   });
   if (thread.contextTopicStale) signals.push('stale-context-topic');
@@ -1941,6 +2416,9 @@ export function analyzeDiscourse(text, context = {}) {
     normalized: norm,
     tokens,
     speechAct,
+    // Move subtype for challenge/tease/hypothetical/follow-up/
+    // relay (e.g. challenge:prove, tease:callout); null otherwise.
+    subtype,
     secondaryActs,
     confidence,
     isQuestion: isQuestionAct(speechAct),

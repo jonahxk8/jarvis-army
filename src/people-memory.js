@@ -728,7 +728,10 @@ export function callbackFor(profile, topic = null, opts = {}) {
   const wantedTokens = new Set(wanted ? wanted.split(' ') : []);
   const matchesTopic = (candidate) => {
     if (!wanted) return true;
-    if (candidate.includes(wanted) || wanted.includes(candidate)) return true;
+    if (candidate === wanted) return true;
+    // Whole words only: remembering "drake" must not fire on
+    // "draken", and a bit about "ranked arc" matches "ranked"
+    // because the word itself came back, not a substring of one.
     const tokens = candidate.split(' ');
     return tokens.some((t) => t.length > 2 && wantedTokens.has(t));
   };
@@ -747,7 +750,8 @@ export function callbackFor(profile, topic = null, opts = {}) {
   let line;
   if (hit.kind === 'bit') {
     line = wanted
-      ? `"${hit.topic}" again. classic ${who}`
+      ? (name ? `"${hit.topic}" again. classic ${who}`
+        : `"${hit.topic}" again. classic`)
       : `we are really doing "${hit.topic}" again`;
   } else if (hit.kind === 'like') {
     line = `${hit.topic} again. ${who} loved that last time`;

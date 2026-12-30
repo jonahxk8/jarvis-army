@@ -7842,7 +7842,12 @@ var SYSTEM_INFO = {
   engine: ['Engine', 'The core reply engine. Off means silence.'],
   religionHelp: ['Religion help', 'Sourced answers to religion questions'],
   freeAi: ['Free AI', 'Free-tier AI master switch (needs a free key)'],
-  aiChat: ['AI chat', 'Free AI as primary brain for directed conversation']
+  aiChat: ['AI chat', 'Free AI as primary brain for directed conversation'],
+  apiWeather: ['Weather APIs', 'Open-Meteo weather + sunrise/sunset (free, no key)'],
+  apiFun: ['Fun APIs', 'Jokes, trivia, facts, advice, memes (free, no key)'],
+  apiWords: ['Word APIs', 'Dictionary + translation (free, no key)'],
+  apiMoney: ['Money APIs', 'Crypto prices + currency conversion (free, no key)'],
+  apiKnowledge: ['Knowledge APIs', 'Wikipedia, country info, holidays (free, no key)']
 };
 var SEARCH_INDEX = [
   ['Quiet mode / wake all', 'panic stop and restart', 'overview', null],

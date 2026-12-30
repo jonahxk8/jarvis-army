@@ -102,6 +102,7 @@ import {
   normalizeAutomation, orderByLeader
 } from './config.js';
 import { recordMemoryLong } from './memory-long.js';
+import { botChainChance } from './conversation-pacing.js';
 import {
   ackClose, appendPlanLine, beginStep, completeSession, getSession,
   markSent, nextLine, snapshotConvo, snapshotDebate, snapshotGame,
@@ -2065,7 +2066,13 @@ async function planFor(client, rec, msg) {
     ambientReady: now >= (ambientNextAt.get(msg.channelId) ?? 0),
     userCooldownReady: cooldownReady,
     continuity,
-    continuityRoll: Math.random()
+    continuityRoll: Math.random(),
+    // Two+ other humans mid-conversation and this message isn't
+    // thrown to the room: ambient stays out (humans center).
+    humanConversation: !isDM && otherHumanMsgs.length >= 2
+      && new Set(otherHumanMsgs.map((m) => m.authorId)).size >= 1
+      && !/^(?:chat|everyone|y'?all|guys|anyone)\b/i
+        .test(msg.content.trim())
   });
 
   if (verdict.reason === 'ambient'
@@ -2110,9 +2117,13 @@ async function planFor(client, rec, msg) {
     topic: extractTopic(msg.content) ?? threadAnalysis?.topic
       ?? (isDM ? null : contextStore.currentTopic(msg.channelId, now)),
     // Topic pivot: follow the new thing cleanly — no old-topic
-    // callback dragged into the answer.
+    // callback dragged into the answer. And no callback at all
+    // unless THIS message's own topic matches the memory: the
+    // strongest remembered like is not relevant to every message.
     callback: continuity?.topicShift ? null
-      : personFacts ? callbackFor(personFacts.person) : null,
+      : !personFacts || !extractTopic(msg.content) ? null
+      : callbackFor(personFacts.person, Math.random,
+        extractTopic(msg.content)),
     announcements, progress, perception, dialogue,
     continuity,
     dialogueUpdated: Boolean(dialogue),
@@ -2537,7 +2548,14 @@ export async function onMessage(client, rec, msg) {
     // every other bot handler for this message stands down.
     const now = Date.now();
     if (now < (botChainNextAt.get(msg.channelId) ?? 0)) return;
-    if (Math.random() >= BOT_CHAIN_CHANCE * batteryFx(rec).replyChanceScale) return;
+    // Content-aware odds: a bot question/take invites one reply,
+    // a filler bot line ("real") dies there. Flat chance made
+    // bots answer acks and ignore actual takes equally.
+    const chainChance = botChainChance({
+      text: msg.content, botShare: thread.botShare,
+      humanFlowRate: thread.humanFlowRate, base: BOT_CHAIN_CHANCE
+    });
+    if (Math.random() >= chainChance * batteryFx(rec).replyChanceScale) return;
     if (isAsleep(rec.id) || batteryFx(rec).needsBreak) return;
     if (!claim(reactCount, `chain:${msg.id}`, 1)) return;
     if (!maySpeak(rec, 6000)) return;

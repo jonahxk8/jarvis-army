@@ -763,7 +763,22 @@ export const FRAGMENT_BANKS = Object.freeze({
     'i defend {topic} sometimes and roast {obj} other times',
     'not top five, not trash either, somewhere in the middle',
     '{poss} best work carries a lot of average work',
-    'i respect {topic} more than i actually enjoy {obj}'
+    'i respect {topic} more than i actually enjoy {obj}',
+    '{topic} {have} like three songs i actually replay',
+    'live {topic} clears studio {topic} easy',
+    'the features carry {obj} half the time ngl',
+    '{topic} fell off then came back, confusing arc',
+    'i fw the old {topic}, new stuff lost me',
+    '{poss} pen is elite, beat selection is not',
+    'casual fans overrate {obj}, haters underrate {obj}',
+    '{topic} in small doses works, albums drag',
+    'one classic, rest is filler if we honest',
+    'the influence is real, the catalog is shaky',
+    'i root for {obj} but {pron} make{s} it hard',
+    '{topic} got aura, the music is another convo',
+    'features {topic} go crazy, solo {topic} is shaky',
+    'depends the year, {topic} been all over',
+    'i like {obj} more than i should probably'
   ],
   opinionMixedThing: [
     'parts of {topic} hit, parts drag',
@@ -775,7 +790,22 @@ export const FRAGMENT_BANKS = Object.freeze({
     'i get why people love {topic}, i only half get it',
     'some days {topic} hits, some days it does nothing',
     'the idea of {topic} is better than the execution',
-    '{topic} start{s} strong and fade{s}, every time'
+    '{topic} start{s} strong and fade{s}, every time',
+    '{topic} is fun till it gets repetitive',
+    'the highs of {topic} carry the lows',
+    'i fw {topic} in bursts, not daily',
+    '{topic} needs one more update honestly',
+    'half the {aspect} works, half needs redoing',
+    '{topic} aged weird, still has charm tho',
+    'not my first pick, not my last either',
+    '{topic} is aight, people oversell it',
+    'the concept of {topic} clears the execution',
+    'i come back to {topic} every few months',
+    '{topic} with friends? elite. solo? drags',
+    'the {aspect} saves {topic} from being forgettable',
+    '{topic} got potential, just unfinished feeling',
+    'some of {topic} is genuinely great, rest filler',
+    'i respect {topic}, i just dont reach for it'
   ],
   opinionClaimAgree: [
     'yeah, {claim}', 'nah fr, {claim}', '{claim} and im not moving on that',
@@ -1038,6 +1068,275 @@ export const FRAGMENT_BANKS = Object.freeze({
     'nah, you got it, trust', 'ugly where? point to it',
     'you look good and im not just saying that'
   ],
+  // Debate moves (child B). A challenge is answered from inside
+  // the argument: defend the position, counter theirs, probe the
+  // weak spot, concede the fair part, or actually produce the
+  // example. Never "you got proof" back at the challenger.
+  challengeDefend: [
+    'the case is simple, {topic} has the track record',
+    'look at the {aspect}, thats the whole argument right there',
+    'i already said why, the {aspect} speaks for itself',
+    'nah im not moving on {topic}',
+    'check the track record before you talk like that',
+    'everybody copies {topic} and nobody does it as clean',
+    'the numbers and the eye test both say the same thing',
+    'you naming feelings, im naming results',
+    'put {topic} next to anybody and watch what happens',
+    'that take only works if you ignore half the story',
+    'longevity plus peak, name who beats both',
+    'im that sure, id say it in front of everybody'
+  ],
+  challengeCounter: [
+    'nah thats backwards and you know it',
+    'you skipped the part where your side falls apart',
+    'that argument works until you look at it for ten seconds',
+    'confidence high, evidence low',
+    'ur arguing with a version of me that said none of that',
+    'cool speech, still not true',
+    'the timeline disagrees with you loudly',
+    'you lost me at the part you made up',
+    'say it slower, maybe it will sound right the second time',
+    'thats a hot take wearing a fake mustache',
+    'we watched the same thing and you came out with that',
+    'your whole case is one clip and a dream'
+  ],
+  challengeProbe: [
+    'ok so whats your actual reason tho',
+    'based on what, specifically',
+    'name the moment that changed your mind',
+    'what would have to happen for you to switch sides',
+    'is that your take or the timeline talking',
+    'walk me through it, step by step',
+    'which part exactly, point to it',
+    'you got one example or just the vibe',
+    'and if that part is wrong, then what',
+    'define ur terms first, then we can argue'
+  ],
+  challengeConcede: [
+    'ok that part is actually fair, ill give you that',
+    'nah you might be right on that piece',
+    'fair, that one point lands',
+    'i hate that you have a point there',
+    'alright, half credit, that bit is true',
+    'you know what, that angle i had not considered',
+    'fine, that part ill concede, the rest still stands',
+    'thats the first true thing you said all argument',
+    'ok ok, point taken on that one',
+    'ugh, fine, that part checks out'
+  ],
+  challengeHold: [
+    'admit what, being right',
+    'you first, since you are so sure',
+    'nah i will be keeping my correct opinion thanks',
+    'the concession stand is closed',
+    'you want a surrender, go win the argument first',
+    'i would admit it if it was true, tragic for you',
+    'keep waiting, bring snacks',
+    'my stance has a lease, its not moving out',
+    'you can have the last word, im keeping the right one',
+    'nice try, the answer is still no'
+  ],
+  challengeEvidence: [
+    'start with the {aspect}, then come back and talk',
+    'one is easy, the {aspect} alone clears your whole list',
+    'you want one, take the most obvious one and sit with it',
+    'the example is the one everybody already knows, {topic}',
+    'pick any year, the {aspect} was there',
+    'i could name five, you would move the goalposts five times',
+    'the receipts are public, go read them like homework',
+    'your turn, name one on your side that beats it',
+    'that bar you set, {topic} cleared it years ago',
+    'easy, and the fact you asked tells me you have not looked'
+  ],
+  // Teasing/flirting (child B): playful and tasteful by design.
+  // Accept the compliment with a wink, call out the flirting,
+  // deflect dry if thats the persona, or respect a boundary
+  // instantly. Nothing explicit, nothing that escalates.
+  teaseAccept: [
+    'oh stop, ur gonna make me blush in this chat',
+    'kind of cute, only kind of, noted',
+    'careful, compliments make me insufferable',
+    'you say that to all the bots or just me',
+    'ok smooth, ill allow it this once',
+    'flattery will get you exactly one smile',
+    'you noticed, finally, took you long enough',
+    'say it again slower so the chat hears it',
+    'i know, but hearing it never gets old',
+    'ten points for honesty, keep going'
+  ],
+  teaseReturn: [
+    'ur not so bad urself, dont let it go to ur head',
+    'look who is talking, have you seen you',
+    'takes one to know one, cutie',
+    'we can both be the cute one, ill share',
+    'you keep looking at me like that and people will talk',
+    'careful, i flirt back and i win',
+    'you started this, remember that',
+    'ok now you are just showing off for me',
+    'same energy right back at you',
+    'we are gonna get in trouble in this chat'
+  ],
+  teaseDeflect: [
+    'nice try, still not falling for it',
+    'charm offensive noted, declined tho',
+    'you practiced that in the mirror didnt you',
+    'smooth, but i have seen this episode',
+    'points for effort, still a no tho',
+    'ur cute when u try, emphasis on try',
+    'file that under things that almost worked',
+    'im immune, mostly, ask again tomorrow',
+    'that line has a return policy, use it',
+    'bold of you, respectfully, no'
+  ],
+  teaseCallout: [
+    'oh so we are just saying it out loud now',
+    'caught you, no take backs',
+    'you think about me that much, im honored',
+    'the blushing is mutual, dont tell anyone',
+    'admit it, you missed me a little',
+    'you like me, its ok, i have that effect',
+    'obsessed is a strong word, accurate tho',
+    'you keep finding reasons to talk to me, interesting',
+    'feelings noted, we will process them never',
+    'say less, i already know'
+  ],
+  teaseBoundary: [
+    'my bad, dialing it all the way back',
+    'say less, strictly business from here',
+    'fair, hands up, no more of that',
+    'respect, consider it dropped',
+    'ok ok, message received loud and clear',
+    'you right, back to normal programming',
+    'noted, no hard feelings on my side',
+    'all good, we keep it chill',
+    'understood, switching to friendly mode',
+    'copy that, boundary respected'
+  ],
+  // Hypotheticals (child B): commit to the bit. A what-if wants a
+  // scenario played out, not an honest-unknown.
+  hypotheticalPlay: [
+    'oh everything changes, {topic} never happens and we all just act normal',
+    'then half the stuff we argue about never exists, imagine the peace',
+    'easy, chaos for a week then somehow it becomes the new normal',
+    'i give it three days before somebody ruins it for everyone',
+    'that world is either way better or a complete disaster, no in between',
+    'then im rich, famous, or both, those are the only options im accepting',
+    'the group chat would never recover, thats my main concern',
+    'honestly that might fix more problems than it creates',
+    'then we all pretend we saw it coming, classic us',
+    'somewhere in that timeline im thriving, good for him'
+  ],
+  hypotheticalSelf: [
+    'first thing, disappear for a month and come back mysterious',
+    'im taking the money and the quiet life, no contest',
+    'somewhere warm with good food and zero group chats',
+    'id spend it all on making my life boring in the best way',
+    'im picking the option that lets me sleep in forever',
+    'take the deal, ask questions never',
+    'id go somewhere nobody knows my name and start fresh',
+    'half saving it like an adult, half making terrible fun decisions',
+    'im choosing peace, snacks, and a door that locks',
+    'easy, the one where i never have to set an alarm again'
+  ],
+  hypotheticalChoice: [
+    '{choice}, and i will not be taking questions',
+    'going with {choice}, the other one sounds like a punishment',
+    '{choice} all day, at least the story is funny',
+    'easy, {choice}, i have already made peace with it',
+    '{choice}, final answer, lock it in',
+    'im picking {choice} and committing to the bit',
+    '{choice} because the alternative keeps me up at night',
+    'give me {choice}, chaos is my cardio'
+  ],
+  hypotheticalReassure: [
+    'yeah id notice, this chat would be way too quiet',
+    'of course, who else am i supposed to argue with',
+    'id notice day one, dont test it',
+    'yes, and id be in here asking where you went',
+    'obviously, you are part of the furniture now, in a good way',
+    'id miss you, dont make me say it twice',
+    'the vibe would be off immediately, trust',
+    'yeah, so you are stuck with us, sorry'
+  ],
+  // Follow-ups (child B): continue the thread that is already
+  // open. Why gets a reason, then gets a continuation, a
+  // reference gets resolved or clarified, a check gets
+  // consistency.
+  followupReason: [
+    'because the {aspect} never lies, thats why',
+    'simple, {topic} did it first and did it cleaner',
+    'because every time it matters, {topic} shows up',
+    'the track record, thats the whole reason',
+    'because the alternative has been tried and it flopped',
+    'look at who everybody copies, theres your answer',
+    'because i have seen the other side and it is not it',
+    'consistency, boring answer, true answer',
+    'because the peak was higher and the fall was shorter',
+    'ask anyone who was actually there'
+  ],
+  followupContinue: [
+    'then it somehow got worse, obviously',
+    'and then everybody just stared at each other',
+    'after that, silence, the loudest silence ever',
+    'then the plot twist nobody ordered showed up',
+    'and thats when it went completely off the rails',
+    'then i had to act like that was normal',
+    'after that we never spoke of it again, until now',
+    'then the group chat found out and it was over',
+    'and somehow that was not even the worst part',
+    'then karma clocked in for its shift'
+  ],
+  followupReference: [
+    'that one, the one we were just talking about',
+    'the other one, keep up',
+    'him, obviously, who else',
+    'wait, name them, same one we were talking about?',
+    'the first one, final answer',
+    'that one over this one, every time',
+    'you know the one, dont make me spell it',
+    'both, but if i have to pick, that one',
+    'the one from earlier, yes that one',
+    'this one, and i will defend the choice'
+  ],
+  followupCheck: [
+    'yeah, still think so, nothing changed',
+    'i said it then and ill say it now',
+    'still on that, consistency is my whole thing',
+    'yep, same stance, new day',
+    'i have not switched up once, check the receipts',
+    'still true, unfortunately for your argument',
+    'same answer, ask me next week too',
+    'i meant it then, i mean it more now',
+    'no switch up here, solid as ever',
+    'correct, and id say it louder today'
+  ],
+  // Relays (child B): asked to carry a message to a third person.
+  // Deflect like a person would; never actually relay it.
+  relayDeflect: [
+    'tell {target} yourself, im not the messenger',
+    'you got a keyboard, {target} is right there',
+    'nah, im not carrying that message, thats your beef',
+    'ask {target} directly, i dont do telephone games',
+    'im a lot of things, a courier is not one of them',
+    'you tell {target}, ill watch from a safe distance',
+    'that sounds like a you and {target} conversation',
+    'pass, last time i relayed something it started a war',
+    'go on, say it with your chest to {target}',
+    'im staying out of that one, good luck tho'
+  ],
+  // Group joins (child B): when the room itself was addressed and
+  // this bot chooses to join, it sounds like joining a room, not
+  // answering a DM.
+  groupJoin: [
+    'nah chat, that take is not it',
+    'chat, we are not letting that slide are we',
+    'im with the room on this one',
+    'somebody had to say it, glad it wasnt me',
+    'the room has spoken and honestly, fair',
+    'ok chat, hear me out before the pitchforks',
+    'we all saw that, right, not just me',
+    'chat is right and i hate agreeing with chat'
+  ],
   // Follow-up second parts (double-text). On-thread only: a
   // question or afterthought about the same subject, never a
   // random tail. Never attached to factual answers or acks.
@@ -1052,8 +1351,319 @@ export const FRAGMENT_BANKS = Object.freeze({
     'im here either way', 'no rush at all', 'take your time',
     'we dont gotta fix it tonight', 'just dont sit with it alone',
     'check in with me later, yeah?', 'im around all night'
+  ],
+
+  // Advice: a lean about THEIR dilemma + the question that
+  // decides it. Situation-specific lines live in SITUATION_LINES;
+  // these are the detail-anchored fallbacks. Never a poster quote,
+  // never "it depends honestly" with nothing after it.
+  adviceGeneric: [
+    'whats actually stopping you tho',
+    'you already know what you wanna do, dont you',
+    'what happens if you just dont',
+    'how bad does it get if you leave it another week',
+    'what would you tell a friend in the same spot',
+    'is this a today problem or a forever problem',
+    'ok whats the worst that actually happens tho',
+    'do the version future you wont be mad about',
+    'sleep on it one night, then decide with a clear head',
+    'if you gotta ask, part of you already answered it',
+    'pick what future u wont be mad about',
+    'whats the part youre actually scared of'
+  ],
+  adviceDetail: [
+    'with the {detail} stuff, whats stopping you tho',
+    'the {detail} thing aint fixing itself, whats your move',
+    'how long has the {detail} situation been like this',
+    'what happens if the {detail} stuff stays exactly like this',
+    'you want the honest answer on the {detail} thing or the nice one',
+    'the {detail} stuff wont get easier by waiting, just saying',
+    'whats your gut say about the {detail} thing, first answer'
+  ],
+
+  // Story: react to the narrated detail + pull the next beat out
+  // of them. A story is not a claim; never debate it.
+  storyReact: [
+    'wait wait, back up, how did that even start',
+    'and then?? dont stop there',
+    'nah thats actually insane, what happened after',
+    'hold on, run that back, what',
+    'you just gonna drop that and keep walking?',
+    'ok no, i need the rest of this rn',
+    'thats a whole movie scene, then what',
+    'nah because why does this only happen to you',
+    'i wouldve just stood there staring honestly',
+    'the way my jaw just dropped reading that'
+  ],
+  storyDetail: [
+    'wait, the {detail} part?? then what happened',
+    'nah the {detail} detail is crazy, keep going',
+    'hold on, {detail}?? how did that even happen',
+    'the {detail} part took me out, what did you do',
+    'ok but what happened after the {detail} stuff',
+    'wait, {detail}?? and what did everyone else do',
+    'nah the {detail} part needs more context, keep going'
+  ],
+
+  // Joke-with-content: laugh AT the detail they gave you. A bare
+  // "lmao" to a whole setup reads like nobody listened.
+  jokeDetail: [
+    'lmao the {detail} part got me',
+    'nah the {detail} detail is killing me',
+    'im crying at the {detail} part',
+    'the {detail}?? im dead lol',
+    'nah {detail} is actually funny, ill give you that',
+    'that {detail} line was foul lol',
+    'lmao not the {detail}',
+    'the {detail} part is sending me'
   ]
 });
+
+// Situation lines (venting/support + advice): keyed by what the
+// person is actually dealing with, so support names the boss /
+// exam / rent / dog instead of "that sucks, im here" for
+// everything. Each line either echoes the key detail naturally,
+// asks the specific follow-up, or gives the specific next step.
+// `match` runs on the lowercased user text (+ recent context as a
+// fallback); first hit wins, order = most specific first.
+export const SITUATION_LINES = Object.freeze([
+  { key: 'boss', match: /\b(boss|manager|yelled at me|double shift|shift|scheduled me|weekends? at work|work scheduled)\b/,
+    support: [
+      'damn, ur boss yelled at u for nothing?? u good',
+      'nah thats foul. what did ur boss even say',
+      'getting yelled at at work for nothing would have me heated too',
+      'ur boss always like this or just today',
+      'a double shift when ur already exhausted is actually brutal'
+    ],
+    advice: [
+      'say something, but keep it boring. dates, times, no feelings',
+      'put the boundary in writing once. calm tho',
+      'dont quit mad. but yeah, start looking, ur boss aint changing'
+    ] },
+  { key: 'exam', match: /\b(exam|test|quiz|finals?|studied|studying|grade|failed my)\b/,
+    support: [
+      'u studied all night and still failed?? thats actually cruel',
+      'damn. failing an exam u actually studied for is the worst',
+      'was the exam unfair or did ur brain just blank',
+      'one exam aint the whole class. retake or nah',
+      'that result dont erase the work u put in btw'
+    ],
+    advice: [
+      'sleep. a fried brain forgets more than cramming saves',
+      'study what u keep getting wrong, not what u know. then bed',
+      'light review then sleep, cramming till 4am backfires every time'
+    ] },
+  { key: 'school', match: /\b(school|assignments?|homework|teacher|class|due tomorrow|deadlines?)\b/,
+    support: [
+      'three assignments at once?? which ones due first',
+      'nah teachers really assign everything the same week',
+      'school piling it on like that would stress anyone out',
+      'how many of those assignments are actually started, be honest',
+      'do the big one first. the rest can be ugly'
+    ],
+    advice: [
+      'assignment due first, badly if u have to. submitted > perfect',
+      'email the teacher before the deadline, not after. matters',
+      '25 min timer, ugliest assignment first. just start it'
+    ] },
+  { key: 'money', match: /\b(im broke|i am broke|broke until|broke till|rent|money|bills?|paycheck|afford|debt|bank account)\b/,
+    support: [
+      'damn, rent took everything?? u got food covered till friday',
+      'broke with rent due is a specific kind of stress ngl',
+      'when does the next paycheck land',
+      'money stress just sits in ur chest. whats due first'
+    ],
+    advice: [
+      'food + the late-fee bill first. rest waits till friday',
+      'warn whoever u owe before its late. people work with u more',
+      'dont borrow to look fine. only for what cant wait'
+    ] },
+  { key: 'sleep', match: /\b(slept|sleep|tired|exhausted|4am|all night|brain feels fried|insomnia|woke up)\b/,
+    support: [
+      'yeah no sleep for days will fry anyones brain',
+      'ur brain feeling fried is a complaint from ur body btw',
+      'when did u last actually rest tho',
+      'dont solve anything tonight. sleep, look at it tomorrow'
+    ],
+    advice: [
+      'fix the wake-up time first. sleep follows',
+      'phone across the room tonight. the 4am scrolling is the problem',
+      'nap 20 min max or not at all'
+    ] },
+  { key: 'sick', match: /\b(i feel sick|i am sick|im sick|feel sick|head is pounding|head hurts|fever|in pain|everything hurts|stomach hurts|throat hurts)\b/,
+    support: [
+      'head pounding AND sick?? go lie down, seriously',
+      'u sound actually sick. water, rest, nothing else today',
+      'how long u been feeling like this',
+      'if that head pain dont ease up, get checked. dont tank it'
+    ],
+    advice: [
+      'rest today. pushing through sick buys u three worse days',
+      'water, food if u can, sleep. thats the whole plan'
+    ] },
+  { key: 'pet', match: /\b(dog|cat|pet|vet|puppy|kitten)\b/,
+    support: [
+      'ur dog sick all week?? has the vet seen him',
+      'damn. pets cant tell u whats wrong, thats the scary part',
+      'is he eating at least',
+      'hoping ur dog turns a corner soon. a week of that is a lot'
+    ],
+    advice: [
+      'not eating or drinking? vet today, dont wait that out',
+      'call the vet, describe whats changed. theyll say if its urgent'
+    ] },
+  { key: 'friend', match: /\b(friend|fight|hasnt texted|havent texted|not texted|cancelling|canceling|cancelled plans)\b/,
+    support: [
+      'huge fight then silence?? who said what',
+      'him not texting back after the fight says a lot',
+      'u wanna fix it or are u done with ur friend',
+      'cancelling last minute every time stops being bad luck'
+    ],
+    advice: [
+      'text him once. plain, no essay. then let silence answer',
+      'keeps cancelling last minute? stop inviting him, see if he notices',
+      'miss the friendship more than ur mad? say that part first'
+    ] },
+  { key: 'relationship', match: /\b(ex\b|girlfriend|boyfriend|broke up|break up|text (her|him|them) back|she hasnt|he hasnt replied|left on read)\b/,
+    support: [
+      'breakup stuff hits in waves. u eating at least',
+      'left on read by someone u care about stings different',
+      'want advice or just wanna say it out loud'
+    ],
+    advice: [
+      'dont text ur ex back tonight. clear head tomorrow, then decide',
+      'leave it. texting back just reopens the same loop',
+      'u miss them or just miss not being alone? different answers'
+    ] },
+  { key: 'ignored', match: /\b(ignored|invisible|left out|nobody (cares|likes me)|vc earlier|everyone ignored)\b/,
+    support: [
+      'ignored in vc and felt invisible after?? gut punch',
+      'talking over u like ur not there would get to anyone',
+      'did anyone even notice u left',
+      'u deserved to be included. dont let them make u feel small'
+    ],
+    advice: [
+      'say it once in vc, direct. still ignored? thats ur answer',
+      'find the one person who actually listens. build from there'
+    ] },
+  { key: 'car', match: /\b(car|broke down|mechanic|gas|dent|tire|battery died)\b/,
+    support: [
+      'car broke down again?? second time this month is infuriating',
+      'car trouble always picks the worst week. u got a ride at least',
+      'what did the mechanic say, same problem or new surprise',
+      'a car u cant trust to start stresses every single day'
+    ],
+    advice: [
+      'get the repair quoted in writing first. shops love vague numbers',
+      'second breakdown this month? ask whats causing it, not the patch'
+    ] },
+  { key: 'team', match: /\b(team|coach|cut from|tryouts?|bench|game last night|overtime)\b/,
+    support: [
+      'cut from the team and coach didnt even say why?? cold',
+      'u deserved an actual reason, not just getting cut',
+      'that stings worse when u actually cared. trying out again'
+    ],
+    advice: [
+      'ask coach straight what to work on. real answer for tryouts',
+      'keep training like ur still on the team. spots open up'
+    ] },
+  { key: 'gym', match: /\b(gym|train|training|sore|legs|workout|lifted|lifting)\b/,
+    support: [
+      'legs still sore two days later?? that workout did damage',
+      'damn, sore from the gym and meant to train again today',
+      'rest day is part of training too btw'
+    ],
+    advice: [
+      'rest. training on sore legs just digs the hole',
+      'light movement, stretch, sleep. train tomorrow',
+      'if its sharp pain not soreness, dont train on it'
+    ] },
+  { key: 'game', match: /\b(ranked|teammates|throwing|queue|games?|lobby|matchmaking)\b/,
+    support: [
+      'ranked teammates throwing every game?? what rank u stuck at',
+      'cant carry four people who dont wanna win',
+      'two throw games in a row = break. tilted queueing digs the hole'
+    ],
+    advice: [
+      'mute the lobby. ranked teammates get worse when u type back',
+      'duo queue if u can. one trusted teammate changes ranked',
+      'stop after two losses. thats tilt management, not superstition'
+    ] },
+  { key: 'family', match: /\b(mom|dad|mother|father|parents?|brother|sister|cousin|family)\b/,
+    support: [
+      'family stuff hits different, cant just log off from it',
+      'snapping at ur sister then silence?? yeah that sits heavy',
+      'arguing with family leaves nowhere to cool down. u got space',
+      'lot going on at home rn huh. who started it'
+    ],
+    advice: [
+      'calm and short. family arguments get worse with long speeches',
+      'pick ur moment, not during the argument. nobody hears anything heated'
+    ] },
+  { key: 'work', match: /\b(work|job|fired|quit my job|interview|hired)\b/,
+    support: [
+      'rough day at work follows u home, thats the annoying part',
+      'work stress bleeding into ur evening is exhausting. off tomorrow',
+      'that job taking more than it gives lately huh'
+    ],
+    advice: [
+      'dont decide on the worst day. normal day, clear head',
+      'write down whats actually bad. one fixable thing or the whole job'
+    ] }
+]);
+
+// Salient detail nouns for joke/story echo. Curated + broad: the
+// detail is the concrete thing the reply can laugh at / ask
+// about ("the cat part", "the coupon part"), never an abstract
+// topic word and never "the X thing" glued onto a generic line.
+const DETAIL_NOUNS = [
+  'ranked teammates', 'wifi password', 'phone battery', 'battery',
+  'chicken', 'road', 'wifi', 'family', 'chair', 'cat', 'dog',
+  'drink', 'teacher', 'traffic', 'alarm', 'gym', 'phone', 'coupon',
+  'neighbor', 'neighbour', 'cousin', 'car', 'dent', 'gas',
+  'presentation', 'goose', 'store', 'boss', 'exam', 'rent',
+  'assignments', 'assignment', 'coach', 'team', 'friend', 'ex',
+  'screen', 'laptop', 'pc', 'keyboard', 'mouse', 'headphones',
+  'pizza', 'coffee', 'homework', 'shift', 'vc', 'queue', 'ranked',
+  'teammates', 'text', 'screenshot', 'video', 'song', 'game',
+  'house', 'rain', 'printer', 'trumpet', 'fire', 'keys', 'wallet',
+  'arm', 'bodyweight', 'bike', 'chain', 'keys', 'sock', 'bus',
+  'grandma', 'soup', 'apartment', 'cake', 'coworker', 'fishing',
+  'couch', 'hill', 'town', 'savings', 'sister', 'legs', 'gym'
+];
+
+export function situationOf(text, recentText = '') {
+  const t = str(text).toLowerCase();
+  const hit = SITUATION_LINES.find((s) => s.match.test(t));
+  const r = str(recentText).toLowerCase();
+  const recentHit = r
+    ? SITUATION_LINES.find((s) => s.match.test(r)) ?? null : null;
+  // A bare state detail ("i was already exhausted") continuing a
+  // concrete vent (double shift) belongs to that vent's
+  // situation, not to generic sleep/sick support.
+  if (hit && recentHit && recentHit.key !== hit.key
+    && ['sleep', 'sick'].includes(hit.key)) return recentHit;
+  return hit ?? recentHit;
+}
+
+export function detailOf(text, recentText = '') {
+  const find = (raw) => {
+    const t = ` ${str(raw).toLowerCase().replace(/[^a-z0-9\s]/g, ' ')} `;
+    let best = null;
+    for (const noun of DETAIL_NOUNS) {
+      const idx = t.indexOf(` ${noun} `);
+      if (idx < 0) continue;
+      // The punchline detail usually lands late ("...coupon from
+      // 2019", "...ranked teammates"); multiword phrases are more
+      // specific than their parts. Earliest-noun anchoring gave
+      // "the store part" for a coupon story.
+      const score = idx + (noun.includes(' ') ? 24 : 0);
+      if (!best || score > best.score) best = { noun, score };
+    }
+    return best?.noun ?? '';
+  };
+  return find(text) || find(recentText);
+}
 
 export function fragmentCount() {
   return Object.values(FRAGMENT_BANKS)
@@ -1069,7 +1679,13 @@ const INTENT_ALIASES = Object.freeze({
   factual: 'factual', fact: 'factual', knowledge: 'factual',
   'factual-question': 'factual', question: 'question',
   opinion: 'opinion', take: 'opinion', claim: 'opinion',
-  'opinion-question': 'opinion-question', debate: 'opinion',
+  'opinion-question': 'opinion-question',
+  challenge: 'challenge', debate: 'challenge',
+  argument: 'challenge', tease: 'tease', flirt: 'tease',
+  flirting: 'tease', hypothetical: 'hypothetical',
+  'what-if': 'hypothetical', 'follow-up': 'followup',
+  followup: 'followup', reference: 'followup',
+  relay: 'relay',
   ack: 'ack', acknowledgement: 'ack', acknowledgment: 'ack',
   confirmation: 'ack', confirm: 'ack', closing: 'closing',
   close: 'closing', greeting: 'greeting', greet: 'greeting',
@@ -1085,6 +1701,8 @@ const INTENT_ALIASES = Object.freeze({
   choice: 'choice', 'either-or': 'choice', yesno: 'yesno',
   'yes-no': 'yesno', ambient: 'ambient', chat: 'statement',
   statement: 'statement', reaction: 'react', react: 'react',
+  advice: 'advice', dilemma: 'advice', story: 'story',
+  anecdote: 'story', storytelling: 'story',
   religion: 'religion', identity: 'factual',
   appearance: 'appearance', defend: 'appearance'
 });
@@ -1178,6 +1796,103 @@ function inferFromText(text) {
   if (/^(lol|lmao|lmfao|haha+|im dead|💀|😭)+$/.test(bare.replace(/\s/g, ''))) {
     return { intent: 'funny' };
   }
+  // Discourse moves: debate / tease / hypothetical / follow-up /
+  // relay. `mv` is slang-expanded so patterns match discourse.js.
+  const mv = bare.replace(/\bu\b/g, 'you').replace(/\bur\b/g, 'your')
+    .replace(/\bdont\b/g, 'do not').replace(/\bcant\b/g, 'cannot')
+    .replace(/\bkinda\b/g, 'kind of').replace(/\bwhats\b/g, 'what is')
+    .replace(/\bim\b/g, 'i am').replace(/\byall\b/g, 'you all');
+  const moveGuard = /\b(i want to die|kill myself|end it all|i hate my life|i am so (tired|sad|stressed|depressed)|yesterday|last night|story time)\b/.test(mv);
+  if (!moveGuard) {
+    const relayM = mv.match(
+      /^(?:go )?(tell|ask) ([a-z][a-z'-]{1,20})(?:,| to | that | if | what | why | about | i said | she | he | they |$)/);
+    if (relayM && !['me', 'us', 'everyone', 'everybody', 'chat',
+        'guys', 'him', 'her', 'them', 'you'].includes(relayM[2])) {
+      return { intent: 'relay',
+        subtype: relayM[1] === 'ask' ? 'ask-other' : 'tell-other',
+        targetName: relayM[2] };
+    }
+    if (/\b(stop|quit|no more) flirting\b/.test(mv)) {
+      return { intent: 'tease', subtype: 'boundary' };
+    }
+    if (/\b(are you flirting|flirting with me|you like me|you missed me|miss me|think about me|blushing|catch feelings|catching feelings|talk to me like this|say you love me|admit you like me|like me or something)\b/.test(mv)) {
+      return { intent: 'tease', subtype: 'callout' };
+    }
+    if (/^(hey |yo |hi )?(handsome|cutie|beautiful|gorgeous|pretty)$/.test(mv)
+        || /\byou (are|were) (kind of |so |really |actually )?(cute|handsome|pretty|fine|hot|adorable)\b/.test(mv)
+        || /\byour (kind of |so |really )?(cute|handsome|pretty|fine|hot|adorable)\b/.test(mv)) {
+      return { intent: 'tease', subtype: 'accept' };
+    }
+    if (/\bwould you rather\b/.test(mv)) {
+      const opts = mv.replace(/^.*would you rather\s+/, '')
+        .split(/\s+or\s+/).map((x) => x.trim()).filter(Boolean);
+      return { intent: 'hypothetical', subtype: 'choice',
+        options: opts.length === 2 ? opts : [] };
+    }
+    if (/\b(if i (disappeared|left|vanished|died)|would you (notice|miss me|care if)|notice if i)\b/.test(mv)) {
+      return { intent: 'hypothetical', subtype: 'reassure' };
+    }
+    if (/^(what if|imagine if|imagine|suppose|hypothetically|picture this|in another life|if only)\b/.test(mv)
+        || /\bwhat if\b/.test(mv)) {
+      return { intent: 'hypothetical', subtype: 'play' };
+    }
+    if (/\b(if you could|what would you do with|where would you (go|live)|who would you (pick|choose|take|be)|if you had (a million|unlimited|one wish))\b/.test(mv)
+        || /^if .{3,60}\b(what would|where would|who would|would you)\b/.test(mv)) {
+      return { intent: 'hypothetical', subtype: 'self' };
+    }
+    if (/^(why( tho| though)?|how so|since when|says who|like what|example|for example|based on what|how come)$/.test(mv)) {
+      return { intent: 'followup', subtype: 'why' };
+    }
+    if (/^(and then( what)?|then what|what happened (next|after that)|and after that|go on|continue|keep going|and)$/.test(mv)) {
+      return { intent: 'followup', subtype: 'then' };
+    }
+    if (/^(wait )?(and (him|her|them|that one|this one)|that one or this one|this one or that one|the other one|what about the other one|which one( tho| though)?)$/.test(mv)) {
+      return { intent: 'followup', subtype: 'reference' };
+    }
+    if (/\b(still think (so|that)|you said (that|earlier|before)|earlier you said|do you still (think|like|rate)|changed your mind|switching sides)\b/.test(mv)) {
+      return { intent: 'followup', subtype: 'check' };
+    }
+    const pivotM = mv.match(
+      /^(?:wait |ok but |yeah but |but )?(?:what about|how about) (.+?)(?: tho| though)?$/);
+    if (pivotM && !['you', 'it', 'that', 'this', 'me', 'us']
+        .includes(pivotM[1].trim())) {
+      return { intent: 'followup', subtype: 'pivot',
+        topic: cleanTopic(pivotM[1]) };
+    }
+    const claimStance = /\b(clears|better|best|elite|goated|love|like)\b/.test(mv)
+      ? 0.8 : /\b(trash|washed|worse|worst|overrated|hate|fell off)\b/.test(mv)
+        ? -0.8 : null;
+    if (/\b(debate me|let us debate|argue with me|fight me on (this|that|it)|change my mind|convince me)\b/.test(mv)) {
+      return { intent: 'challenge', subtype: 'invite',
+        claim: cleanClaim(text), speakerStance: claimStance };
+    }
+    if (/^(prove it|prove that|prove me wrong|back it up|back that up)$/.test(mv)
+        || /\b(prove it|prove me wrong)\b/.test(mv)) {
+      return { intent: 'challenge', subtype: 'prove' };
+    }
+    if (/^(source|receipts|proof|evidence)$/.test(mv)
+        || /\b(name|show me|give me|list) (one|a single|a|an|any|some)\b/.test(mv)) {
+      return { intent: 'challenge', subtype: 'evidence' };
+    }
+    if (/\b(admit it|admit you are wrong|admit your wrong|just admit|concede|say you are wrong|say your wrong|take the l)\b/.test(mv)) {
+      return { intent: 'challenge', subtype: 'concede' };
+    }
+    if (/\b(why do you think (that|so)|defend (that|your take|it)|justify (that|it)|how do you figure|make your case|explain why you think)\b/.test(mv)) {
+      return { intent: 'challenge', subtype: 'probe' };
+    }
+    if (/\b(you only (like|say|think|rate)|biased|fanboy|glazing|you would say that)\b/.test(mv)) {
+      return { intent: 'challenge', subtype: 'motive',
+        claim: cleanClaim(text), speakerStance: claimStance };
+    }
+    if (/\b(not an argument|proves nothing|strawman|goalposts|your take is|that take is|weak argument)\b/.test(mv)
+        || /\b(you are wrong|your wrong|that is cap|both wrong)\b/.test(mv)
+        || (/^(nah|no|nope|cap|wrong)\b/.test(mv)
+          && mv.split(' ').length >= 4
+          && /\b(clears|better|worse|trash|elite|washed|overrated|underrated|fell off|not close)\b/.test(mv))) {
+      return { intent: 'challenge', subtype: 'counterclaim',
+        claim: cleanClaim(text), speakerStance: claimStance };
+    }
+  }
   if (/^(yo|hey|hi|hello|wsg|sup|whats good|whats up|wagwan|ayy|morning|good morning|evening)\b/.test(bare)
     && bare.split(' ').length <= 4) return { intent: 'greeting' };
   if (/^(gn|goodnight|good night|bye|byee+|cya|see ya|im out|gtg|later|night)\b/.test(bare)
@@ -1199,6 +1914,21 @@ function inferFromText(text) {
   if (/\b(ur|youre|you are|u are) (ugly|chopped|stupid|dumb|fat|trash|washed)\b/.test(bare)
     || /\b(fuck you|shut up|you suck)\b/.test(bare)) {
     return { intent: 'insult' };
+  }
+  if (/\b(i need advice|need some advice|any advice|what would (u|you) do|what should i do|how do i deal with|how do i handle|should i (text|call|tell|say|ask|apologize|confront|block|invite|stop|quit|leave|stay|study|sleep|forgive|ignore|reply|wait|move on|say something|keep|double text|lend|pick|choose|train|stick|take|go))\b/.test(bare)) {
+    return { intent: 'advice' };
+  }
+  if (/^why did (the|a|an) \w+/.test(bare)
+    || /\b(that was funny right|was that funny|knock knock)\b/.test(bare)
+    || (/\b(lol|lmao|lmfao|haha+)\b/.test(bare)
+      && bare.split(' ').length >= 5)) {
+    return { intent: 'funny' };
+  }
+  if (/^(so |ok so |bro |listen |wait )?(yesterday|last night|earlier today|this morning|one time|story time|long story|guess what happened|so i was|so we were|bro listen)\b/.test(bare)
+    || /\b(guess what happened|story time|long story but|u wont believe|you wont believe)\b/.test(bare)
+    || (/\bmy (cat|dog|phone|wifi|alarm|teacher|cousin|neighbor|neighbour)\b.*\b(knocked|died|fell|went down|looked at me|woke|gave up|borrowed|returned)\b/.test(bare)
+      && bare.split(' ').length >= 6)) {
+    return { intent: 'story' };
   }
   const opinionQ = bare.match(
     /(?:what (?:do|does) (?:u|you|yall) think (?:about|of)|thoughts on|opinion on|rate|how do you feel about)\s+(.+)$/);
@@ -1279,13 +2009,22 @@ function normalizeDiscourse(input, context) {
     pronoun: str(d.pronoun ?? subjectObj?.pronoun).toLowerCase() || null,
     number: str(d.number ?? subjectObj?.number).toLowerCase() || null,
     claim: cleanClaim(d.claim ?? d.proposition ?? inferred.claim ?? ''),
+    subtype: str(d.subtype ?? d.moveSubtype ?? inferred.subtype)
+      .toLowerCase() || null,
+    audience: str(d.audience ?? d.directedness?.audience
+      ?? context?.audience).toLowerCase() || null,
+    speakerStance: stanceValue(d.speakerStance
+      ?? context?.speakerStance ?? inferred.speakerStance),
+    targetName: str(d.targetName ?? d.relayTarget
+      ?? d.directedness?.addressedOtherName ?? inferred.targetName),
     stance: stanceValue(d.stance ?? d.opinion ?? context?.stance),
     mood,
     answer,
     answerBool: d.answerBool ?? d.verdict ?? d.truth ?? null,
     choice: str(d.choice ?? d.pick ?? d.selected),
-    options: Array.isArray(d.options) ? d.options.map(str).filter(Boolean)
-      : [],
+    options: Array.isArray(d.options) && d.options.length
+      ? d.options.map(str).filter(Boolean)
+      : (inferred.options ?? []),
     reason: str(d.reason ?? d.detail),
     aspect: str(d.aspect).toLowerCase(),
     directed: Boolean(d.directed ?? d.addressed ?? d.mentioned
@@ -1296,6 +2035,7 @@ function normalizeDiscourse(input, context) {
     category: str(d.category ?? d.domain).toLowerCase(),
     isQuestion: Boolean(d.isQuestion ?? /\?\s*$/.test(text)
       ?? d.questionType),
+    recentText: str(d.recentText ?? context?.recentText),
     hour: context?.hour != null && Number.isFinite(Number(context.hour))
       ? Number(context.hour)
       : context?.now instanceof Date ? context.now.getHours() : null
@@ -1329,8 +2069,21 @@ function lengthTarget(inputWords, act, persona, subtype = '') {
     ack: 2, answer: 40, react: 8, ask: 12, joke: 14,
     disagree: 16, support: 18, silence: 0
   };
-  const floors = { support: 4, disagree: 3, joke: 3, ask: 2 };
-  const cap = subtype.startsWith('opinion') ? 18 : (caps[act] ?? 14);
+  const floors = { support: 8, disagree: 3, joke: 3, ask: 2 };
+  if (subtype === 'advice') target = Math.max(target, 11);
+  // "prove it" is two words in, but a two-word defense is a shrug;
+  // debate/hypothetical moves earn a full line, teasing stays short.
+  if (/^(challenge|hypothetical|followup)-(defend|counter|evidence|play|self|why|pivot|reference)/.test(subtype)) {
+    target = Math.max(target, 8);
+  }
+  if (subtype.startsWith('tease-')) target = Math.min(target, 10);
+  if (subtype === 'story') target = Math.max(target, 8);
+  const cap = /^(challenge|hypothetical|followup)-/.test(subtype) ? 18
+    : subtype.startsWith('opinion') ? 18
+    : subtype === 'advice' ? 22
+    : subtype === 'story' ? 16
+    : subtype === 'funny' && inputWords >= 5 ? 14
+    : (caps[act] ?? 14);
   target = Math.min(target, cap);
   target = Math.max(target, floors[act] ?? 1);
   return target;
@@ -1370,6 +2123,7 @@ export function planResponse(discourseInput, context = {}) {
     topic: d.topic,
     claim: d.claim,
     speaker: d.speaker,
+    audience: d.audience,
     directed: d.directed,
     ambient,
     inputWords,
@@ -1492,7 +2246,130 @@ export function planResponse(discourseInput, context = {}) {
   }
 
   // --- social reads --------------------------------------------------
+  // Ambient room talk is not an invitation just because it has a
+  // take in it. Opinion/news/anger between other people used to
+  // join 100% of the time (only plain statements and laughs were
+  // gated) — a commentator on every human conversation. Each
+  // shape now earns its join chance; a question thrown to the
+  // room is the one ambient shape that actually invites a side.
+  const ambientPass = (chance, subtype) => {
+    if (!ambient || d.directed) return null;
+    return rng() < chance ? null
+      : plan('silence', subtype,
+        { reason: 'ambient room talk, no invitation to join' });
+  };
+  // --- discourse moves (child B) ----------------------------------
+  // Debate, teasing, hypotheticals, follow-ups, relays. Ambient
+  // joining is gated per shape: a group-addressed debate invites
+  // a side, flirting between other people does not invite a bot,
+  // a follow-up to someone else's thread mostly stays theirs.
+  if (d.intent === 'challenge') {
+    const gated = ambientPass(
+      d.audience === 'group' ? 0.65
+        : 0.3 + persona.energy * 0.35, 'ambient-challenge');
+    if (gated) return gated;
+    const stance = d.stance
+      ?? derivedStance(persona, d.topic || d.claim);
+    const sub = d.subtype ?? 'counterclaim';
+    if (sub === 'evidence') {
+      return plan('disagree', 'challenge-evidence',
+        { stance, valence: -0.4 });
+    }
+    if (sub === 'concede') {
+      // Mean/instigator bots hold; warm bots concede the fair
+      // part sometimes. Nobody just surrenders on demand.
+      return persona.mean >= 0.45 || rng() < 0.6
+        ? plan('disagree', 'challenge-hold',
+          { stance, valence: -0.4, parts: 1 })
+        : plan('react', 'challenge-concede',
+          { stance, valence: 0.3, parts: 1 });
+    }
+    if (['prove', 'probe', 'invite', 'motive'].includes(sub)
+        && !(sub === 'invite' && d.claim
+          && d.speakerStance != null
+          && Math.sign(d.speakerStance) !== Math.sign(stance)
+          && Math.abs(stance) >= 0.25)) {
+      return plan('disagree', 'challenge-defend',
+        { stance, valence: -0.3 });
+    }
+    // Counterclaim / motive / rebuttal: compare the speaker's
+    // stance on the topic with this bot's stable stance. Same
+    // side earns a concede/agree-add (real debaters do this);
+    // opposite sides counter; no strong side probes.
+    if (d.speakerStance != null && Math.abs(stance) >= 0.25
+        && Math.sign(d.speakerStance) === Math.sign(stance)) {
+      return plan('react', 'challenge-concede',
+        { stance, valence: 0.4, parts: 1 });
+    }
+    if (Math.abs(stance) < 0.22 && rng() < 0.4) {
+      return plan('ask', 'challenge-probe',
+        { stance, valence: -0.2, parts: 1 });
+    }
+    return plan('disagree', 'challenge-counter',
+      { stance: stance || -0.7, valence: -0.6 });
+  }
+  if (d.intent === 'tease') {
+    const gated = ambientPass(0.12, 'ambient-tease');
+    if (gated) return gated;
+    const sub = d.subtype ?? 'callout';
+    if (sub === 'boundary') {
+      return plan('joke', 'tease-boundary',
+        { mean: 0, valence: 0.5, parts: 1 });
+    }
+    return plan('joke', `tease-${sub}`,
+      { mean: Math.min(persona.mean, 0.55), valence: 1,
+        // Split thought, like a person double-texting the tease.
+        parts: rng() < 0.3 ? 2 : 1 });
+  }
+  if (d.intent === 'hypothetical') {
+    const gated = ambientPass(
+      d.audience === 'group' ? 0.6
+        : 0.35 + persona.energy * 0.3, 'ambient-hypothetical');
+    if (gated) return gated;
+    const sub = d.subtype ?? 'play';
+    if (sub === 'choice') {
+      let choice = d.choice;
+      if (!choice && d.options.length) {
+        const h = hashString(
+          `${persona.botId}|${d.options.join('|')}`);
+        choice = d.options[h % d.options.length];
+      }
+      if (choice) {
+        return plan('react', 'hypothetical-choice',
+          { choice, valence: 0.6, parts: 1 });
+      }
+      return plan('react', 'hypothetical-play', { valence: 0.6 });
+    }
+    if (sub === 'reassure') {
+      return plan('react', 'hypothetical-reassure',
+        { mean: 0, valence: 1, parts: 1 });
+    }
+    return plan('react', `hypothetical-${sub}`, { valence: 0.6 });
+  }
+  if (d.intent === 'followup') {
+    const gated = ambientPass(0.2, 'ambient-followup');
+    if (gated) return gated;
+    const sub = d.subtype ?? 'why';
+    const stance = d.stance
+      ?? derivedStance(persona, d.topic || d.claim);
+    if (sub === 'reference' && !d.topic) {
+      // "and him?" with nothing to resolve against: clarify like
+      // a person who lost the thread, never invent a referent.
+      return plan('ask', 'followup-reference',
+        { stance, valence: 0, parts: 1 });
+    }
+    return plan('react', `followup-${sub}`,
+      { stance, valence: sub === 'then' ? 0.5 : 0 });
+  }
+  if (d.intent === 'relay') {
+    const gated = ambientPass(0.25, 'ambient-relay');
+    if (gated) return gated;
+    return plan('joke', 'relay-deflect',
+      { mean: Math.min(persona.mean, 0.5), valence: 0.4, parts: 1 });
+  }
   if (d.intent === 'appearance') {
+    const gated = ambientPass(0.3, 'ambient-appearance');
+    if (gated) return gated;
     // "jan is ugly" gets a defense of jan, never a take template
     // built out of the insult. "am i ugly" gets reassurance.
     if (d.topic === 'you' || !d.topic) {
@@ -1502,11 +2379,25 @@ export function planResponse(discourseInput, context = {}) {
       { stance: 0.8, valence: 1, mean: Math.min(persona.mean, 0.5) });
   }
   if (d.intent === 'insult') {
+    // An insult aimed at someone else is human beef; piling in
+    // escalates it. Directed insults still clap back below.
+    const gated = ambientPass(0.15, 'ambient-insult');
+    if (gated) return gated;
     // Mean bots clap back, warm bots shrug it off. Never roast a
     // person who is venting — that path returned above.
     return persona.mean >= 0.45
       ? plan('disagree', 'clapback', { valence: -1 })
       : plan('react', 'shrug', { valence: 0, parts: 1 });
+  }
+  if (d.intent === 'advice') {
+    // A dilemma wants a lean about their situation (or the one
+    // deciding question), never an opinion template about a noun.
+    return plan('ask', 'advice',
+      { parts: 1, mean: 0, valence: 0, reason: 'advice: lean + deciding question' });
+  }
+  if (d.intent === 'story') {
+    return plan('react', 'story',
+      { parts: 1, mean: 0, valence: 1, reason: 'story: react to detail + follow up' });
   }
   if (d.intent === 'clarify') return plan('ask', 'clarify', { parts: 1 });
   if (d.intent === 'funny') {
@@ -1517,16 +2408,24 @@ export function planResponse(discourseInput, context = {}) {
     return plan('react', 'funny', { valence: 1, parts: 1 });
   }
   if (d.intent === 'news-good' || d.mood === 'hyped') {
+    const gated = ambientPass(0.3 + persona.energy * 0.3, 'ambient-news');
+    if (gated) return gated;
     return plan('react', 'news-good',
       { valence: 1, energy: Math.max(persona.energy, 0.65) });
   }
   if (d.intent === 'news-bad') {
+    const gated = ambientPass(0.25, 'ambient-news');
+    if (gated) return gated;
     return plan('react', 'news-bad', { valence: -1, mean: 0 });
   }
   if (d.intent === 'angry' || d.mood === 'angry') {
+    const gated = ambientPass(0.2, 'ambient-angry');
+    if (gated) return gated;
     return plan('react', 'angry-side', { valence: -1, mean: 0 });
   }
   if (d.intent === 'joke') {
+    const gated = ambientPass(0.3, 'ambient-joke');
+    if (gated) return gated;
     return plan('joke', persona.mean >= 0.6 ? 'mean' : 'tease',
       { valence: 1 });
   }
@@ -1535,6 +2434,9 @@ export function planResponse(discourseInput, context = {}) {
   if (['opinion', 'opinion-question'].includes(d.intent)) {
     const stance = d.stance ?? derivedStance(persona, d.topic || d.claim);
     const asked = d.intent === 'opinion-question';
+    const gated = ambientPass(
+      asked ? 0.55 : 0.15 + persona.energy * 0.35, 'ambient-opinion');
+    if (gated) return gated;
     if (Math.abs(stance) < 0.22 && !asked && d.claim) {
       // No strong side + a claim on the table: push back lightly
       // or ask, rather than mumbling a non-take.
@@ -1731,12 +2633,156 @@ function buildCandidates(plan, d, persona, rng = Math.random) {
     claim: d.claim,
     name: d.speaker || 'this one',
     choice: plan.choice || d.choice,
+    target: d.targetName || 'them',
     address: persona.address || pickAddress(persona),
-    article: articleFor(d.topic || 'that')
+    article: articleFor(d.topic || 'that'),
+    detail: detailOf(d.text, d.recentText)
+      || (DETAIL_NOUNS.includes(d.topic) ? d.topic : 'that')
   };
+  const situation = situationOf(d.text, d.recentText);
   const aspects = aspectList(d, subj);
   const expand = (bank) => expandTemplates(bank, slots, aspects);
   const { act, subtype } = plan;
+
+  // Discourse-move pools (child B). Persona bends the mix: dry /
+  // mean-girl / quiet bots deflect flirting, smooth archetypes
+  // return it; mean bots counter harder, warm bots concede more
+  // (planner already weighted that choice).
+  if (subtype?.startsWith('challenge-')
+      || subtype?.startsWith('tease-')
+      || subtype?.startsWith('hypothetical-')
+      || subtype?.startsWith('followup-')
+      || subtype === 'relay-deflect') {
+    const deflecty = ['dry', 'mean-girl', 'quiet-observer']
+      .includes(persona.archetype) || persona.mean >= 0.6;
+    let pool;
+    switch (subtype) {
+      case 'challenge-defend':
+        pool = [...expand(B.challengeDefend),
+          ...expand(B.followupReason)];
+        if (d.topic) {
+          pool.push(...opinionCandidates(plan, d, subj, slots,
+            aspects, rng, persona).slice(0, 80));
+        }
+        break;
+      case 'challenge-counter':
+        pool = [...expand(B.challengeCounter)];
+        if (persona.mean >= 0.4) pool.push(...B.disagreePlayful);
+        if (d.topic && d.speakerStance != null) {
+          pool.push(...opinionCandidates(
+            { ...plan, stance: plan.stance || -0.7 },
+            d, subj, slots, aspects, rng, persona).slice(0, 80));
+        }
+        break;
+      case 'challenge-evidence':
+        pool = [...expand(B.challengeEvidence),
+          ...expand(B.challengeDefend).slice(0, 6)];
+        break;
+      case 'challenge-concede':
+        pool = [...B.challengeConcede, ...B.ackAgree.slice(0, 10)];
+        break;
+      case 'challenge-hold':
+        pool = [...B.challengeHold,
+          ...expand(B.challengeCounter).slice(0, 5)];
+        break;
+      case 'challenge-probe':
+        pool = [...B.challengeProbe, ...expand(B.askClarify).slice(0, 8)];
+        break;
+      case 'tease-accept':
+        pool = [...B.teaseAccept,
+          ...(deflecty ? B.teaseDeflect : B.teaseReturn)];
+        break;
+      case 'tease-callout':
+        pool = [...B.teaseCallout,
+          ...(deflecty ? B.teaseDeflect : B.teaseReturn.slice(0, 6))];
+        break;
+      case 'tease-boundary':
+        pool = [...B.teaseBoundary];
+        break;
+      case 'hypothetical-play':
+        pool = [...expand(B.hypotheticalPlay)];
+        break;
+      case 'hypothetical-self':
+        pool = [...B.hypotheticalSelf];
+        break;
+      case 'hypothetical-choice':
+        pool = expand(B.hypotheticalChoice);
+        break;
+      case 'hypothetical-reassure':
+        pool = [...B.hypotheticalReassure];
+        break;
+      case 'followup-why':
+        pool = [...expand(B.followupReason),
+          ...expand(B.challengeDefend).slice(0, 6)];
+        break;
+      case 'followup-then':
+        pool = [...B.followupContinue];
+        break;
+      case 'followup-pivot': {
+        // "what about ranked tho" must name ranked back; opinion
+        // lines that never mention the topic read as non-answers.
+        const all = d.topic
+          ? opinionCandidates(plan, d, subj, slots, aspects,
+            rng, persona)
+          : [...expand(B.followupReference)];
+        const named = d.topic
+          ? all.filter((l) => l.toLowerCase()
+              .includes(d.topic.toLowerCase()))
+          : all;
+        pool = named.length >= 8 ? named : all;
+        break;
+      }
+      case 'followup-reference':
+        pool = d.topic
+          ? [...expand(B.followupReference)]
+          : ['wait, name them, same one we were talking about?',
+            'which one, say the name and i got you',
+            'him who, there are like five hims in this chat',
+            'wait, which one are we talking about now',
+            'the other one or the first one, i lost track',
+            'point at them, i need a name here',
+            'who, specifically, dont leave me guessing',
+            'that one from earlier or a new one'];
+        if (d.topic) {
+          pool.push(...opinionCandidates(plan, d, subj, slots,
+            aspects, rng, persona).slice(0, 40));
+        }
+        break;
+      case 'followup-check':
+        pool = [...B.followupCheck,
+          ...expand(B.followupReason).slice(0, 4)];
+        break;
+      default: // relay-deflect
+        pool = expand(B.relayDeflect);
+    }
+    if (plan.audience === 'group'
+        && (subtype.startsWith('challenge-')
+          || subtype.startsWith('hypothetical-'))) {
+      pool.push(...(subtype === 'challenge-concede'
+        ? B.groupJoin.slice(2)
+        : [B.groupJoin[0], B.groupJoin[1], B.groupJoin[5],
+          B.groupJoin[6], B.groupJoin[7]]));
+    }
+    // Reaction-first variants: humans react, then think. A
+    // minority of candidates get a short reaction opener so the
+    // pool is not all complete little sentences.
+    if (/^(challenge|tease|hypothetical)-/.test(subtype)
+        && !['tease-boundary', 'hypothetical-reassure',
+          'challenge-concede'].includes(subtype)) {
+      const openers = ['nah, ', 'wait, ', 'ok ', 'lol ', 'oh '];
+      const variants = [];
+      for (const line of pool) {
+        if (/^(nah|wait|ok|lol|oh|yeah|ugh|fine|easy|simple|because)\b/.test(line)) continue;
+        const h = hashString(`${persona.botId}|${line}`) % 3;
+        if (h === 0) {
+          variants.push(openers[
+            hashString(line) % openers.length] + line);
+        }
+      }
+      pool.push(...variants);
+    }
+    return pool;
+  }
 
   if (act === 'ack') return ackCandidates(subtype, persona, d);
   if (act === 'answer') {
@@ -1763,11 +2809,26 @@ function buildCandidates(plan, d, persona, rng = Math.random) {
   if (act === 'support') {
     if (subtype === 'crisis') return [...B.supportSerious];
     if (subtype === 'reassure') return [...B.reassure];
-    if (subtype === 'vent') return [...B.supportVent, ...B.supportSad.slice(0, 8)];
-    if (subtype === 'stress') return [...B.supportStress, ...B.supportSad.slice(0, 6)];
-    return [...B.supportSad];
+    // Specific before generic: name the boss/exam/rent/dog and
+    // ask the follow-up that fits it. Generic lines stay in the
+    // pool for anti-repeat depth; relevance scoring prefers the
+    // situation lines (they share content words with the vent).
+    const specific = situation ? [...situation.support] : [];
+    if (subtype === 'vent') {
+      return [...specific, ...B.supportVent, ...B.supportSad.slice(0, 8)];
+    }
+    if (subtype === 'stress') {
+      return [...specific, ...B.supportStress, ...B.supportSad.slice(0, 6)];
+    }
+    return [...specific, ...B.supportSad];
   }
   if (act === 'ask') {
+    if (subtype === 'advice') {
+      const specific = situation ? [...situation.advice] : [];
+      const detailLines = slots.detail !== 'that'
+        ? expand(B.adviceDetail) : [];
+      return [...specific, ...detailLines, ...B.adviceGeneric];
+    }
     if (subtype === 'clarify') return expand(B.askClarify);
     if (subtype === 'opinion') return expand(B.askOpinion);
     if (subtype === 'choice') return expand(B.askChoice);
@@ -1806,9 +2867,24 @@ function buildCandidates(plan, d, persona, rng = Math.random) {
   if (subtype?.startsWith('opinion')) {
     return opinionCandidates(plan, d, subj, slots, aspects, rng, persona);
   }
-  if (subtype === 'funny') return [...B.reactFunny];
+  if (subtype === 'funny') {
+    // Joke with content: laugh at the detail. Bare laughter
+    // (short input) keeps the short reaction pool.
+    return slots.detail !== 'that'
+        && (wordCount(d.text) >= 5 || d.recentText)
+      ? [...expand(B.jokeDetail), ...B.reactFunny]
+      : [...B.reactFunny];
+  }
+  if (subtype === 'story') {
+    return slots.detail !== 'that'
+      ? [...expand(B.storyDetail), ...B.storyReact]
+      : [...B.storyReact];
+  }
   if (subtype === 'news-good') return [...B.reactHype, ...B.reactNewsGood];
-  if (subtype === 'news-bad') return [...B.reactNewsBad];
+  if (subtype === 'news-bad') {
+    return [...(situation ? situation.support : []),
+      ...B.reactNewsBad];
+  }
   if (subtype === 'angry-side') return [...B.reactAngrySide];
   if (subtype === 'shrug') return [...SHRUG_LINES];
   if (subtype === 'mixed') {
@@ -1836,7 +2912,12 @@ function surfaceVariants(candidates, plan, persona) {
   for (const raw of candidates) {
     let line = str(raw).replace(/\s+/g, ' ');
     if (!line || /\{[a-z]+\}/i.test(line)) continue;
-    if (persona.typing === 'proper-ish') {
+    // Casual moves stay lowercase fragments even for proper-ish
+    // personas: capital + period is the essay voice in a debate,
+    // a tease or a what-if.
+    const casualMove = /^(challenge|tease|hypothetical|followup)-/
+      .test(plan.subtype ?? '') || plan.subtype === 'relay-deflect';
+    if (persona.typing === 'proper-ish' && !casualMove) {
       line = line.charAt(0).toUpperCase() + line.slice(1);
       if (wordCount(line) > 3 && !/[.!?]$/.test(line)) line += '.';
     }
@@ -1926,6 +3007,19 @@ export function composeReply(planInput, discourseInput, context = {}) {
   }
 
   const recent = recentFingerprints(ctx, d.topic);
+  // Relevance anchor for vent/joke/advice/story: candidates that
+  // actually name the user's detail (boss/exam/cat/coupon...)
+  // outrank generic lines. Scoped to those acts so opinion/fact
+  // selection is untouched.
+  const relevanceActs = plan.act === 'support'
+    || (plan.act === 'ask' && plan.subtype === 'advice')
+    || (plan.act === 'react'
+      && ['funny', 'story', 'news-bad'].includes(plan.subtype));
+  const anchorWords = relevanceActs
+    ? new Set(`${d.text} ${d.recentText ?? ''}`.toLowerCase()
+      .replace(/[^a-z0-9\s]/g, ' ').split(/\s+/)
+      .filter((w) => w.length > 2 && !/^(that|him|her|you|the|and|for|was|are|has|had|his|she|who|how|why|all|any|got|get|one|two|out|off|not|but|can|did|say|see|way|day|now|too|own|old|new|big|few|per|via|yes|yet|run|let|put|set|try|ask|end|far|few|this|with|have|been|just|like|what|when|then|than|them|they|your|yours|about|really|actually|because|today|yesterday|tomorrow|still|again|every|thing|stuff|going|gonna|wanna|would|could|should|funny|right|honestly|bad|time|keep|dont|cant|wont|isnt|didnt|hasnt|havent)$/.test(w)))
+    : new Set();
   const pool = surfaceVariants(
     buildCandidates(plan, d, persona, rng), plan, persona);
 
@@ -1956,7 +3050,19 @@ export function composeReply(planInput, discourseInput, context = {}) {
       && recent.skeletons.has(skeleton)) continue;
     const target = plan.targetWords ?? 6;
     let score = -Math.abs(words - target) * 1.1
-      + rng() * 5 - slang * 0.4;
+      + rng() * (anchorWords.size ? 2 : 5) - slang * 0.4;
+    if (anchorWords.size) {
+      const shared = new Set(fingerprintLine(line).split(' ')
+        .filter((w) => anchorWords.has(w))).size;
+      score += Math.min(15, shared * 5);
+      // Zero overlap with what they actually said = generic
+      // filler ("keep going, i got time" to a car vent). Bury it
+      // whenever a detail-anchored candidate exists.
+      if (shared === 0 && anchorWords.size >= 2) score -= 5;
+      // A follow-up question keeps vent/story/advice threads
+      // alive instead of closing them with a flat reaction.
+      if (line.includes('?')) score += 1.5;
+    }
     if (persona.typing === 'terse') score -= words * 0.35;
     if (persona.length === 'long') score += words * 0.12;
     if (plan.act === 'support' && words >= 4) score += 0.6;
@@ -1990,10 +3096,18 @@ export function composeReply(planInput, discourseInput, context = {}) {
   const wantParts = ['ack', 'answer'].includes(plan.act)
     ? 1 : Math.min(2, Math.max(1, plan.parts ?? 1));
   if (wantParts === 2) {
-    const followups = shuffled(rng,
-      plan.act === 'support'
-        ? FRAGMENT_BANKS.supportFollowup
-        : FRAGMENT_BANKS.followupPart);
+    const secondBank = plan.act === 'support'
+      ? FRAGMENT_BANKS.supportFollowup
+      : /^tease-/.test(plan.subtype ?? '')
+        ? FRAGMENT_BANKS.teaseCallout
+        : /^hypothetical-/.test(plan.subtype ?? '')
+          ? ['think about it', 'picture it', 'imagine the group chat',
+            'no but actually picture that', 'tell me im wrong']
+          : /^followup-/.test(plan.subtype ?? '')
+            ? ['thats the whole thing', 'anyway', 'u know what i mean',
+              'thats just how it is']
+            : FRAGMENT_BANKS.followupPart;
+    const followups = shuffled(rng, secondBank);
     const second = followups.find((f) => !isBannedLine(f)
       && !recent.exact.has(fingerprintLine(f))
       && fingerprintLine(f) !== fingerprintLine(winner));
