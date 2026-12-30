@@ -236,10 +236,14 @@ test('promptGuildOwner DMs owner once, falls back to system channel', async () =
     ownerProfile: { id: '763299524789141525', username: 'jiah', avatarUrl: null }
   });
   assert.deepEqual(first, { prompted: true, via: 'dm' });
-  // One DM: setup text + access embed/buttons (vanitys style).
-  assert.match(dms[0].content, /!setup/);
-  assert.match(dms[0].content, /console\.groq\.com\/keys/);
+  // One DM: sleek setup embed only, no text wall.
+  assert.equal(dms[0].content, undefined);
   const promptJson = JSON.stringify(dms[0]);
+  assert.match(promptJson, /!setup/);
+  assert.match(promptJson, /!help/);
+  assert.match(promptJson, /console\.groq\.com\/keys/);
+  assert.match(promptJson, /\/aikey set/);
+  assert.ok(promptJson.length < 2000, promptJson);
   assert.match(promptJson, /Discord Account/);
   assert.match(promptJson, /Add Friend/);
   assert.match(promptJson, /discord\.gg\/uhh/);

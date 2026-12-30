@@ -145,27 +145,21 @@ export function accessEmbedData({
   });
   fields.push({
     name: 'Access',
-    value: 'add the owner and ask for access'
+    value: 'add the owner, ask for access'
       + `${guildName ? ` for **${guildName}**` : ''}`
-      + ' — once approved, add the bot below and the rest of '
-      + 'the army follows.'
+      + ', then re-add the bot once approved.'
   });
-  if (status === 'pending') {
+  if (status === 'pending' || status === 'denied') {
     fields.push({
       name: 'Status',
-      value: 'this server is waiting on approval — '
-        + 'the bots stay quiet until the owner says yes.'
-    });
-  } else if (status === 'denied') {
-    fields.push({
-      name: 'Status',
-      value: 'this server was not approved. '
-        + 'talk to the owner if that should change.'
+      value: status === 'pending'
+        ? 'not approved yet — the bots leave until the owner says yes.'
+        : 'not approved. talk to the owner if that should change.'
     });
   }
   return {
     title: 'get the jarvis army',
-    description: 'the army only moves into approved servers.',
+    description: 'approved servers only.',
     fields
   };
 }
@@ -264,6 +258,59 @@ export function accessPayload({
   return payload;
 }
 
+// Sleek one-time setup DM for an approved server's owner: a
+// few lines in one bleed embed, no wall of text. Buttons carry
+// the profile/server links; the fields carry setup + key steps.
+export function setupEmbedData({
+  guildName = null, prefix = '!', ownerId = null,
+  ownerUsername = null
+} = {}) {
+  const username = cleanUsername(ownerUsername);
+  const id = isClientId(ownerId) ? String(ownerId) : runtime.ownerId;
+  const fields = [
+    {
+      name: 'Setup',
+      value: `\`${prefix}setup\` — setup steps · \`${prefix}help\` — all commands`
+    },
+    {
+      name: 'Advanced speak (optional, free)',
+      value: '1) free key: console.groq.com/keys\n'
+        + '2) run /aikey set, paste it in the private box'
+    }
+  ];
+  if (id) {
+    fields.push({
+      name: 'Discord Account',
+      value: `${username ? `@${username} — ` : ''}`
+        + `[Add Friend](${userProfileUrl(id)})`
+    });
+  }
+  return {
+    title: 'jarvis army is in',
+    description: guildName
+      ? `the bots just joined **${guildName}** and work out of the box.`
+      : 'the bots just joined your server and work out of the box.',
+    fields
+  };
+}
+
+export function setupPayload({
+  owner = null, ownerId = null, ownerUsername = null,
+  motherClientId = null, guildName = null, prefix = '!',
+  serverInviteUrl = null, builders = {}, forceClassic = false
+} = {}) {
+  const id = ownerId ?? owner?.id ?? runtime.ownerId;
+  const row = accessButtons({
+    ownerId: id, motherClientId, serverInviteUrl, builders
+  });
+  return bleedPayload(
+    setupEmbedData({
+      guildName, prefix, ownerId: id,
+      ownerUsername: ownerUsername ?? owner?.username
+    }),
+    { builders, components: row ? [row] : [], forceClassic });
+}
+
 // Plain-text fallback (DMs where embeds/buttons failed, logs).
 export function accessText({
   ownerId = null, ownerUsername = null, motherClientId = null,
@@ -282,7 +329,7 @@ export function accessText({
     ? String(motherClientId) : runtime.motherClientId;
   if (motherId) lines.push(`Add the bot: ${motherInviteUrl(motherId)}`);
   if (status === 'pending') {
-    lines.push('this server is waiting on approval — the bots stay quiet until then.');
+    lines.push('not approved yet — the bots leave until the owner says yes.');
   }
   return lines.join('\n');
 }

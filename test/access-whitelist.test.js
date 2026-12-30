@@ -17,7 +17,7 @@ const { config, DEFAULT_OWNER_ID } = await import('../src/core.js');
 const { isAccessAsk, detectIntent } = await import('../src/intent.js');
 const {
   accessButtons, accessEmbedData, accessPayload, accessText,
-  resetAccessRuntime, setAccessRuntime
+  resetAccessRuntime, setAccessRuntime, setupEmbedData, setupPayload
 } = await import('../src/access.js');
 const {
   ARMY_PERMISSIONS, MOTHER_PERMISSIONS, armyInviteUrl,
@@ -25,9 +25,10 @@ const {
 } = await import('../src/invite.js');
 const {
   autoLeaveDue, ensureWhitelistState, formatWhitelistList,
-  guildApproved, markAutoLeft, migrateWhitelist,
-  parseWhitelistCommand, registerGuildJoin, removeWhitelist,
-  setWhitelistConfig, setWhitelistStatus, whitelistStatus
+  guildApproved, instantLeaveApplies, leaveDmDue, markAutoLeft,
+  markLeaveDm, migrateWhitelist, parseWhitelistCommand,
+  registerGuildJoin, removeWhitelist, setWhitelistConfig,
+  setWhitelistStatus, whitelistStatus
 } = await import('../src/whitelist.js');
 const { textGate, voiceGate } = await import('../src/v3.js');
 const {
@@ -315,11 +316,12 @@ test('whitelist migration: existing guilds approved, new pending', () => {
   assert.equal(guildApproved(state, G4), false);
 });
 
-test('whitelist auto-leave: off by default, grace + config', () => {
+test('whitelist auto-leave: grace path when instant leave is off', () => {
   const state = {};
+  setWhitelistConfig(state, { instantLeave: false });
   registerGuildJoin(state, { id: G1, name: 'pending', ownerId: G2 },
     { botOwnerId: OWNER, now: 0 });
-  assert.deepEqual(autoLeaveDue(state, 10 ** 13), []); // default OFF
+  assert.deepEqual(autoLeaveDue(state, 10 ** 13), []); // grace OFF
   setWhitelistConfig(state, { autoLeave: true, graceHours: 24 });
   assert.deepEqual(autoLeaveDue(state, 23 * 3600_000), []);
   const due = autoLeaveDue(state, 24 * 3600_000);
@@ -440,7 +442,7 @@ test('dashboard: servers/invite pages, sanitize, actions, patch', async () => {
   assert.equal(patch.ok, true);
   await adapter.updateSettings(patch.patch);
   assert.deepEqual(state.whitelistConfig,
-    { autoLeave: true, graceHours: 48 });
+    { instantLeave: true, autoLeave: true, graceHours: 48 });
   assert.equal(validateSettingsPatch({
     whitelistConfig: { graceHours: 0 }
   }).ok, false);
@@ -460,6 +462,136 @@ test('wiring: chat gate, access plan, join registration', () => {
   assert.match(index, /setAccessRuntime\(/);
   const army = read('army.js');
   assert.match(army, /registerGuildJoin\(state, guild/);
+  // Instant leave wiring: mother DM-then-leave, army leaves too.
+  assert.match(index, /leaveUnapprovedGuild/);
+  assert.match(index, /result\.leave/);
+  assert.match(army, /result\.leave && guild\.leave/);
+  assert.match(army, /leaveDmDue/);
+  const dash = read('dashboard.js');
+  assert.match(dash, /Pre-approve by server ID/);
+  assert.match(dash, /instantLeave/);
   // Bot-visible access copy never names internal tooling.
   assert.doesNotMatch(read('access.js'), /dashboard/i);
+});
+
+test('instant leave: default on, join attempts recorded, DM throttled', () => {
+  const state = {};
+  // Legacy persisted config without the field still defaults ON.
+  state.whitelistConfig = { autoLeave: false, graceHours: 24 };
+  ensureWhitelistState(state);
+  assert.equal(state.whitelistConfig.instantLeave, true);
+  assert.equal(instantLeaveApplies(state, 'pending'), true);
+  assert.equal(instantLeaveApplies(state, 'approved'), false);
+
+  const first = registerGuildJoin(state,
+    { id: G1, name: 'new srv', ownerId: G2 },
+    { botOwnerId: OWNER, now: 1000, source: 'mother-join' });
+  assert.equal(first.status, 'pending');
+  assert.equal(first.leave, true);
+  assert.equal(first.entry.joins, 1);
+  // Army seeing the same join a second later: still leave, but
+  // not a second attempt.
+  const army = registerGuildJoin(state,
+    { id: G1, name: 'new srv', ownerId: G2 },
+    { botOwnerId: OWNER, now: 2000, source: 'army-join' });
+  assert.equal(army.leave, true);
+  assert.equal(army.entry.joins, 1);
+  // DM claim + leave marking, audit once.
+  assert.equal(leaveDmDue(state, G1, 2000), true);
+  markLeaveDm(state, G1, 2000);
+  assert.equal(leaveDmDue(state, G1, 3000), false);
+  assert.equal(leaveDmDue(state, G1, 2000 + 3600_000), true);
+  assert.equal(markAutoLeft(state, G1, 2500, 'instant-leave'), true);
+  assert.equal(markAutoLeft(state, G1, 2600, 'instant-leave'), false);
+  assert.equal(state.whitelistAudit
+    .filter((e) => e.action === 'instant-leave').length, 1);
+  assert.deepEqual(autoLeaveDue(state, 3000), []); // already left
+
+  // Rejoin an hour later: another attempt, leave again, pending
+  // record intact for approval.
+  const again = registerGuildJoin(state,
+    { id: G1, name: 'new srv', ownerId: G2 },
+    { botOwnerId: OWNER, now: 1000 + 3600_000, source: 'mother-join' });
+  assert.equal(again.leave, true);
+  assert.equal(again.entry.joins, 2);
+  assert.equal(again.entry.leftAt, undefined);
+  assert.equal(autoLeaveDue(state, 1000 + 3600_000).length, 1);
+  assert.match(formatWhitelistList(state)[0], /2 join attempts/);
+
+  // Toggle off: pending sits silent, no leave.
+  setWhitelistConfig(state, { instantLeave: false });
+  const off = registerGuildJoin(state,
+    { id: G3, name: 'quiet srv', ownerId: G2 },
+    { botOwnerId: OWNER, now: 5000, source: 'mother-join' });
+  assert.equal(off.leave, false);
+  assert.deepEqual(autoLeaveDue(state, 10 ** 13), []);
+});
+
+test('pre-approve by guild id: rejoin sticks, owner guild unaffected', async () => {
+  const state = { channels: {}, guilds: {} };
+  const store = {
+    all: () => [], byId: () => null, update: () => {}
+  };
+  const adapter = createDashboardAdapter({
+    state, store, liveIds: () => new Set(),
+    directory: () => [],
+    motherInfo: () => ({ clientId: MOTHER_ID, online: true }),
+    ownerInfo: () => ({ id: OWNER, username: 'jiah' }),
+    save: () => {}, refresh: () => {}
+  });
+  // Guild never seen: approve = pre-approval, audit says so.
+  const pre = await adapter.performAction(
+    'whitelistApprove', { guildId: G1 });
+  assert.equal(pre.ok, true);
+  assert.equal(pre.data.status, 'approved');
+  assert.equal(state.whitelistAudit.at(-1).action, 'pre-approve');
+  // Join after pre-approval: stays, no leave, gate passes.
+  const joined = registerGuildJoin(state,
+    { id: G1, name: 'pre srv', ownerId: G2 },
+    { botOwnerId: OWNER, now: 1000, source: 'mother-join' });
+  assert.equal(joined.status, 'approved');
+  assert.equal(joined.leave, false);
+  assert.equal(guildApproved(state, G1), true);
+  // Approving a pending attempt keeps its join history.
+  registerGuildJoin(state, { id: G3, name: 'tried', ownerId: G2 },
+    { botOwnerId: OWNER, now: 1000, source: 'mother-join' });
+  markAutoLeft(state, G3, 1100, 'instant-leave');
+  await adapter.performAction('whitelistApprove', { guildId: G3 });
+  assert.equal(state.serverWhitelist[G3].joins, 1);
+  const rejoin = registerGuildJoin(state,
+    { id: G3, name: 'tried', ownerId: G2 },
+    { botOwnerId: OWNER, now: 2000, source: 'mother-join' });
+  assert.equal(rejoin.leave, false);
+  // Owner's own guild auto-approves and never leaves.
+  const own = registerGuildJoin(state,
+    { id: G2, name: 'mine', ownerId: OWNER },
+    { botOwnerId: OWNER, now: 3000, source: 'mother-join' });
+  assert.equal(own.status, 'approved');
+  assert.equal(own.leave, false);
+});
+
+test('setup DM embed is sleek: few lines, setup/help/key/profile', () => {
+  const data = setupEmbedData({
+    guildName: 'cool server', prefix: '!',
+    ownerId: OWNER, ownerUsername: 'jiah'
+  });
+  const text = [data.title, data.description,
+    ...data.fields.flatMap((f) => [f.name, f.value])].join('\n');
+  assert.ok(data.fields.length <= 3);
+  assert.ok(text.split('\n').length <= 9, text);
+  assert.ok(text.length < 500, text);
+  assert.match(text, /!setup/);
+  assert.match(text, /!help/);
+  assert.match(text, /console\.groq\.com\/keys/);
+  assert.match(text, /\/aikey set/);
+  assert.match(text, /Add Friend/);
+  const payload = setupPayload({
+    ownerId: OWNER, ownerUsername: 'jiah',
+    motherClientId: MOTHER_ID, guildName: 'cool server',
+    forceClassic: true
+  });
+  const json = JSON.stringify(payload);
+  assert.match(json, /Discord Acc/);
+  assert.match(json, /Join Discord/);
+  assert.doesNotMatch(json, /dashboard/i);
 });

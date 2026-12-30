@@ -309,7 +309,8 @@ export const SETTINGS_SCHEMA = Object.freeze({
   }),
   receipts: Object.freeze({ clearAll: vClearAll }),
   whitelistConfig: Object.freeze({
-    autoLeave: vBool, graceHours: vInt(1, 24 * 30)
+    instantLeave: vBool, autoLeave: vBool,
+    graceHours: vInt(1, 24 * 30)
   }),
   bot: Object.freeze({
     enabled: vBool, listener: vBool, schedule: vSchedule,
@@ -652,7 +653,7 @@ export function sanitizeSettings(raw) {
       army: [], armyPermissions: []
     },
     whitelist: {
-      config: { autoLeave: false, graceHours: 24 },
+      config: { instantLeave: true, autoLeave: false, graceHours: 24 },
       migratedAt: null,
       summary: { approved: 0, pending: 0, denied: 0 },
       servers: [], audit: []
@@ -945,7 +946,7 @@ export function sanitizeSettings(raw) {
   if (isObj(src.whitelist)) {
     const wl = src.whitelist;
     out.whitelist.config = {
-      autoLeave: false, graceHours: 24,
+      instantLeave: true, autoLeave: false, graceHours: 24,
       ...sanitizeSection(SETTINGS_SCHEMA.whitelistConfig, wl.config)
     };
     out.whitelist.migratedAt = cleanCount(wl.migratedAt,
@@ -976,7 +977,9 @@ export function sanitizeSettings(raw) {
           .includes(s.status) ? s.status : 'unknown',
         at: cleanCount(s.at, 4_102_444_800_000),
         by: cleanString(s.by, 64),
-        leftAt: cleanCount(s.leftAt, 4_102_444_800_000)
+        leftAt: cleanCount(s.leftAt, 4_102_444_800_000),
+        joins: cleanCount(s.joins) ?? 0,
+        lastJoinAt: cleanCount(s.lastJoinAt, 4_102_444_800_000)
       }));
     out.whitelist.audit = (Array.isArray(wl.audit) ? wl.audit : [])
       .slice(0, 50).filter(isObj)
@@ -4523,9 +4526,10 @@ function pageServers(main) {
   var servers = wl.servers || [];
   var head = card('servers-head');
   head.appendChild(cardHead('Server access',
-    'New servers start pending and the bots stay silent there '
-    + 'until you approve them. Servers the army was already in '
-    + 'were approved automatically. Your own servers always pass.'));
+    'Unapproved servers lose the bots instantly (owner gets the '
+    + 'access DM first) and stay pending here until you approve '
+    + 'them. Pre-approve a server ID below so a join sticks. '
+    + 'Your own servers always pass.'));
   var counts = el('div', 'btn-row');
   counts.appendChild(badge((summary.pending || 0) + ' pending',
     summary.pending ? 'amber' : ''));
@@ -4563,6 +4567,7 @@ function pageServers(main) {
       : 'bots not in this server');
     if (srv.at) bits.push('since ' + fmtDateTime(new Date(srv.at).toISOString()));
     if (srv.by) bits.push('by ' + srv.by);
+    if (srv.joins > 1) bits.push(srv.joins + ' join attempts');
     if (srv.leftAt) bits.push('bots left');
     grow.appendChild(el('div', 'row-desc', bits.join(' \\u00b7 ')));
     grow.appendChild(el('div', 'row-desc', srv.guildId));
@@ -4608,13 +4613,39 @@ function pageServers(main) {
       'When a bot joins a server it shows up here for approval.'));
   }
 
+  var pre = card('servers-preapprove');
+  pre.appendChild(cardHead('Pre-approve by server ID',
+    'Approve a server before the bots join — the join sticks '
+    + 'instead of instant-leaving.'));
+  var preRow = el('div', 'btn-row');
+  var preInput = textInput('Server ID (17-19 digits)');
+  preInput.inputMode = 'numeric';
+  preRow.appendChild(preInput);
+  preRow.appendChild(btn('Pre-approve', 'primary small', function () {
+    var gid = String(preInput.value || '').trim();
+    if (!/^\\d{5,25}$/.test(gid)) {
+      toast('Enter a valid server ID', true);
+      return;
+    }
+    act('whitelistApprove', { guildId: gid },
+      { successMsg: 'Pre-approved ' + gid });
+  }, 'shield'));
+  pre.appendChild(preRow);
+  main.appendChild(pre);
+
   var leave = card('servers-autoleave');
-  leave.appendChild(cardHead('Auto-leave',
-    'Off by default. When on, bots leave pending/denied servers '
-    + 'after the grace period. The server owner gets the access '
-    + 'instructions by DM first.'));
+  leave.appendChild(cardHead('Instant leave',
+    'On by default. Bots DM the server owner the access '
+    + 'instructions, then leave unapproved servers immediately. '
+    + 'Turn off to let them sit silent, with optional '
+    + 'grace-period auto-leave below.'));
+  leave.appendChild(toggleRow('Leave unapproved servers instantly',
+    'DM the owner first, then every bot leaves',
+    cfg.instantLeave !== false, function (v) {
+      save({ whitelistConfig: { instantLeave: v } });
+    }));
   leave.appendChild(toggleRow('Auto-leave unapproved servers',
-    'Leave after the grace period below',
+    'Only when instant leave is off: leave after the grace period',
     cfg.autoLeave === true, function (v) {
       save({ whitelistConfig: { autoLeave: v } });
     }));

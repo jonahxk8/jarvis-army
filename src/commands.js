@@ -99,7 +99,7 @@ import { normalizeRagebait } from './ragebait.js';
 import { forgetReceipts, receiptsFor } from './receipts.js';
 import { formatLogs, logEvent, recentLogs } from './logging.js';
 import {
-  accessPayload, fetchOwnerProfile
+  accessPayload, fetchOwnerProfile, setupPayload
 } from './access.js';
 import {
   formatWhitelistList, guildApproved, parseWhitelistCommand,
@@ -315,33 +315,23 @@ export function adminHelpText(prefix = config.prefix) {
   ].join('\n');
 }
 
+// Sleek fallback text for the one-time owner DM (the embed in
+// access.js setupPayload/accessPayload is what normally sends).
 export function ownerPromptText(guildName = null, prefix = config.prefix,
   { status = null } = {}) {
-  const joined = `hey — the jarvis army just joined${guildName ? ` **${guildName}**` : ' your server'}.`;
+  const joined = `jarvis army just joined${guildName ? ` **${guildName}**` : ' your server'}.`;
   if (status === 'pending' || status === 'denied') {
-    // Access flow first: the bots stay silent until the bot
-    // owner approves this server. Buttons ride below this text.
     return [
       joined,
-      status === 'pending'
-        ? 'one step before they wake up: this server needs approval from the bot owner. the bots stay quiet until then.'
-        : 'this server was not approved, so the bots will stay quiet here.',
-      'add the owner with the button below and ask for access'
-        + `${guildName ? ` for **${guildName}**` : ''} — once approved, `
-        + 'the army hangs out in chat and voice, answers when people '
-        + 'say their name (or `jarvis`), and roasts on request. free.',
-      `${prefix}setup prompt off if you don't want this message again.`
+      'not approved yet, so the bots leave — add the owner below, '
+        + 'ask for access, then re-add the bot.'
     ].join('\n');
   }
   return [
     joined,
-    'the bots hang out in chat and voice, answer when people say their name (or `jarvis`), join conversations, and roast on request. they work out of the box, free.',
-    `quick setup (server owner/admin): ${prefix}setup`,
-    `all commands: ${prefix}help`,
-    'want smarter replies? add a free AI key for advanced speak:',
-    '1) console.groq.com/keys — sign in, create a key, copy it (optional backup: aistudio.google.com/apikey)',
-    '2) in your server run /aikey set and paste it in the private box — never paste a key in chat',
-    `${prefix}setup prompt off if you don't want this message again.`
+    `${prefix}setup — setup steps · ${prefix}help — all commands`,
+    'advanced speak (optional, free): console.groq.com/keys, '
+      + 'then /aikey set and paste the key in the private box.'
   ].join('\n');
 }
 
@@ -400,25 +390,30 @@ export async function promptGuildOwner(guild, deps = {}) {
   const status = deps.status ?? whitelistStatus(state, guild.id);
   const text = ownerPromptText(guild.name ?? null,
     deps.prefix ?? config.prefix, { status });
-  // Access embed + buttons ride in the same message: bot owner
-  // username/avatar fetched at runtime, profile + mother invite
-  // link buttons. Any failure degrades to the plain text.
+  // One sleek bleed embed, no text wall: approved servers get
+  // the setup embed, pending/denied the access embed. Bot owner
+  // username fetched at runtime; buttons carry the links. Any
+  // failure degrades to the short plain text.
   let payload = text;
   try {
     const botOwnerId = deps.botOwnerId ?? config.ownerId;
     const profile = deps.ownerProfile
       ?? await (deps.fetchOwnerProfile ?? fetchOwnerProfile)(
         guild.client ?? null, botOwnerId).catch(() => null);
+    const common = {
+      owner: profile, ownerId: botOwnerId,
+      motherClientId: deps.motherClientId
+        ?? guild.client?.user?.id ?? null,
+      guildName: guild.name ?? null,
+      builders: deps.builders ?? UI_BUILDERS,
+      forceClassic: true
+    };
     payload = {
-      content: text,
-      ...accessPayload({
-        owner: profile, ownerId: botOwnerId,
-        motherClientId: deps.motherClientId
-          ?? guild.client?.user?.id ?? null,
-        status, guildName: guild.name ?? null,
-        builders: deps.builders ?? UI_BUILDERS,
-        forceClassic: true
-      }),
+      ...(status === 'pending' || status === 'denied'
+        ? accessPayload({ ...common, status })
+        : setupPayload({
+          ...common, prefix: deps.prefix ?? config.prefix
+        })),
       allowedMentions: { parse: [] }
     };
   } catch { payload = text; }

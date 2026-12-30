@@ -12,7 +12,10 @@ import {
   contextStore, handleMemberJoin, onMessage as chatMessage, setResponderPool
 } from './chat.js';
 import { saveState, state } from './state.js';
-import { registerGuildJoin } from './whitelist.js';
+import {
+  leaveDmDue, markAutoLeft, markLeaveDm, registerGuildJoin
+} from './whitelist.js';
+import { accessPayload } from './access.js';
 import { logEvent } from './logging.js';
 import { systemEnabled, voiceGate } from './v3.js';
 import { listGroups } from './config.js';
@@ -246,9 +249,10 @@ export async function spawn(rec, retries = 3) {
       });
       // Joined a new guild: capture whatever nickname it has
       // there, and register server access — a guild no bot has
-      // been approved for starts pending (silent) until the bot
-      // owner approves it. Mother's join prompt carries the
-      // access flow; army joins just register.
+      // been approved for starts pending until the bot owner
+      // approves it. Instant leave (default on): this bot
+      // leaves at once; mother DMs the guild owner the access
+      // flow and leaves too. Approved/pre-approved guilds stay.
       client.on(Events.GuildCreate, (guild) => {
         refreshBotIdentity(client, rec, { guildId: guild.id });
         try {
@@ -261,6 +265,35 @@ export async function spawn(rec, retries = 3) {
               bot: rec.label,
               detail: `guild ${guild.id} via army join`
             });
+          }
+          if (result.leave && guild.leave) {
+            // Access DM to the guild owner before leaving
+            // (claimed via the shared throttle so mother + army
+            // never double-DM; covers army-only guilds).
+            const dm = leaveDmDue(state, guild.id)
+              ? (markLeaveDm(state, guild.id), saveState(),
+                client.users.fetch(guild.ownerId)
+                  .then((owner) => owner?.send({
+                    ...accessPayload({
+                      ownerId: config.ownerId, status: result.status,
+                      guildName: guild.name ?? null,
+                      forceClassic: true
+                    }),
+                    allowedMentions: { parse: [] }
+                  }))
+                  .catch(() => null))
+              : Promise.resolve(null);
+            dm.finally(() => guild.leave()
+              .then(() => {
+                markAutoLeft(state, guild.id, Date.now(),
+                  'instant-leave');
+                saveState();
+                logEvent('whitelist-instant-leave', {
+                  bot: rec.label,
+                  detail: `guild ${guild.id} via army join`
+                });
+              })
+              .catch(() => {}));
           }
         } catch (e) { log.warn('whitelist', e.message); }
       });

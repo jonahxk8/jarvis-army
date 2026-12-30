@@ -7,7 +7,8 @@
 //     [guildId]: { status: 'approved'|'pending'|'denied',
 //                  at, by, name, ownerId?, leftAt? }
 //   }
-//   state.whitelistConfig = { autoLeave: false, graceHours: 24 }
+//   state.whitelistConfig = { instantLeave: true, autoLeave: false,
+//                             graceHours: 24 }
 //   state.whitelistMigratedAt = epoch ms | null
 //   state.whitelistAudit = [{ at, guildId, action, by, name }] (≤100)
 //
@@ -22,6 +23,11 @@
 //   - After migration, an unknown guild is NOT approved: joins
 //     register it pending, and the boot/periodic sweep registers
 //     anything present-but-unknown the same way.
+//   - Instant leave (default ON): a pending/denied guild's bots
+//     leave on join, after the guild owner gets the access DM.
+//     The pending record stays, so the owner can approve it and
+//     a rejoin then sticks. Pre-approving a guild id before any
+//     join works the same way.
 //   - Denied stays denied across rejoins until the owner flips it.
 //   - Remove deletes the record (back to unknown = silent after
 //     migration, re-registered pending by the next sweep/join).
@@ -35,7 +41,8 @@ export const WHITELIST_STATUSES = Object.freeze([
 ]);
 
 export const WHITELIST_DEFAULTS = Object.freeze({
-  autoLeave: false, // default OFF: pending bots sit silent, never leave
+  instantLeave: true, // default ON: unapproved guilds lose the bots at once
+  autoLeave: false, // grace-period leave, only when instant is off
   graceHours: 24
 });
 
@@ -54,6 +61,9 @@ export function normalizeWhitelistConfig(raw = {}) {
     ? raw : {};
   const hours = Number(src.graceHours);
   return {
+    // Default ON — only an explicit false turns instant leave off,
+    // so configs persisted before this field existed get it too.
+    instantLeave: src.instantLeave !== false,
     autoLeave: src.autoLeave === true,
     graceHours: Number.isFinite(hours)
       ? Math.min(24 * 30, Math.max(1, Math.round(hours)))
@@ -70,7 +80,13 @@ function normalizeEntry(raw) {
     by: cleanBy(raw.by),
     name: cleanName(raw.name),
     ...(cleanId(raw.ownerId) ? { ownerId: cleanId(raw.ownerId) } : {}),
-    ...(Number.isFinite(raw.leftAt) ? { leftAt: raw.leftAt } : {})
+    ...(Number.isFinite(raw.leftAt) ? { leftAt: raw.leftAt } : {}),
+    ...(Number.isFinite(raw.joins) && raw.joins > 0
+      ? { joins: Math.floor(raw.joins) } : {}),
+    ...(Number.isFinite(raw.lastJoinAt)
+      ? { lastJoinAt: raw.lastJoinAt } : {}),
+    ...(Number.isFinite(raw.leaveDmAt)
+      ? { leaveDmAt: raw.leaveDmAt } : {})
   };
 }
 
@@ -147,6 +163,14 @@ export function guildApproved(state, guildId) {
   return !Number.isFinite(state?.whitelistMigratedAt);
 }
 
+// Instant leave applies to decided-unapproved guilds only.
+// Approved (incl. pre-approved by id and owner guilds) never
+// leaves; unknown pre-migration guilds are legacy-approved.
+export function instantLeaveApplies(state, status) {
+  if (status !== 'pending' && status !== 'denied') return false;
+  return normalizeWhitelistConfig(state?.whitelistConfig).instantLeave;
+}
+
 // Set a status (approve / deny / pending). `by` is who decided:
 // a user id, 'dashboard', 'migration', 'auto' (owner's own guild),
 // 'join'. Returns the entry, or null for a bad id/status.
@@ -164,9 +188,15 @@ export function setWhitelistStatus(state, guildId, status, {
     by: cleanBy(by),
     name: cleanName(name) ?? prev?.name ?? null,
     ...(cleanId(ownerId) ?? prev?.ownerId
-      ? { ownerId: cleanId(ownerId) ?? prev.ownerId } : {})
-    // leftAt deliberately dropped: a fresh decision restarts the
-    // auto-leave grace clock from `at`.
+      ? { ownerId: cleanId(ownerId) ?? prev.ownerId } : {}),
+    // Join-attempt history survives decisions (pending list shows
+    // how often they tried); leftAt deliberately dropped: a fresh
+    // decision restarts the auto-leave grace clock from `at`.
+    ...(prev?.joins ? { joins: prev.joins } : {}),
+    ...(Number.isFinite(prev?.lastJoinAt)
+      ? { lastJoinAt: prev.lastJoinAt } : {}),
+    ...(Number.isFinite(prev?.leaveDmAt)
+      ? { leaveDmAt: prev.leaveDmAt } : {})
   };
   state.serverWhitelist[id] = entry;
   recordWhitelistAudit(state, {
@@ -174,7 +204,9 @@ export function setWhitelistStatus(state, guildId, status, {
     action: auditAction ?? status,
     by: entry.by, name: entry.name, now
   });
-  return entry;
+  // Audit's ensure-state normalizes the map into fresh objects;
+  // return the live entry so caller mutations stick.
+  return state.serverWhitelist[id];
 }
 
 export function removeWhitelist(state, guildId, {
@@ -200,9 +232,13 @@ const guildShape = (guild) => ({
 // A bot (mother or army) joined / became present in a guild.
 // Owner-owned guilds auto-approve; known guilds keep their
 // status (name/owner refreshed); new guilds start pending.
-// Returns { entry, created, status, changed, prompt } — prompt
-// tells the caller to DM the guild owner the access flow (only
-// for a genuinely new pending guild, never on rejoin/refresh).
+// Returns { entry, created, status, changed, prompt, leave } —
+// prompt tells the caller to DM the guild owner the access flow
+// (only for a genuinely new pending guild); leave tells the
+// caller to DM-then-leave right now (instant leave, default on).
+// Join attempts are counted on the entry (mother + army seeing
+// the same join within a minute counts once) so the pending
+// list records every attempt even though the bots left.
 export function registerGuildJoin(state, guild, {
   botOwnerId = null, now = Date.now(), source = 'join'
 } = {}) {
@@ -210,8 +246,9 @@ export function registerGuildJoin(state, guild, {
   const { id, name, ownerId } = guildShape(guild);
   if (!id) {
     return { entry: null, created: false, status: 'unknown',
-      changed: false, prompt: false };
+      changed: false, prompt: false, leave: false };
   }
+  const isJoin = /join/.test(String(source));
   const prev = state.serverWhitelist[id] ?? null;
   const ownerGuild = Boolean(botOwnerId && ownerId
     && String(ownerId) === String(botOwnerId));
@@ -220,7 +257,7 @@ export function registerGuildJoin(state, guild, {
       by: 'auto', name, ownerId, now, auditAction: 'auto-approve'
     });
     return { entry, created: !prev, status: 'approved',
-      changed: true, prompt: false };
+      changed: true, prompt: false, leave: false };
   }
   if (prev) {
     // Refresh display facts; a rejoin after auto-leave restarts
@@ -235,14 +272,29 @@ export function registerGuildJoin(state, guild, {
       prev.at = now;
       changed = true;
     }
-    return { entry: prev, created: false, status: prev.status,
-      changed, prompt: false };
+    if (isJoin && !(Number.isFinite(prev.lastJoinAt)
+      && now - prev.lastJoinAt < 60_000)) {
+      prev.joins = (prev.joins ?? 0) + 1;
+      prev.lastJoinAt = now;
+      changed = true;
+      if (prev.status !== 'approved') {
+        recordWhitelistAudit(state, {
+          guildId: id, action: 'join-attempt', by: source,
+          name: prev.name, now
+        });
+      }
+    }
+    return { entry: state.serverWhitelist[id], created: false,
+      status: prev.status, changed, prompt: false,
+      leave: instantLeaveApplies(state, prev.status) };
   }
   const entry = setWhitelistStatus(state, id, 'pending', {
     by: source, name, ownerId, now, auditAction: 'pending'
   });
+  if (isJoin) { entry.joins = 1; entry.lastJoinAt = now; }
   return { entry, created: true, status: 'pending',
-    changed: true, prompt: true };
+    changed: true, prompt: true,
+    leave: instantLeaveApplies(state, 'pending') };
 }
 
 // Boot step with every guild any bot is currently in.
@@ -297,30 +349,57 @@ export function migrateWhitelist(state, guilds = [], {
   return { migrated: false, approved, pending, present: present.length };
 }
 
-// Guilds whose auto-leave grace has expired. Only when the owner
-// turned auto-leave on; pending and denied both count, approved
-// never does. Entries already left (leftAt) are skipped.
+// Guilds the bots must leave now. Instant leave (default on):
+// every pending/denied guild, no grace. Otherwise the opt-in
+// grace-period auto-leave. Approved never counts; entries
+// already left (leftAt) are skipped — a rejoin clears leftAt
+// in registerGuildJoin, so they become due again.
 export function autoLeaveDue(state, now = Date.now()) {
   ensureWhitelistState(state);
   const cfg = state.whitelistConfig;
-  if (!cfg.autoLeave) return [];
-  const graceMs = cfg.graceHours * 60 * 60_000;
+  if (!cfg.instantLeave && !cfg.autoLeave) return [];
+  const graceMs = cfg.instantLeave
+    ? 0 : cfg.graceHours * 60 * 60_000;
   return Object.entries(state.serverWhitelist)
     .filter(([, e]) => e.status !== 'approved' && !e.leftAt
       && Number.isFinite(e.at) && now - e.at >= graceMs)
     .map(([guildId, e]) => ({ guildId, ...e }));
 }
 
-export function markAutoLeft(state, guildId, now = Date.now()) {
+export function markAutoLeft(state, guildId, now = Date.now(),
+  action = 'auto-leave') {
   ensureWhitelistState(state);
   const id = cleanId(guildId);
   const entry = id ? state.serverWhitelist[id] : null;
   if (!entry) return false;
+  // Mother + army leaving the same join both mark; audit once.
+  if (Number.isFinite(entry.leftAt) && now - entry.leftAt < 60_000) {
+    return false;
+  }
   entry.leftAt = now;
   recordWhitelistAudit(state, {
-    guildId: id, action: 'auto-leave', by: 'auto',
+    guildId: id, action, by: 'auto',
     name: entry.name, now
   });
+  return true;
+}
+
+// The leave DM (access instructions) goes out before leaving,
+// throttled per guild so re-adding the bots in a loop can't
+// spam the guild owner.
+export const LEAVE_DM_COOLDOWN_MS = 60 * 60_000;
+export function leaveDmDue(state, guildId, now = Date.now()) {
+  const entry = whitelistEntry(state, guildId);
+  if (!entry) return true;
+  return !(Number.isFinite(entry.leaveDmAt)
+    && now - entry.leaveDmAt < LEAVE_DM_COOLDOWN_MS);
+}
+export function markLeaveDm(state, guildId, now = Date.now()) {
+  ensureWhitelistState(state);
+  const id = cleanId(guildId);
+  const entry = id ? state.serverWhitelist[id] : null;
+  if (!entry) return false;
+  entry.leaveDmAt = now;
   return true;
 }
 
@@ -387,5 +466,7 @@ export function formatWhitelistList(state, { guildId = null } = {}) {
   }
   return rows.map(([id, e]) =>
     `${e.status} — ${e.name ?? 'server'} (${id}) · since ${fmtAt(e.at)}`
-    + `${e.by ? ` · by ${e.by}` : ''}${e.leftAt ? ' · bots left' : ''}`);
+    + `${e.by ? ` · by ${e.by}` : ''}`
+    + `${e.joins > 1 ? ` · ${e.joins} join attempts` : ''}`
+    + `${e.leftAt ? ' · bots left' : ''}`);
 }

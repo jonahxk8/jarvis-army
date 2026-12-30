@@ -6,6 +6,16 @@ summarized from the README release sections (the historical record);
 Nothing here claims live verification — see
 `docs/AUDIT-ENTERPRISE.md` for what is and is not verified.
 
+## 3.7.2 — sleek setup DM + instant leave
+
+- Server-owner setup DM is now one small bleed embed (setup/help,
+  3-line free-key steps, profile button) instead of a text wall.
+- Instant leave (default on, dashboard toggle): bots DM the
+  guild owner the access embed, then leave unapproved servers
+  immediately on join. Pending records keep join-attempt counts;
+  pre-approving a server ID on the Servers page makes a join
+  stick. Grace-period auto-leave remains for instant-off.
+
 ## 3.7.1 — public Terms + Privacy pages
 
 - `GET /terms` and `GET /privacy` serve public, unauthenticated

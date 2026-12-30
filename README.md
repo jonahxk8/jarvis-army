@@ -1,6 +1,6 @@
 # jarvis-army
 
-**v3.7.1** — one "mother" Discord bot that commands a pool of other
+**v3.7.2** — one "mother" Discord bot that commands a pool of other
 bots: the army. Every army bot runs the JARVIS persona
 (`persona/jarvis.md`) — normal group-chat voice, not a butler — with
 its own label, voice pitch, and a real personality (one of 12
@@ -51,15 +51,18 @@ bring its **own free AI key** so its AI turns run on its own quota:
   or bad key falls back to local — never to your key.
   `AI_MODE=off` is still a hard off for everything, guild keys
   included.
-- **Server access (whitelist) + invite links:** new servers start
-  **pending** — bots stay silent there (chat/VC/welcome/banter/
-  reactions) until the bot owner approves. Servers the army was
-  already in when this shipped were auto-approved on first boot,
-  and servers the bot owner owns always pass. Approve/deny/remove
-  on the dashboard **Servers** page or with
-  `!whitelist list|approve|deny|remove [guildId]`; optional
-  auto-leave (off by default, grace hours) DMs the guild owner
-  access instructions before leaving. Asking a bot "how do I add
+- **Server access (whitelist) + invite links:** unapproved
+  servers lose the bots **instantly** (default on): the guild
+  owner gets the access DM first, then mother + army leave.
+  The pending record (with join-attempt count) stays on the
+  dashboard **Servers** page — approve it, or pre-approve a
+  server ID before any join, and the next join sticks. Servers
+  the army was already in when this shipped were auto-approved
+  on first boot, and servers the bot owner owns always pass.
+  Approve/deny/remove on the Servers page or with
+  `!whitelist list|approve|deny|remove [guildId]`. Turning
+  instant leave off restores silent-pending, with optional
+  grace-period auto-leave. Asking a bot "how do I add
   this bot" gets the access embed (owner profile + server +
   mother invite buttons); the dashboard **Invite** page has
   copyable per-bot invite links (mother first, then the army).

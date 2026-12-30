@@ -82,8 +82,8 @@ import {
   accessPayload, fetchOwnerProfile, setAccessRuntime
 } from './access.js';
 import {
-  autoLeaveDue, guildApproved, markAutoLeft, migrateWhitelist,
-  registerGuildJoin, whitelistStatus
+  autoLeaveDue, guildApproved, leaveDmDue, markAutoLeft,
+  markLeaveDm, migrateWhitelist, registerGuildJoin, whitelistStatus
 } from './whitelist.js';
 
 initLogging({ dataDir: config.dataDir, level: process.env.LOG_LEVEL || 'info' });
@@ -150,9 +150,70 @@ function presentGuilds() {
   return out;
 }
 
-// Auto-leave sweep (whitelistConfig.autoLeave, default OFF):
-// pending/denied past the grace period get the access flow by DM
-// to the guild owner, then every bot leaves. Runs on boot + hourly.
+// Leave an unapproved guild: access DM to the guild owner
+// FIRST (throttled per guild), then mother + every army bot
+// leaves. Used by instant leave on join (default on) and the
+// grace-period auto-leave sweep. No bot present = nothing to
+// do; the pending record stays for approval/pre-approval.
+async function leaveUnapprovedGuild({ guildId, status, name, ownerId },
+  action = 'instant-leave') {
+  const guild = mother.guilds.cache.get(guildId);
+  const armyGuilds = [...live.values()]
+    .map((client) => client.guilds.cache.get(guildId))
+    .filter(Boolean);
+  if (!guild && !armyGuilds.length) return 0;
+  if (leaveDmDue(state, guildId)) {
+    markLeaveDm(state, guildId); // claim first: army may race us
+    saveState();
+    try {
+      const targetOwnerId = guild?.ownerId ?? ownerId;
+      if (targetOwnerId) {
+        const owner = await mother.users.fetch(targetOwnerId)
+          .catch(() => null);
+        if (owner?.send) {
+          await owner.send({
+            ...accessPayload({
+              owner: ownerProfile, ownerId: config.ownerId,
+              motherClientId: mother.user?.id ?? null,
+              status, guildName: name ?? guild?.name ?? null,
+              builders: {
+                EmbedBuilder,
+                ActionRowBuilder: discordBuilders.ActionRowBuilder,
+                ButtonBuilder: discordBuilders.ButtonBuilder,
+                ButtonStyle: discordBuilders.ButtonStyle,
+                ContainerBuilder: discordBuilders.ContainerBuilder,
+                TextDisplayBuilder: discordBuilders.TextDisplayBuilder,
+                MessageFlags: discordBuilders.MessageFlags
+              },
+              forceClassic: true
+            }),
+            allowedMentions: { parse: [] }
+          }).catch(() => null);
+        }
+      }
+    } catch { /* DM is best-effort; leaving still happens */ }
+  }
+  let left = 0;
+  if (guild?.leave) {
+    await guild.leave().then(() => left++).catch(() => {});
+  }
+  for (const armyGuild of armyGuilds) {
+    if (armyGuild.leave) {
+      await armyGuild.leave().then(() => left++).catch(() => {});
+    }
+  }
+  markAutoLeft(state, guildId, Date.now(), action);
+  saveState();
+  logEvent(`whitelist-${action}`, {
+    detail: `guild ${guildId} ${status}, ${left} bot(s) left`
+  });
+  log.info(`whitelist ${action}: ${name ?? guildId} (${left} bot(s) left)`);
+  return left;
+}
+
+// Whitelist sweep (boot + hourly): migration approves existing
+// guilds once; then instant-leave (default on) / grace-period
+// auto-leave removes the bots from unapproved guilds present.
 async function whitelistSweep() {
   try {
     const swept = migrateWhitelist(state, presentGuilds(), {
@@ -166,53 +227,10 @@ async function whitelistSweep() {
     } else if (swept.pending.length) {
       log.info(`whitelist: ${swept.pending.length} server(s) pending approval`);
     }
+    const instant = state.whitelistConfig?.instantLeave !== false;
     for (const due of autoLeaveDue(state)) {
-      const guild = mother.guilds.cache.get(due.guildId);
-      // Access instructions to the guild owner before leaving.
-      try {
-        const ownerId = guild?.ownerId ?? due.ownerId;
-        if (ownerId) {
-          const owner = await mother.users.fetch(ownerId)
-            .catch(() => null);
-          if (owner?.send) {
-            await owner.send({
-              content: `the jarvis army is leaving${due.name ? ` **${due.name}**` : ' your server'} `
-                + 'because it was not approved. want us back? '
-                + 'add the owner below and ask for access, then re-add the bot.',
-              ...accessPayload({
-                owner: ownerProfile, ownerId: config.ownerId,
-                motherClientId: mother.user?.id ?? null,
-                status: due.status, guildName: due.name ?? null,
-                builders: {
-                  EmbedBuilder, ActionRowBuilder: discordBuilders.ActionRowBuilder,
-                  ButtonBuilder: discordBuilders.ButtonBuilder,
-                  ButtonStyle: discordBuilders.ButtonStyle,
-                  ContainerBuilder: discordBuilders.ContainerBuilder,
-                  TextDisplayBuilder: discordBuilders.TextDisplayBuilder,
-                  MessageFlags: discordBuilders.MessageFlags
-                },
-                forceClassic: true
-              }),
-              allowedMentions: { parse: [] }
-            }).catch(() => null);
-          }
-        }
-      } catch { /* DM is best-effort; leaving still happens */ }
-      let left = 0;
-      if (guild?.leave) {
-        await guild.leave().then(() => left++).catch(() => {});
-      }
-      for (const client of live.values()) {
-        const armyGuild = client.guilds.cache.get(due.guildId);
-        if (armyGuild?.leave) {
-          await armyGuild.leave().then(() => left++).catch(() => {});
-        }
-      }
-      markAutoLeft(state, due.guildId);
-      logEvent('whitelist-auto-leave', {
-        detail: `guild ${due.guildId} ${due.status}, ${left} bot(s) left`
-      });
-      log.info(`whitelist auto-leave: ${due.name ?? due.guildId} (${left} bot(s) left)`);
+      await leaveUnapprovedGuild(due,
+        instant ? 'instant-leave' : 'auto-leave');
     }
     saveState();
   } catch (e) {
@@ -1658,29 +1676,38 @@ mother.on(Events.GuildCreate, (guild) => {
     const member = guild.members.cache.get(rec.discordId);
     if (member) refreshArmyIdentity({ guildId: guild.id, member });
   }
-  // Server access: a new guild starts pending (bots silent)
-  // until the bot owner approves it; the owner's own guilds
-  // auto-approve. Pre-migration joins are approved by the boot
-  // migration sweep instead of silencing existing servers.
+  // Server access: a new guild starts pending until the bot
+  // owner approves it; the owner's own guilds auto-approve.
+  // Instant leave (default on): unapproved guilds get the
+  // access DM to their owner, then every bot leaves at once.
+  // The pending record stays, so approval + rejoin works.
   let status = whitelistStatus(state, guild.id);
+  let leave = false;
   try {
     const result = registerGuildJoin(state, guild, {
       botOwnerId: config.ownerId, source: 'mother-join'
     });
     status = result.status;
+    leave = result.leave === true;
     if (result.changed) {
       saveState();
       logEvent(`whitelist-${result.status}`, {
         detail: `guild ${guild.id} via mother join`
       });
-      if (result.status === 'pending') {
+      if (result.status === 'pending' && !leave) {
         log.info(`whitelist: ${guild.name} (${guild.id}) pending approval — bots silent there`);
       }
     }
   } catch (e) { log.warn('whitelist', e.message); }
-  // One-time server-owner welcome DM (mother only — army bots
-  // never prompt, so no duplicates; opt-out via !setup prompt
-  // off). Pending guilds get the access flow in the same DM.
+  if (leave) {
+    leaveUnapprovedGuild({
+      guildId: guild.id, status, name: guild.name,
+      ownerId: guild.ownerId
+    }).catch((e) => log.warn('whitelist instant-leave', e.message));
+    return;
+  }
+  // One-time sleek setup DM (mother only — army bots never
+  // prompt, so no duplicates; opt-out via !setup prompt off).
   promptGuildOwner(guild, { status })
     .catch((e) => log.warn('owner prompt', e.message));
 });

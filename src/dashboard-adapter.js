@@ -574,7 +574,9 @@ export function createDashboardAdapter({
         status: whitelistStatus(state, row.guildId),
         at: entry?.at ?? null,
         by: entry?.by ?? null,
-        leftAt: entry?.leftAt ?? null
+        leftAt: entry?.leftAt ?? null,
+        joins: entry?.joins ?? 0,
+        lastJoinAt: entry?.lastJoinAt ?? null
       };
     }).sort((a, b) => rank[a.status] - rank[b.status]
       || String(a.name ?? '').localeCompare(String(b.name ?? '')));
@@ -678,7 +680,7 @@ export function createDashboardAdapter({
     const stats = statsToday();
     return {
       meta: {
-        version: process.env.npm_package_version || '3.7.1',
+        version: process.env.npm_package_version || '3.7.2',
         uptimeSec: Math.floor(process.uptime())
       },
       servers: serverList,
@@ -1305,9 +1307,18 @@ export function createDashboardAdapter({
               return { ok: false, error: 'no whitelist record for that server' };
             }
           } else {
+            // Approving a guild with no record and no bots in it
+            // is a pre-approval: the record alone makes a later
+            // join stick instead of instant-leaving.
+            const preApprove = action === 'whitelistApprove'
+              && !known && !state.serverWhitelist[guildId];
             setWhitelistStatus(state, guildId,
               action === 'whitelistApprove' ? 'approved' : 'denied',
-              { by: 'dashboard', name, ownerId: known?.ownerId ?? null });
+              {
+                by: 'dashboard', name,
+                ownerId: known?.ownerId ?? null,
+                auditAction: preApprove ? 'pre-approve' : null
+              });
           }
           save();
           refresh();
